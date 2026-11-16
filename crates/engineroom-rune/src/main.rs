@@ -55,22 +55,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         Page::History => components::history::view(s, k, layout),
         Page::Settings => components::settings::view(s, k, layout, &mut layers),
     };
-    let content = if s.startup.loading() {
-        rune::col()
-            .grow(1.0)
-            .center()
-            .gap(8.0)
-            .child(components::ui::label(
-                "Restaurando sessões…",
-                18.0,
-                k.c.text_base,
-            ))
-            .child(components::ui::label(
-                "Preparando seu espaço de trabalho",
-                13.0,
-                k.c.text_muted,
-            ))
-    } else if let Some(error) = &s.startup.error {
+    let content = if let Some(error) = &s.startup.error {
         rune::col()
             .grow(1.0)
             .min_h(0.0)
@@ -84,8 +69,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         content
     };
-    let trailing = (!s.startup.loading()
-        && (s.page == Page::Review || (s.page == Page::Play && s.play.game.is_some()))
+    let trailing = ((s.page == Page::Review || (s.page == Page::Play && s.play.game.is_some()))
         && s.review_sidebar.is_open()
         && !layout.stacked_review())
     .then(|| {
@@ -99,20 +83,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             },
         )
     });
-    let shell = components::shell::view(
-        s,
-        cx,
-        content.key("page-body").fill(k.c.page),
-        trailing,
-        k,
-        &mut layers,
-    );
     rune_kit::root(
-        (if s.startup.loading() {
-            shell.inert()
-        } else {
-            shell
-        })
+        components::shell::view(
+            s,
+            cx,
+            content.key("page-body").fill(k.c.page),
+            trailing,
+            k,
+            &mut layers,
+        )
         .on_key(review_shortcut),
         layers,
     )
@@ -602,9 +581,6 @@ fn spec() -> AppSpec<State> {
             changed
         }),
         on_key: Some(|s, key, tx| {
-            if s.startup.loading() {
-                return true;
-            }
             if s.page == Page::History
                 && s.history_confirm_delete.is_some()
                 && matches!(key.key, rune::Key::Escape)
