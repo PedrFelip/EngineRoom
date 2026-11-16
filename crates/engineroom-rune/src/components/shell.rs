@@ -171,6 +171,8 @@ fn session_row(
         } else {
             (status.label(), status.detail().to_string())
         }
+    } else if let Some((done, total)) = entry.progress() {
+        (status.label(), format!("Analisando {done} de {total}"))
     } else {
         (status.label(), status.detail().to_string())
     };
@@ -247,9 +249,18 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     let nav = |page: Page, key: &str, title: &str, icon: &'static rune::Icon| {
         SidebarRow::new(title)
             .icon(icon)
-            .selected(s.page == page || (page == Page::Home && s.page == Page::Configure))
+            .selected(
+                (s.page == page && (page != Page::Play || s.play.game.is_none()))
+                    || (page == Page::Home && s.page == Page::Configure),
+            )
             .height(36.0)
-            .on_select(move |s: &mut State, _| s.navigate(page))
+            .on_select(move |s: &mut State, _| {
+                if page == Page::Play {
+                    s.open_play_setup();
+                } else {
+                    s.navigate(page);
+                }
+            })
             .build(k)
             .key(key)
     };
@@ -273,6 +284,12 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 )
                 .child(toggle(true, k)),
         )
+        .child(nav(
+            Page::Play,
+            "play-nav",
+            "Jogar contra Stockfish",
+            &icons::PLUS,
+        ))
         .child(nav(Page::Home, "home-nav", "Nova revisão", &icons::PLUS))
         .child(nav(
             Page::History,
@@ -288,7 +305,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     };
     shell = shell.section(
         SidebarSection::new(SESSIONS_TITLE)
-            .count(s.workspace.len())
+            .count(s.workspace.len() + s.play.sessions.len())
             .action(
                 row().focus_group().child(
                     IconButton::new(&icons::PLUS)
@@ -502,7 +519,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                     .wrap()
                     .padding(10.0),
                 );
-            } else if group.entries.is_empty() {
+            } else if group.entries.is_empty() && s.play.sessions.is_empty() {
                 rows = rows.child(empty_hint());
             }
             for slot in group.entries {
@@ -513,6 +530,55 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
             }
             shell = shell.child(rows);
         }
+    }
+    for entry in &s.play.sessions {
+        let key = entry.key;
+        let active = s.play.active == Some(key) && s.page == Page::Play;
+        let game = if active {
+            s.play.game.as_ref().unwrap_or(&entry.game)
+        } else {
+            &entry.game
+        };
+        let status = if game.result.is_some() {
+            "Partida encerrada"
+        } else if entry.request.is_some() {
+            "Stockfish pensando"
+        } else if game.human_turn() {
+            "Sua vez"
+        } else {
+            "Vez do Stockfish"
+        };
+        let title = format!("Partida {key} · Stockfish {}", game.rating);
+        shell = shell.child(
+            SidebarRow::new(&title)
+                .icon(&icons::SESSION)
+                .subtitle(status)
+                .selected(active)
+                .height(48.0)
+                .on_select(move |s: &mut State, _| s.activate_play(key))
+                .trailing(
+                    ui::icon_feedback(
+                        IconButton::new(&icons::CLOSE)
+                            .variant(IconButtonVariant::GhostMuted)
+                            .control_size(ControlSize::Small)
+                            .label(format!("Fechar partida {key}"))
+                            .build(k),
+                        k,
+                    )
+                    .key(format!("close-play-{key}"))
+                    .on_press(move |s: &mut State| s.close_play(key)),
+                )
+                .build(k)
+                .key(format!("play-session-{key}"))
+                .help(format!(
+                    "{title} · {} · {status}",
+                    if game.human.is_white() {
+                        "Brancas"
+                    } else {
+                        "Pretas"
+                    }
+                )),
+        );
     }
     shell
         .footer(
@@ -693,6 +759,16 @@ pub fn view(
                     .on_press(|s: &mut State| s.navigate(Page::Home)),
                 )
                 .child(
+                    rail_button(
+                        &icons::SESSION,
+                        "Jogar contra Stockfish",
+                        s.page == Page::Play,
+                        k,
+                    )
+                    .key("rail-play")
+                    .on_press(|s: &mut State| s.open_play_setup()),
+                )
+                .child(
                     rail_button(&icons::HISTORY, "Histórico", s.page == Page::History, k)
                         .key("rail-history")
                         .on_press(|s: &mut State| s.navigate(Page::History)),
@@ -711,7 +787,26 @@ pub fn view(
                             .on_press(move |s: &mut State| s.activate_review(key))
                         }),
                 )
-                .child(el().grow(1.0).min_h(0.0))
+                .child(
+                    col()
+                        .key("rail-play-sessions")
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .scroll(rune::ScrollSpec {
+                            stick_bottom: false,
+                        })
+                        .children(s.play.sessions.iter().map(|entry| {
+                            let key = entry.key;
+                            rail_button(
+                                &icons::SESSION,
+                                &format!("Partida {key} · Stockfish {}", entry.game.rating),
+                                s.page == Page::Play && s.play.active == Some(key),
+                                k,
+                            )
+                            .key(format!("rail-play-{key}"))
+                            .on_press(move |s: &mut State| s.activate_play(key))
+                        })),
+                )
                 .child(
                     rail_button(&icons::GEAR, "Configurações", s.page == Page::Settings, k)
                         .key("rail-settings")

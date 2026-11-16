@@ -5,8 +5,8 @@ export default bench({
   targets: {
     eager: native("eager", { output: true }),
     deferred: native("deferred", { output: true }),
-    eager15: native("eager", { output: true, files: { "data/engineroom-experimental/workspace.json": workspace } }),
-    deferred15: native("deferred", { output: true, files: { "data/engineroom-experimental/workspace.json": workspace } }),
+    eager15: native("eager", { output: true, files: { "data/engineroom/workspace.json": workspace } }),
+    deferred15: native("deferred", { output: true, files: { "data/engineroom/workspace.json": workspace } }),
   },
   cases: {
     "workspace-ready": {

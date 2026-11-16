@@ -6,3 +6,9 @@ __pycache__/
 /node_modules/
 /app/
 /experimental/
+
+/resources/stockfish
+/resources/stockfish.exe
+/resources/stockfish-Copying.txt
+
+/perf/node_modules/

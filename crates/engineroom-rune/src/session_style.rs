@@ -853,7 +853,7 @@ mod tests {
     fn group_slot_packs_status_and_guards_capacity() {
         for status in [
             RenderStatus::Preview,
-            RenderStatus::Paused,
+            RenderStatus::Running,
             RenderStatus::Complete,
             RenderStatus::Error,
         ] {

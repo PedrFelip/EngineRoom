@@ -37,6 +37,11 @@ impl Game {
         }
     }
 
+    pub(crate) fn push_position(&mut self, position: Chess) {
+        self.fens.push(core::fen(&position));
+        self.positions.push(position);
+    }
+
     pub fn positions(&self) -> &[Chess] {
         &self.positions
     }
