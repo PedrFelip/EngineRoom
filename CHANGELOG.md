@@ -1,0 +1,54 @@
+# Changelog
+
+## [3.0.0](https://github.com/PedrFelip/EngineRoom/compare/v2.3.4...v3.0.0) (2026-11-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* replace Tauri desktop with Rune
+
+### Funcionalidades
+
+* **experimental:** add EngineRoom branding to Rune ([69c76c8](https://github.com/PedrFelip/EngineRoom/commit/69c76c82769be1d2a36f9297c9b2ee6a8cdd3c01))
+* **experimental:** default Rune reviews to the shared native scheduler ([16cfa00](https://github.com/PedrFelip/EngineRoom/commit/16cfa00c0613b7eb59ae096d25c5a9f11536ba94))
+* **experimental:** empacota AppImage e instalador Windows do Rune ([#77](https://github.com/PedrFelip/EngineRoom/issues/77)) ([2289f28](https://github.com/PedrFelip/EngineRoom/commit/2289f285f22dc7ad72ceec88ebf4fbf52a1453e2))
+* **experimental:** export annotated PGN from Rune reviews ([6dcc71e](https://github.com/PedrFelip/EngineRoom/commit/6dcc71eb3bbe58e1c8d6b64174861097ee9710ef))
+* **experimental:** export annotated PGN from Rune reviews ([#96](https://github.com/PedrFelip/EngineRoom/issues/96)) ([a9f701a](https://github.com/PedrFelip/EngineRoom/commit/a9f701af851acc7b66d94fa2198872eb6d8589c2))
+* **experimental:** organiza sessões em pastas reordenáveis no Rune ([2c341c7](https://github.com/PedrFelip/EngineRoom/commit/2c341c795966d16633880cf2014234dab39f5720))
+* **experimental:** organiza sessões em pastas reordenáveis no Rune ([7b4aa52](https://github.com/PedrFelip/EngineRoom/commit/7b4aa526c821e7f82a943663d74061f8249f5412))
+* **experimental:** WIP frontend desktop com Rune ([#76](https://github.com/PedrFelip/EngineRoom/issues/76)) ([e213b1a](https://github.com/PedrFelip/EngineRoom/commit/e213b1aa3f050eb787636a5e4d2c36039e6a33f7))
+* migrate EngineRoom desktop to Rune ([71dc270](https://github.com/PedrFelip/EngineRoom/commit/71dc2703eda107819d44d290a60a32cc30132b0b))
+* replace Tauri desktop with Rune ([00682b4](https://github.com/PedrFelip/EngineRoom/commit/00682b4b1d759824a8bf83a52ede0bebe146db04))
+* **rune:** accept --no-cache as a cache bypass alias ([cdf54b5](https://github.com/PedrFelip/EngineRoom/commit/cdf54b59f7b720d57df878ec968e99bfd14801bd))
+* **rune:** add opt-in native live review scheduler ([4593646](https://github.com/PedrFelip/EngineRoom/commit/4593646fbf9a665e0abe8360d5fd0949c7393ee4))
+* **rune:** capture coherent checkpoints during automatic searches ([fabe1e6](https://github.com/PedrFelip/EngineRoom/commit/fabe1e6d511f7fbf9ec114c178a5d122c4bc51ff))
+* **rune:** default to native scheduler and add opt-in cache bypass ([03dcb3a](https://github.com/PedrFelip/EngineRoom/commit/03dcb3a5ff655a68178eabb713f06137fc51f680))
+* **rune:** model contextual search and decision evidence ([0c3af6b](https://github.com/PedrFelip/EngineRoom/commit/0c3af6b26f7cd02484f18cc93a566ce1decfd6b5))
+* **rune:** size engine resources from host CPU and memory ([bc0efe5](https://github.com/PedrFelip/EngineRoom/commit/bc0efe5501f276adc06e46d7cd27457aab066231))
+* **rune:** use contextual Stockfish evidence in native reviews ([c97e70e](https://github.com/PedrFelip/EngineRoom/commit/c97e70ef278b4893e5c4d28b107aca91f4d24630))
+
+
+### Correções
+
+* **experimental:** keep review cleanup responsive and recover failed saves ([9f73a39](https://github.com/PedrFelip/EngineRoom/commit/9f73a393628d09fddeb588593f9c6e4dfb49cb50))
+* **experimental:** prevent sidebar folder drag, input, and preference bugs ([#88](https://github.com/PedrFelip/EngineRoom/issues/88)) ([03225e0](https://github.com/PedrFelip/EngineRoom/commit/03225e0057a1c51b77e4ea39111de6422b7fc3eb))
+* **rune:** ignore bound updates when collecting checkpoints ([f8cd9ae](https://github.com/PedrFelip/EngineRoom/commit/f8cd9aebf2a1bcee07c739798feb3127d83734d6))
+* **rune:** preserve stronger time entries in the SQLite cache ([b3c30c9](https://github.com/PedrFelip/EngineRoom/commit/b3c30c9ac993a74d6409a726c1356d27e2153ce7))
+* **rune:** reuse scheduler evidence across equivalent positions ([c2a77c4](https://github.com/PedrFelip/EngineRoom/commit/c2a77c4a015bc358b91c6e23f0eee7dc11920efb))
+* **rune:** unpack packed target keys in flat selection ([2e9a00c](https://github.com/PedrFelip/EngineRoom/commit/2e9a00cd15bfa1344c3fe8f3b696739774b21cbe))
+
+
+### Desempenho
+
+* **experimental:** add deterministic partial-cache and resume benches ([#83](https://github.com/PedrFelip/EngineRoom/issues/83)) ([4fa0981](https://github.com/PedrFelip/EngineRoom/commit/4fa09813e97673acdea4093dc99c77c751616427))
+* **experimental:** add deterministic review-session Strobe cases ([b7c0122](https://github.com/PedrFelip/EngineRoom/commit/b7c0122a82b60e1dc203b901992aba2bb50e7776))
+* **experimental:** indexa alvos adaptativos e linhas MultiPV ([b91e827](https://github.com/PedrFelip/EngineRoom/commit/b91e827a3111d5b94b0dfb0b75d9e3e10eae2c3a))
+* **experimental:** usa índices na sidebar e no lookup de análises ([269f00d](https://github.com/PedrFelip/EngineRoom/commit/269f00d45ecdbe9070c55ecb8e4b57a3a04a969a))
+* **rune:** benchmark automatic reviews with Stockfish ([1ee4c84](https://github.com/PedrFelip/EngineRoom/commit/1ee4c8437396960bd36c2a363d0dd79c3150bf14))
+* **rune:** benchmark review schedulers with a simulated engine ([dcf6f74](https://github.com/PedrFelip/EngineRoom/commit/dcf6f74e6a77b6cbf300226a0bb85fc93c3c6d60))
+* **rune:** compact review domain collections ([552575b](https://github.com/PedrFelip/EngineRoom/commit/552575b9dbd2a793958c4c0a2488a509b67f1698))
+* **rune:** defer UCI PV allocations and avoid duplicate PGN preview replay ([4457a0a](https://github.com/PedrFelip/EngineRoom/commit/4457a0a3da06b5c5d88b8c2824ffb2621180451e))
+* **rune:** fuse scoring accumulators and pack adaptive target keys ([f3e4af8](https://github.com/PedrFelip/EngineRoom/commit/f3e4af8a3f430a22779515621742f1b865d18e1f))
+* **rune:** intern dense FenId slots and flatten scheduler evidence ([6beb347](https://github.com/PedrFelip/EngineRoom/commit/6beb3474c876d37679cfc012f811715b0bc3b8a6))
+* **rune:** measure adjacent triage latency with Stockfish ([027fc2c](https://github.com/PedrFelip/EngineRoom/commit/027fc2c70e843381ffea969ed30d463f0d43139d))
+* **rune:** take the next ready triage position from the queue ([7291415](https://github.com/PedrFelip/EngineRoom/commit/72914151eb7fd5a17f2165f92603bf73f3ffe7e0))
