@@ -1,7 +1,16 @@
 # Releases
 
 O EngineRoom distribui AppImage Linux x86_64 e NSIS Windows x86_64. As
-atualizações são instaladas manualmente.
+atualizações são verificadas ao iniciar e podem ser consultadas manualmente em
+**Configurações → Sobre**. O EngineRoom só oferece uma versão estável mais
+recente com pacote compatível e SHA-256 fornecido pela API do GitHub.
+
+O download começa ao clicar em **Baixar** e pode ser cancelado. A instalação
+requer confirmação depois da verificação do arquivo. No Linux, o AppImage deve
+estar em um diretório gravável para poder ser substituído. No Windows, o app
+fecha, executa o NSIS em modo silencioso e só reabre após confirmar a nova
+versão. Também é possível atualizar manualmente
+baixando os instaladores na página da release.
 
 ## Desenvolvimento e promoção
 

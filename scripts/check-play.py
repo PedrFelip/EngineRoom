@@ -6,7 +6,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parent.parent
 artifacts = root / "artifacts"
 binary = root / "target" / "debug" / "engineroom-rune"
-scenes = ("play", "play-game", "play-many", "play-assisted", "play-special", "play-draw-preview", "play-draw-game")
+scenes = ("play", "play-game", "play-many", "play-grouped", "play-drag", "play-assisted", "play-special", "play-draw-preview", "play-draw-game")
 sizes = ("720x560", "900x700", "1440x1080")
 # Regenerate the captures so stale artifacts cannot make these assertions pass.
 for scene in scenes:
@@ -38,7 +38,8 @@ for scene in scenes:
                 assert "play-rating-label" not in keyed, (name, "draw mode must not offer Elo control")
         else:
             assert sum(key.startswith("square-") for key in keyed) == 64, name
-            assert sum(key.startswith("play-session-") for key in keyed) == (15 if scene == "play-many" else 1), name
+            expected_sessions = {"play-many": 15, "play-grouped": 3, "play-drag": 2}.get(scene, 1)
+            assert sum(key.startswith("play-session-") for key in keyed) == expected_sessions, name
             assert "board-workspace" in keyed and "move-navigation" in keyed, name
             assert ("evaluation-meter" in keyed) == (scene == "play-assisted"), name
             if scene == "play-assisted" and size == "1440x1080":
@@ -57,3 +58,33 @@ for scene in scenes:
             assert 0 <= x and x + w <= width + 0.5, (name, key, "horizontal bounds")
             assert 0 <= y and y + h <= height + 0.5, (name, key, "vertical bounds")
         print(f"{name}: setup, board, move list and session bounds OK")
+
+
+def walk(node):
+    yield node
+    for child in node.get("children", []):
+        yield from walk(child)
+
+
+for scene in ("play-grouped", "play-drag"):
+    for size in sizes:
+        name = f"{scene}-{size}"
+        tree = json.loads((artifacts / f"{name}.json").read_text())
+        assert not tree["warnings"], (name, tree["warnings"])
+        nodes = list(walk(tree["accessibility"]))
+        keyed = {n["key"]: n for n in nodes if n.get("key")}
+        rows = [n for n in nodes if (n.get("key") or "").startswith("play-session-")]
+        assert len(rows) == (3 if scene == "play-grouped" else 2), name
+        assert all("context-menu" in n.get("actions", []) for n in rows), name
+        assert all("Pasta:" in n.get("name", "") for n in rows), name
+        for key in ("session-folder-fixture-blue", "session-folder-fixture-amber", "session-unfiled"):
+            assert key in keyed, (name, key)
+        if scene == "play-grouped":
+            assert any("Pasta: Aberturas" in n.get("name", "") for n in rows), name
+            assert any("Pasta: Torneios" in n.get("name", "") for n in rows), name
+        else:
+            assert any(e.get("key") == "session-drag-preview" for e in tree["elements"]), name
+            assert any(
+                n.get("name") == "Solte aqui para deixar fora de pastas" for n in nodes
+            ), name
+        print(f"{name}: game folders, menus and drag affordances OK")

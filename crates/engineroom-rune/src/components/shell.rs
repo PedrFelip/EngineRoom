@@ -1,9 +1,10 @@
 //! Native Rune desktop shell with a resizable sidebar.
 use super::{icons, ui};
 use crate::{
+    play::PlaySession,
     session_style::{
         self, DragItem, FolderState, InsertSide, SessionColor, SessionDrag, SessionDropTarget,
-        SessionFolder,
+        SessionEntry, SessionFolder, SessionKey,
     },
     state::{Page, RenderStatus, State, WorkspaceReview},
 };
@@ -37,23 +38,20 @@ fn decode_logo(bytes: &'static [u8]) -> rune::Image {
 
 /// The sidebar's context menu, mounted into the root layer stack by the caller. Every action
 /// clears the transient menu state; the kit restores focus to the trigger on close.
-fn session_menu(
-    key: u64,
-    current: Option<&SessionFolder>,
-    trigger: El,
-    s: &State,
-    k: &Kit,
-    layers: &mut Vec<El>,
-) -> El {
+fn session_menu(key: SessionKey, trigger: El, s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     let point = s
         .session_menu
         .filter(|(target, _)| *target == key)
         .map(|(_, press)| press);
-    let menu = context_menu(format!("session-menu-{key}"), trigger, point);
+    let menu_id = match key {
+        SessionKey::Review(key) => format!("session-menu-{key}"),
+        SessionKey::Play(key) => format!("play-menu-{key}"),
+    };
+    let menu = context_menu(menu_id, trigger, point);
     if point.is_none() {
         return menu.build(k, layers);
     }
-    let current = current.map(|folder| folder.id.as_str());
+    let current = s.session_folder(key).map(|folder| folder.id.as_str());
     let mut menu = menu.group_label("MOVER PARA PASTA");
     menu = menu.item(
         MenuItem::new("Sem pasta")
@@ -82,7 +80,7 @@ fn session_menu(
             MenuItem::new("Fechar sessão")
                 .icon(&icons::CLOSE)
                 .danger(true)
-                .on_select(move |s: &mut State| s.close_review(key)),
+                .on_select(move |s: &mut State| s.close_session(key)),
         )
         .on_close(|s: &mut State| s.close_session_menu());
     menu.build(k, layers)
@@ -149,7 +147,7 @@ fn reorder_indicator(s: &State, item: &DragItem, k: &Kit) -> Option<El> {
     )
 }
 
-fn session_row(
+fn review_row(
     s: &State,
     entry: &WorkspaceReview,
     status: RenderStatus,
@@ -212,7 +210,8 @@ fn session_row(
     } else {
         item
     };
-    let drag_item = DragItem::Session(key);
+    let session_key = SessionKey::Review(key);
+    let drag_item = DragItem::Session(session_key);
     let dragging = s
         .session_drag
         .as_ref()
@@ -232,8 +231,11 @@ fn session_row(
             "{} — {detail} · {} · Arraste para mover · Shift+F10 para opções",
             entry.title, folder_name
         ))
-        .on_secondary_press(move |s: &mut State, press, _| s.open_session_menu(key, press))
-        .on_drag(move |s: &mut State, drag, tx| drag_session(s, DragItem::Session(key), drag, tx))
+        .on_secondary_press(move |s: &mut State, press, _| s.open_session_menu(session_key, press))
+        .on_drag({
+            let drag_item = drag_item.clone();
+            move |s: &mut State, drag, tx| drag_session(s, drag_item.clone(), drag, tx)
+        })
         .children(reorder_indicator(s, &drag_item, k))
         .children((active && s.real_progress.is_some()).then(|| {
             ui::analysis_label(status, k.ty.caption(), s, k)
@@ -241,7 +243,106 @@ fn session_row(
                 .inert()
                 .a11y_hidden()
         }));
-    session_menu(key, folder, row, s, k, layers)
+    session_menu(session_key, row, s, k, layers)
+}
+
+fn play_row(
+    s: &State,
+    entry: &PlaySession,
+    folder: Option<&SessionFolder>,
+    k: &Kit,
+    layers: &mut Vec<El>,
+) -> El {
+    let key = entry.key;
+    let active = s.play.active == Some(key) && s.page == Page::Play;
+    let game = if active {
+        s.play.game.as_ref().unwrap_or(&entry.game)
+    } else {
+        &entry.game
+    };
+    let status = if game.result.is_some() {
+        "Partida encerrada"
+    } else if entry.request.is_some() {
+        "Stockfish pensando"
+    } else if game.human_turn() {
+        "Sua vez"
+    } else {
+        "Vez do Stockfish"
+    };
+    let title = format!("Partida {key} · {}", game.opponent_label());
+    let folder_name = folder.map_or("Sem pasta", |folder| folder.name.as_str());
+    let session_key = SessionKey::Play(key);
+    let drag_item = DragItem::Session(session_key);
+    let dragging = s
+        .session_drag
+        .as_ref()
+        .is_some_and(|drag| drag.item == drag_item);
+    let row = SidebarRow::new(&title)
+        .icon(&icons::GAME)
+        .subtitle(status)
+        .selected(active)
+        .height(48.0)
+        .on_select(move |s: &mut State, _| s.activate_play(key))
+        .trailing(
+            ui::icon_feedback(
+                IconButton::new(&icons::CLOSE)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .label(format!("Fechar partida {key}"))
+                    .build(k),
+                k,
+            )
+            .key(format!("close-play-{key}"))
+            .on_press(move |s: &mut State| s.close_play(key)),
+        )
+        .build(k)
+        .key(format!("play-session-{key}"))
+        .hover_group_focus()
+        .cursor(if dragging {
+            Cursor::Grabbing
+        } else {
+            Cursor::Grab
+        })
+        .opacity(if dragging { 0.55 } else { 1.0 })
+        .label(format!("{title}, {status}, Pasta: {folder_name}"))
+        .help(format!(
+            "{title} · {folder_name} · {status} · Arraste para mover · Shift+F10 para opções"
+        ))
+        .on_secondary_press(move |s: &mut State, press, _| s.open_session_menu(session_key, press))
+        .on_drag({
+            let drag_item = drag_item.clone();
+            move |s: &mut State, drag, tx| drag_session(s, drag_item.clone(), drag, tx)
+        })
+        .children(reorder_indicator(s, &drag_item, k));
+    session_menu(session_key, row, s, k, layers)
+}
+
+fn group_rows(
+    s: &State,
+    entries: &[SessionEntry],
+    folder: Option<&SessionFolder>,
+    k: &Kit,
+    layers: &mut Vec<El>,
+) -> Vec<El> {
+    entries
+        .iter()
+        .map(|slot| match slot {
+            SessionEntry::Review(slot) => {
+                let entry = slot
+                    .get(&s.workspace)
+                    .expect("group slot index comes from this workspace");
+                review_row(s, entry, slot.status(), folder, k, layers)
+            }
+            SessionEntry::Play(slot) => {
+                let entry = s
+                    .play
+                    .sessions
+                    .get(*slot)
+                    .expect("group slot index comes from this game workspace");
+                play_row(s, entry, folder, k, layers)
+            }
+        })
+        .collect()
 }
 
 fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
@@ -461,19 +562,8 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                             .py(10.0),
                     );
                 }
-                for slot in group.entries {
-                    let entry = slot
-                        .get(&s.workspace)
-                        .expect("group slot index comes from this workspace");
-                    contents = contents.child(session_row(
-                        s,
-                        entry,
-                        slot.status(),
-                        Some(folder),
-                        k,
-                        layers,
-                    ));
-                }
+                contents =
+                    contents.children(group_rows(s, &group.entries, Some(folder), k, layers));
                 section = section.child(contents);
             }
             shell = shell.child(section.children(reorder_indicator(s, &drag_item, k)));
@@ -519,79 +609,38 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                     .wrap()
                     .padding(10.0),
                 );
-            } else if group.entries.is_empty() && s.play.sessions.is_empty() {
+            } else if group.entries.is_empty() {
                 rows = rows.child(empty_hint());
             }
-            for slot in group.entries {
-                let entry = slot
-                    .get(&s.workspace)
-                    .expect("group slot index comes from this workspace");
-                rows = rows.child(session_row(s, entry, slot.status(), None, k, layers));
-            }
+            rows = rows.children(group_rows(s, &group.entries, None, k, layers));
             shell = shell.child(rows);
         }
     }
-    for entry in &s.play.sessions {
-        let key = entry.key;
-        let active = s.play.active == Some(key) && s.page == Page::Play;
-        let game = if active {
-            s.play.game.as_ref().unwrap_or(&entry.game)
-        } else {
-            &entry.game
-        };
-        let status = if game.result.is_some() {
-            "Partida encerrada"
-        } else if entry.request.is_some() {
-            "Stockfish pensando"
-        } else if game.human_turn() {
-            "Sua vez"
-        } else {
-            "Vez do Stockfish"
-        };
-        let title = format!("Partida {key} · {}", game.opponent_label());
-        shell = shell.child(
-            SidebarRow::new(&title)
-                .icon(&icons::GAME)
-                .subtitle(status)
-                .selected(active)
-                .height(48.0)
-                .on_select(move |s: &mut State, _| s.activate_play(key))
-                .trailing(
-                    ui::icon_feedback(
-                        IconButton::new(&icons::CLOSE)
-                            .variant(IconButtonVariant::GhostMuted)
-                            .control_size(ControlSize::Small)
-                            .label(format!("Fechar partida {key}"))
-                            .build(k),
-                        k,
-                    )
-                    .key(format!("close-play-{key}"))
-                    .on_press(move |s: &mut State| s.close_play(key)),
-                )
-                .build(k)
-                .key(format!("play-session-{key}"))
-                .help(format!(
-                    "{title} · {} · {status}",
-                    if game.human.is_white() {
-                        "Brancas"
-                    } else {
-                        "Pretas"
-                    }
-                )),
+    let mut settings = SidebarRow::new("Configurações")
+        .icon(&icons::GEAR)
+        .selected(s.page == Page::Settings)
+        .height(36.0)
+        .on_select(open_settings_from_sidebar);
+    if s.updater.available() {
+        settings = settings.trailing(
+            el().w(6.0)
+                .h(6.0)
+                .radius(3.0)
+                .fill(k.c.text_base)
+                .inert()
+                .help("Atualização disponível"),
         );
     }
     shell
-        .footer(
-            SidebarRow::new("Configurações")
-                .icon(&icons::GEAR)
-                .selected(s.page == Page::Settings)
-                .height(36.0)
-                .on_select(|s: &mut State, _| s.open_settings())
-                .build(k)
-                .key("settings-nav"),
-        )
+        .footer(settings.build(k).key("settings-nav"))
         .footer(col().gap(5.0).px(12.0).py(8.0))
         .build(k)
+}
+fn open_settings_from_sidebar(s: &mut State, _: &mut rune::Tx) {
+    s.open_settings();
+    if s.updater.available() {
+        s.section = crate::state::SettingsSection::About;
+    }
 }
 fn rail_button(icon: &'static rune::Icon, label: &str, selected: bool, k: &Kit) -> El {
     ui::icon_feedback(
@@ -648,18 +697,29 @@ pub fn view(
 ) -> El {
     if let Some(drag) = &s.session_drag
         && let Some((title, glyph)) = match &drag.item {
-            DragItem::Session(key) => s
+            DragItem::Session(SessionKey::Review(key)) => s
                 .workspace
                 .iter()
                 .find(|entry| entry.key == *key)
-                .map(|entry| (entry.title.as_str(), &icons::SESSION)),
+                .map(|entry| (entry.title.clone(), &icons::SESSION)),
+            DragItem::Session(SessionKey::Play(key)) => s
+                .play
+                .sessions
+                .iter()
+                .find(|entry| entry.key == *key)
+                .map(|entry| {
+                    (
+                        format!("Partida {} · {}", entry.key, entry.game.opponent_label()),
+                        &icons::GAME,
+                    )
+                }),
             DragItem::Folder(id) => s
                 .preferences
                 .sessions
                 .folders
                 .iter()
                 .find(|folder| folder.id == *id)
-                .map(|folder| (folder.name.as_str(), &rune_kit::glyphs::FOLDER)),
+                .map(|folder| (folder.name.clone(), &rune_kit::glyphs::FOLDER)),
         }
     {
         layers.push(
@@ -674,7 +734,7 @@ pub fn view(
                 .border(1.0, k.c.border_base)
                 .radius(k.radius.md)
                 .child(icon(glyph, 14.0).color(k.c.icon_muted))
-                .child(ui::label(title, 12.0, k.c.text_base).min_w(0.0).truncate())
+                .child(ui::label(&title, 12.0, k.c.text_base).min_w(0.0).truncate())
                 .key("session-drag-preview")
                 .a11y_hidden()
                 .inert(),
@@ -795,22 +855,38 @@ pub fn view(
                         .scroll(rune::ScrollSpec {
                             stick_bottom: false,
                         })
-                        .children(s.play.sessions.iter().map(|entry| {
-                            let key = entry.key;
-                            rail_button(
-                                &icons::GAME,
-                                &format!("Partida {key} · {}", entry.game.opponent_label()),
-                                s.page == Page::Play && s.play.active == Some(key),
-                                k,
-                            )
-                            .key(format!("rail-play-{key}"))
-                            .on_press(move |s: &mut State| s.activate_play(key))
-                        })),
+                        .children({
+                            // The compact rail has no room for drag targets, but it
+                            // still follows the same order as the expanded sidebar.
+                            let mut games: Vec<_> = s.play.sessions.iter().collect();
+                            games.sort_by_key(|entry| {
+                                s.session_order
+                                    .iter()
+                                    .position(|key| *key == SessionKey::Play(entry.key))
+                                    .unwrap_or(usize::MAX)
+                            });
+                            games.into_iter().map(|entry| {
+                                let key = entry.key;
+                                rail_button(
+                                    &icons::GAME,
+                                    &format!("Partida {key} · {}", entry.game.opponent_label()),
+                                    s.page == Page::Play && s.play.active == Some(key),
+                                    k,
+                                )
+                                .key(format!("rail-play-{key}"))
+                                .on_press(move |s: &mut State| s.activate_play(key))
+                            })
+                        }),
                 )
                 .child(
                     rail_button(&icons::GEAR, "Configurações", s.page == Page::Settings, k)
                         .key("rail-settings")
-                        .on_press(|s: &mut State| s.open_settings()),
+                        .on_press(|s: &mut State| {
+                            s.open_settings();
+                            if s.updater.available() {
+                                s.section = crate::state::SettingsSection::About;
+                            }
+                        }),
                 ),
         );
     }
@@ -958,7 +1034,7 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
 #[cfg(test)]
 mod tests {
     use crate::{
-        session_style::SessionColor,
+        session_style::{DragItem, InsertSide, SessionColor, SessionDropTarget, SessionKey},
         state::{Page, State},
     };
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -1020,14 +1096,13 @@ mod tests {
             for (i, entry) in state.workspace.iter_mut().enumerate() {
                 entry.folder_id = Some(format!("bench-{}", i % folders));
             }
-            for entry in state.workspace.iter().rev() {
-                state
-                    .session_order
-                    .entry(entry.folder_id.clone().unwrap())
-                    .or_default()
-                    .push(entry.key);
-            }
-            let source = DragItem::Session(state.workspace[0].key);
+            state.session_order = state
+                .workspace
+                .iter()
+                .rev()
+                .map(|entry| SessionKey::Review(entry.key))
+                .collect();
+            let source = DragItem::Session(SessionKey::Review(state.workspace[0].key));
             let target = format!(
                 "session-folder-bench-0/session-{}",
                 state.workspace[folders].key
@@ -1134,7 +1209,10 @@ mod tests {
         rt.secondary_down(x, y);
         rt.secondary_up(x, y);
         settle(&mut rt);
-        assert_eq!(rt.state.session_menu.map(|(target, _)| target), Some(key));
+        assert_eq!(
+            rt.state.session_menu.map(|(target, _)| target),
+            Some(SessionKey::Review(key))
+        );
         assert!(
             rt.elements()
                 .iter()
@@ -1156,7 +1234,13 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(&mut rt);
-        assert_eq!(rt.state.session_folder(key).unwrap().name, "Aberturas");
+        assert_eq!(
+            rt.state
+                .session_folder(SessionKey::Review(key))
+                .unwrap()
+                .name,
+            "Aberturas"
+        );
         assert!(
             rt.elements().iter().any(|e| {
                 e.key.as_deref() == Some(&format!("session-{key}"))
@@ -1205,7 +1289,10 @@ mod tests {
         assert!(focused_row, "the session row is reachable with arrow keys");
 
         key(&mut rt, Key::Function(10), true);
-        assert_eq!(rt.state.session_menu.map(|(target, _)| target), Some(1));
+        assert_eq!(
+            rt.state.session_menu.map(|(target, _)| target),
+            Some(SessionKey::Review(1))
+        );
         key(&mut rt, Key::Escape, false);
         assert_eq!(rt.state.session_menu, None);
         assert_eq!(focused(&rt).as_deref(), Some("session-1"), "focus returns");
@@ -1237,7 +1324,8 @@ mod tests {
         settle(&mut rt);
         let id = rt.state.preferences.sessions.folders[0].id.clone();
         let key = rt.state.workspace[0].key;
-        rt.state.move_session(key, Some(id.clone()));
+        rt.state
+            .move_session(SessionKey::Review(key), Some(id.clone()));
         rt.state.toggle_folder(id.clone());
         rt.invalidate();
         settle(&mut rt);
@@ -1249,9 +1337,18 @@ mod tests {
         settle(&mut rt);
         tap(&mut rt, "save-folder");
         settle(&mut rt);
-        assert_eq!(rt.state.session_folder(key).unwrap().name, "Estudos");
         assert_eq!(
-            rt.state.session_folder(key).unwrap().color,
+            rt.state
+                .session_folder(SessionKey::Review(key))
+                .unwrap()
+                .name,
+            "Estudos"
+        );
+        assert_eq!(
+            rt.state
+                .session_folder(SessionKey::Review(key))
+                .unwrap()
+                .color,
             crate::session_style::SessionColor::Green
         );
         choose_folder_action(&mut rt, &id, "Excluir pasta");
@@ -1343,7 +1440,8 @@ mod tests {
         let second = rt.state.workspace[1].key;
         crate::fixtures::file_session(&mut rt.state, first, SessionColor::Blue);
         crate::fixtures::file_session(&mut rt.state, second, SessionColor::Amber);
-        rt.state.move_session(second, Some("fixture-blue".into()));
+        rt.state
+            .move_session(SessionKey::Review(second), Some("fixture-blue".into()));
         rt.state.toggle_folder("fixture-amber".into());
         let active = rt.state.active_workspace;
         let blue = "folder-toggle-fixture-blue";
@@ -1421,7 +1519,13 @@ mod tests {
         settle(&mut rt);
         begin_drag(&mut rt, &format!("session-{second}"));
         drop_on(&mut rt, "folder-toggle-fixture-blue");
-        assert_eq!(rt.state.session_folder(second).unwrap().id, "fixture-blue");
+        assert_eq!(
+            rt.state
+                .session_folder(SessionKey::Review(second))
+                .unwrap()
+                .id,
+            "fixture-blue"
+        );
         assert!(
             !rt.state
                 .preferences
@@ -1435,10 +1539,20 @@ mod tests {
         );
         begin_drag(&mut rt, &format!("session-{second}"));
         drop_on(&mut rt, "folder-toggle-fixture-amber");
-        assert_eq!(rt.state.session_folder(second).unwrap().id, "fixture-amber");
+        assert_eq!(
+            rt.state
+                .session_folder(SessionKey::Review(second))
+                .unwrap()
+                .id,
+            "fixture-amber"
+        );
         begin_drag(&mut rt, &format!("session-{second}"));
         drop_on(&mut rt, "session-unfiled");
-        assert!(rt.state.session_folder(second).is_none());
+        assert!(
+            rt.state
+                .session_folder(SessionKey::Review(second))
+                .is_none()
+        );
         assert_eq!(
             rt.state
                 .workspace
@@ -1469,13 +1583,25 @@ mod tests {
         begin_drag(&mut rt, &format!("session-{session}"));
         key(&mut rt, Key::Escape, false);
         assert!(rt.state.session_drag.is_none());
-        assert_eq!(rt.state.session_folder(session).unwrap().id, "fixture-blue");
+        assert_eq!(
+            rt.state
+                .session_folder(SessionKey::Review(session))
+                .unwrap()
+                .id,
+            "fixture-blue"
+        );
         begin_drag(&mut rt, &format!("session-{session}"));
         rt.pointer_move(1100.0, 100.0);
         rt.pointer_up(1100.0, 100.0);
         settle(&mut rt);
         assert!(rt.state.session_drag.is_none());
-        assert_eq!(rt.state.session_folder(session).unwrap().id, "fixture-blue");
+        assert_eq!(
+            rt.state
+                .session_folder(SessionKey::Review(session))
+                .unwrap()
+                .id,
+            "fixture-blue"
+        );
         tap(&mut rt, &format!("session-{session}"));
         settle(&mut rt);
         assert_eq!(rt.state.active_workspace, Some(session));
@@ -1518,6 +1644,150 @@ mod tests {
         rt.pointer_up(sx + 2.0, sy + 1.0);
         settle(&mut rt);
         assert!(rt.state.session_drag.is_none());
-        assert_eq!(rt.state.session_folder(second).unwrap().id, "fixture-amber");
+        assert_eq!(
+            rt.state
+                .session_folder(SessionKey::Review(second))
+                .unwrap()
+                .id,
+            "fixture-amber"
+        );
+    }
+
+    #[test]
+    fn game_rows_support_folder_context_menus_from_the_pointer() {
+        let mut rt = rune::App::new(crate::spec()).headless_runtime(
+            (1220.0, 900.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.state = crate::fixtures::play_scene(2);
+        let key = rt.state.play.sessions[1].key;
+        crate::fixtures::file_play_session(&mut rt.state, key, SessionColor::Blue);
+        settle(&mut rt);
+
+        let row = format!("play-session-{key}");
+        assert!(rt.find(&row).is_some(), "the game row is visible");
+        assert!(
+            rt.elements().iter().any(|e| {
+                e.key.as_deref() == Some(&row)
+                    && e.label
+                        .as_deref()
+                        .is_some_and(|label| label.contains("Pasta: Aberturas"))
+            }),
+            "the game row names its folder"
+        );
+        let (x, y) = rt.find(&row).expect("game row");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(&mut rt);
+        assert_eq!(
+            rt.state.session_menu.map(|(target, _)| target),
+            Some(SessionKey::Play(key))
+        );
+        let (x, y) = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.label.as_deref() == Some("Sem pasta")
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with("play-menu-"))
+            })
+            .map(|e| (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0))
+            .expect("unfiled menu item");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.state.session_folder(SessionKey::Play(key)).is_none());
+        assert_eq!(rt.state.session_menu, None);
+        assert!(rt.find(&row).is_some(), "moving a game keeps it open");
+
+        let (x, y) = rt.find(&row).expect("game row");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(&mut rt);
+        let (x, y) = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.label.as_deref() == Some("Fechar sessão")
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with("play-menu-"))
+            })
+            .map(|e| (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0))
+            .expect("close menu item");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.state.play.sessions.iter().all(|entry| entry.key != key));
+        assert!(rt.find(&row).is_none());
+    }
+
+    #[test]
+    fn dragging_games_between_folders_and_unfiled_does_not_switch_matches() {
+        let mut rt = rune::App::new(crate::spec()).headless_runtime(
+            (1220.0, 900.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.state = crate::fixtures::play_scene(2);
+        let first = rt.state.play.sessions[0].key;
+        let key = rt.state.play.sessions[1].key;
+        crate::fixtures::file_play_session(&mut rt.state, first, SessionColor::Blue);
+        crate::fixtures::file_play_session(&mut rt.state, key, SessionColor::Amber);
+        settle(&mut rt);
+        let row = format!("play-session-{key}");
+        let active = rt.state.play.active;
+
+        begin_drag(&mut rt, &row);
+        drop_on(&mut rt, "folder-toggle-fixture-blue");
+        assert_eq!(
+            rt.state
+                .session_folder(SessionKey::Play(key))
+                .expect("filed game")
+                .id,
+            "fixture-blue"
+        );
+        assert_eq!(rt.state.play.active, active, "drag must not switch matches");
+
+        begin_drag(&mut rt, &row);
+        drop_on(&mut rt, "session-unfiled");
+        assert!(rt.state.session_folder(SessionKey::Play(key)).is_none());
+        assert_eq!(rt.state.play.active, active);
+        assert_eq!(rt.state.play.sessions[1].key, key);
+    }
+
+    #[test]
+    fn collapsed_rail_follows_the_saved_game_order() {
+        let mut rt = rune::App::new(crate::spec()).headless_runtime(
+            (1220.0, 900.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.state = crate::fixtures::play_scene(2);
+        rt.state.sidebar.set_open(false);
+        let first = rt.state.play.sessions[0].key;
+        let second = rt.state.play.sessions[1].key;
+        rt.state.apply_session_drop(
+            DragItem::Session(SessionKey::Play(first)),
+            SessionDropTarget::Reorder(
+                DragItem::Session(SessionKey::Play(second)),
+                InsertSide::After,
+            ),
+        );
+        settle(&mut rt);
+        let y = |key: u64| {
+            rt.find(&format!("rail-play-{key}"))
+                .unwrap_or_else(|| panic!("rail game {key}"))
+                .1
+        };
+        assert!(y(second) < y(first));
     }
 }

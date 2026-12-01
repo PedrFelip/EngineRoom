@@ -59,6 +59,7 @@ impl State {
             page: self.page,
             previous_page: self.previous_page,
             section: self.section,
+            session_order: self.session_order.clone(),
             pgn: self.pgn.text.clone(),
             import_source: self.import_source,
             profile: self.profile,
@@ -85,6 +86,8 @@ impl State {
         } = restored;
         self.workspace = reviews;
         self.play.sessions = plays;
+        self.session_order = d.session_order.clone();
+        self.normalize_session_order();
         self.next_workspace_key = self.workspace.iter().map(|v| v.key).max().unwrap_or(0);
         self.play.next_key = self.play.sessions.iter().map(|v| v.key).max().unwrap_or(0);
         self.active_workspace = None;

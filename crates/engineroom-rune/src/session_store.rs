@@ -109,6 +109,8 @@ impl SavedVariation {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SavedPlay {
     #[serde(default)]
+    folder_id: Option<String>,
+    #[serde(default)]
     mode: crate::play::PlayMode,
     #[serde(default)]
     show_eval: bool,
@@ -126,6 +128,7 @@ pub(crate) struct SavedPlay {
 impl SavedPlay {
     pub fn capture(s: &PlaySession) -> Self {
         Self {
+            folder_id: s.folder_id.clone(),
             key: s.key,
             mode: s.game.mode,
             show_eval: s.game.show_eval,
@@ -181,6 +184,9 @@ impl SavedPlay {
         Ok(PlaySession {
             key: self.key,
             request: None,
+            folder_id: self
+                .folder_id
+                .filter(|id| !id.is_empty() && !id.contains('/')),
             game,
             cursor,
             flipped: self.flipped,
@@ -236,6 +242,9 @@ pub(crate) struct Document {
     pub page: Page,
     pub previous_page: Page,
     pub section: SettingsSection,
+    /// Global sidebar order of reviews and games; older documents rebuild it.
+    #[serde(default)]
+    pub session_order: Vec<crate::session_style::SessionKey>,
     pub pgn: String,
     pub import_source: ImportSource,
     pub profile: Profile,
@@ -289,8 +298,36 @@ impl Document {
         } else {
             None
         };
+        let mut document = self;
+        let existing = std::mem::take(&mut document.session_order);
+        let mut seen = std::collections::BTreeSet::new();
+        for key in existing {
+            let exists = match key {
+                crate::session_style::SessionKey::Review(key) => {
+                    reviews.iter().any(|entry| entry.key == key)
+                }
+                crate::session_style::SessionKey::Play(key) => {
+                    plays.iter().any(|entry| entry.key == key)
+                }
+            };
+            if exists && seen.insert(key) {
+                document.session_order.push(key);
+            }
+        }
+        for review in &reviews {
+            let key = crate::session_style::SessionKey::Review(review.key);
+            if seen.insert(key) {
+                document.session_order.push(key);
+            }
+        }
+        for play in &plays {
+            let key = crate::session_style::SessionKey::Play(play.key);
+            if seen.insert(key) {
+                document.session_order.push(key);
+            }
+        }
         Ok(Restored {
-            document: self,
+            document,
             reviews,
             plays,
             draft,
@@ -430,7 +467,10 @@ fn write(path: &Path, doc: Document, previous: &mut Option<Vec<u8>>) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{ReviewTab, State};
+    use crate::{
+        session_style::{SessionDropTarget, SessionKey},
+        state::{ReviewTab, State},
+    };
 
     fn path() -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -507,6 +547,67 @@ mod tests {
         restored.restore_workspace(doc.hydrate().expect("replay valid workspace"));
         restored
     }
+    #[test]
+    fn game_folders_and_visual_order_survive_a_workspace_roundtrip() {
+        let mut state = crate::fixtures::play_scene(3);
+        let folder = crate::session_style::SessionFolder {
+            id: "viagem".into(),
+            name: "Viagem".into(),
+            color: crate::session_style::SessionColor::Blue,
+        };
+        state.preferences.sessions.folders.push(folder);
+        let games: Vec<u64> = state.play.sessions.iter().map(|entry| entry.key).collect();
+        state.move_session(SessionKey::Play(games[0]), Some("viagem".into()));
+        state.move_session(SessionKey::Play(games[2]), Some("viagem".into()));
+        state.apply_session_drop(
+            crate::session_style::DragItem::Session(SessionKey::Play(games[2])),
+            SessionDropTarget::Reorder(
+                crate::session_style::DragItem::Session(SessionKey::Play(games[0])),
+                crate::session_style::InsertSide::Before,
+            ),
+        );
+        let order = state.session_order.clone();
+        let restored = roundtrip(&mut state);
+        assert_eq!(restored.session_order, order);
+        let filed = |key: u64| {
+            restored
+                .play
+                .sessions
+                .iter()
+                .find(|entry| entry.key == key)
+                .expect("restored game")
+                .folder_id
+                .as_deref()
+        };
+        assert_eq!(filed(games[0]), Some("viagem"));
+        assert_eq!(filed(games[2]), Some("viagem"));
+        assert_eq!(filed(games[1]), None);
+    }
+
+    #[test]
+    fn legacy_workspace_without_play_folders_or_order_still_restores() {
+        let mut state = crate::fixtures::play_scene(2);
+        let doc = state.workspace_document();
+        let mut value = serde_json::to_value(&doc).expect("encode document");
+        value
+            .as_object_mut()
+            .expect("document object")
+            .remove("session_order");
+        for play in value["plays"].as_array_mut().expect("plays array") {
+            play.as_object_mut()
+                .expect("play object")
+                .remove("folder_id");
+        }
+        let legacy: Document = serde_json::from_value(value).expect("legacy document");
+        let restored = legacy.hydrate().expect("legacy workspace");
+        assert_eq!(restored.plays.len(), 2);
+        assert!(restored.plays.iter().all(|play| play.folder_id.is_none()));
+        assert_eq!(
+            restored.document.session_order.len(),
+            restored.reviews.len() + restored.plays.len()
+        );
+    }
+
     #[test]
     fn restores_fifteen_games_review_variations_selection_and_draft() {
         let mut s = State::fixture();

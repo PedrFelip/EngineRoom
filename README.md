@@ -143,7 +143,8 @@ processos ao encerrar.
 ## Distribuição
 
 As releases fornecem AppImage para Linux x86_64 e instalador NSIS para Windows
-x86_64. A instalação e as atualizações são manuais. Veja [releases](docs/releases.md)
+x86_64. O app verifica novas versões ao iniciar e mostra a atualização em
+**Configurações → Sobre**. Veja [releases](docs/releases.md)
 para o empacotamento e a automação.
 
 ## Licença

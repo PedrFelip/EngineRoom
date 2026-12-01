@@ -1,6 +1,9 @@
 //! UI intents and stale-response rejection for games against Stockfish.
 use super::{Page, State};
-use crate::play::{Match, PlaySession, Side};
+use crate::{
+    play::{Match, PlaySession, Side},
+    session_style::{DragItem, SessionKey},
+};
 use shakmaty::Color;
 impl State {
     pub fn start_play(&mut self) {
@@ -314,9 +317,16 @@ impl State {
             .iter()
             .find(|entry| entry.key == key)
             .and_then(|entry| entry.request);
+        let folder_id = self
+            .play
+            .sessions
+            .iter()
+            .find(|entry| entry.key == key)
+            .and_then(|entry| entry.folder_id.clone());
         let saved = PlaySession {
             request,
             key,
+            folder_id,
             game: game.clone(),
             cursor: self.play.cursor,
             flipped: self.flipped,
@@ -327,6 +337,7 @@ impl State {
             *entry = saved;
         } else {
             self.play.sessions.push(saved);
+            self.session_order.push(SessionKey::Play(key));
         }
     }
     pub(super) fn park_play(&mut self) {
@@ -383,6 +394,14 @@ impl State {
         self.sync_play();
     }
     pub fn close_play(&mut self, key: u64) {
+        if self
+            .session_drag
+            .as_ref()
+            .is_some_and(|drag| drag.item == DragItem::Session(SessionKey::Play(key)))
+        {
+            self.session_drag = None;
+        }
+        self.session_menu = None;
         let visible =
             self.page == Page::Play && self.play.active == Some(key) && self.play.game.is_some();
         if let Some(entry) = self.play.sessions.iter().find(|entry| entry.key == key)
@@ -406,6 +425,7 @@ impl State {
         {
             bridge.cancel_play(request);
         }
+        self.forget_session_order(SessionKey::Play(key));
         self.play.sessions.retain(|entry| entry.key != key);
         if visible
             && self.play.game.is_none()

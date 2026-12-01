@@ -154,6 +154,8 @@ impl State {
             .expect("workspace ID exhausted");
         let key = self.next_workspace_key;
         self.workspace.push(self.snapshot(key, config));
+        self.session_order
+            .push(crate::session_style::SessionKey::Review(key));
         self.active_workspace = Some(key);
     }
     pub(super) fn park_review(&mut self) {
@@ -299,11 +301,12 @@ impl State {
         }
     }
     pub fn close_review(&mut self, key: u64) {
-        if self
-            .session_drag
-            .as_ref()
-            .is_some_and(|drag| drag.item == crate::session_style::DragItem::Session(key))
-        {
+        if self.session_drag.as_ref().is_some_and(|drag| {
+            drag.item
+                == crate::session_style::DragItem::Session(
+                    crate::session_style::SessionKey::Review(key),
+                )
+        }) {
             self.session_drag = None;
         }
         self.session_menu = None;
@@ -321,7 +324,7 @@ impl State {
         {
             bridge.close(id);
         }
-        self.forget_session_order(key);
+        self.forget_session_order(crate::session_style::SessionKey::Review(key));
         self.workspace.remove(index);
         if active && original_page != Page::Review {
             self.real_result = None;

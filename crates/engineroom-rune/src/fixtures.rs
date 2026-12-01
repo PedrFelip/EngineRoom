@@ -163,9 +163,24 @@ pub fn workspace_scene() -> State {
 
 /// Populate named folders for deterministic sidebar scenes.
 pub fn file_session(s: &mut State, key: u64, color: crate::session_style::SessionColor) {
+    use crate::session_style::SessionKey;
+    if let Some(id) = ensure_folder(s, color) {
+        s.move_session(SessionKey::Review(key), Some(id));
+    }
+}
+
+/// File a Stockfish game alongside reviews in the same named folders.
+pub fn file_play_session(s: &mut State, key: u64, color: crate::session_style::SessionColor) {
+    use crate::session_style::SessionKey;
+    if let Some(id) = ensure_folder(s, color) {
+        s.move_session(SessionKey::Play(key), Some(id));
+    }
+}
+
+fn ensure_folder(s: &mut State, color: crate::session_style::SessionColor) -> Option<String> {
     use crate::session_style::{SessionColor, SessionFolder};
     if color == SessionColor::None {
-        return;
+        return None;
     }
     let id = format!("fixture-{}", color.slug());
     if !s
@@ -189,7 +204,7 @@ pub fn file_session(s: &mut State, key: u64, color: crate::session_style::Sessio
             color,
         });
     }
-    s.move_session(key, Some(id));
+    Some(id)
 }
 
 /// Populates the native play workspace without creating engine or database tasks.

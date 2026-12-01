@@ -19,6 +19,8 @@ pub enum Side {
 pub struct PlaySession {
     pub request: Option<u64>,
     pub key: u64,
+    /// Session-local folder membership, shared with review sessions.
+    pub folder_id: Option<String>,
     pub game: Match,
     pub cursor: usize,
     pub flipped: bool,

@@ -20,6 +20,7 @@ mod session_style;
 mod startup;
 mod state;
 mod theme;
+mod updater;
 mod variation;
 
 use rune::{AppSpec, Cx, El};
@@ -246,7 +247,35 @@ fn spec() -> AppSpec<State> {
                 fixtures::file_session(s, first, session_style::SessionColor::Blue);
                 fixtures::file_session(s, second, session_style::SessionColor::Amber);
                 s.session_drag = Some(session_style::SessionDrag {
-                    item: session_style::DragItem::Session(second),
+                    item: session_style::DragItem::Session(session_style::SessionKey::Review(
+                        second,
+                    )),
+                    point: [100.0, 238.0],
+                    target: Some(session_style::SessionDropTarget::Folder(
+                        "fixture-blue".into(),
+                    )),
+                });
+            }),
+            ("play-grouped", |s| {
+                *s = fixtures::play_scene(3);
+                let keys: Vec<u64> = s.play.sessions.iter().map(|entry| entry.key).collect();
+                for (index, key) in keys.into_iter().enumerate() {
+                    let color = match index % 3 {
+                        0 => session_style::SessionColor::Blue,
+                        1 => session_style::SessionColor::Amber,
+                        _ => session_style::SessionColor::None,
+                    };
+                    fixtures::file_play_session(s, key, color);
+                }
+            }),
+            ("play-drag", |s| {
+                *s = fixtures::play_scene(2);
+                let first = s.play.sessions[0].key;
+                let second = s.play.sessions[1].key;
+                fixtures::file_play_session(s, first, session_style::SessionColor::Blue);
+                fixtures::file_play_session(s, second, session_style::SessionColor::Amber);
+                s.session_drag = Some(session_style::SessionDrag {
+                    item: session_style::DragItem::Session(session_style::SessionKey::Play(second)),
                     point: [100.0, 238.0],
                     target: Some(session_style::SessionDropTarget::Folder(
                         "fixture-blue".into(),
@@ -270,7 +299,10 @@ fn spec() -> AppSpec<State> {
                 *s = fixtures::workspace_scene();
                 let key = s.workspace[0].key;
                 fixtures::file_session(s, key, session_style::SessionColor::Blue);
-                s.open_session_menu(key, rune::PointerPress { x: 40.0, y: 300.0 });
+                s.open_session_menu(
+                    session_style::SessionKey::Review(key),
+                    rune::PointerPress { x: 40.0, y: 300.0 },
+                );
             }),
             ("sessions-grouped-light", |s| {
                 *s = fixtures::workspace_scene();
@@ -560,6 +592,16 @@ fn spec() -> AppSpec<State> {
                 s.profile = state::Profile::Manual;
             }),
             ("settings", |s| s.open_settings()),
+            ("settings-update", |s| {
+                s.open_settings();
+                s.section = SettingsSection::About;
+                s.updater.show_demo(false);
+            }),
+            ("settings-update-downloading", |s| {
+                s.open_settings();
+                s.section = SettingsSection::About;
+                s.updater.show_demo(true);
+            }),
             ("settings-light", |s| {
                 s.open_settings();
                 s.preferences.appearance = Appearance::Light;
@@ -590,6 +632,7 @@ fn spec() -> AppSpec<State> {
                 }
                 s.setup_avatars(wake.clone());
                 s.setup_file_dialog(wake.clone());
+                s.updater.setup(wake.clone());
                 s.setup_startup(wake);
             }
         }),
@@ -598,7 +641,8 @@ fn spec() -> AppSpec<State> {
                 s.active_variation,
                 s.active_variation.map(|i| s.variations[i].cursor),
             );
-            let changed = s.poll_startup(now, tx) | s.tick(now) | s.poll_bridge();
+            let changed =
+                s.poll_startup(now, tx) | s.tick(now) | s.poll_bridge() | s.updater.poll(tx);
             if s.history_focus_after_delete {
                 s.history_focus_after_delete = false;
                 tx.focus("history-search", true);
@@ -655,6 +699,8 @@ fn spec() -> AppSpec<State> {
     }
 }
 fn main() {
+    #[cfg(any(target_os = "linux", windows))]
+    updater::verify_version_request();
     rune::set_app_id("engineroom-rune");
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     if let Err(error) =
@@ -677,6 +723,14 @@ fn main() {
         .on_close(|s, _| s.flush_workspace())
         .on_quit(|s, _| s.flush_workspace())
         .run();
+    #[cfg(target_os = "linux")]
+    if let Err(error) = updater::launch_appimage() {
+        eprintln!("update relaunch: {error}");
+    }
+    #[cfg(windows)]
+    if let Err(error) = updater::finish_windows_update() {
+        eprintln!("update installer: {error}");
+    }
 }
 #[cfg(test)]
 mod analysis_lookup_bench;

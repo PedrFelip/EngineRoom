@@ -8,7 +8,6 @@ use crate::{
 use rune::{PointerPress, TextEdit};
 use rune_kit::shell::PaneState;
 use shakmaty::{Chess, Position, Role, Square};
-use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Page {
     #[default]
@@ -126,20 +125,21 @@ mod play_state;
 mod session_state;
 
 pub struct State {
+    pub updater: crate::updater::Updater,
     pub startup: crate::startup::Startup,
     pub play: crate::play::Play,
     avatars: Option<crate::avatar::Avatars>,
     pub workspace: Vec<WorkspaceReview>,
     pub active_workspace: Option<u64>,
-    /// Complete visual order for each folder whose sessions have been reordered.
-    /// Moves and closes update these lists alongside workspace membership.
-    pub session_order: BTreeMap<String, Vec<u64>>,
+    /// Global visual order of reviews and games across every folder.
+    /// Folder membership lives on each session; moves and closes prune this list.
+    pub session_order: Vec<crate::session_style::SessionKey>,
     pub session_drag: Option<crate::session_style::SessionDrag>,
     pub folder_menu: Option<(String, PointerPress)>,
     pub folder_editor: Option<crate::session_style::FolderEditor>,
     pub folder_name: TextEdit,
     /// Secondary-press target for the sidebar's context menu: session key and anchor point.
-    pub session_menu: Option<(u64, PointerPress)>,
+    pub session_menu: Option<(crate::session_style::SessionKey, PointerPress)>,
     next_workspace_key: u64,
     preference_store: Option<crate::preferences::Store>,
     preference_saved: Option<Preferences>,
@@ -224,12 +224,13 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            updater: crate::updater::Updater::default(),
             startup: crate::startup::Startup::default(),
             play: crate::play::Play::default(),
             avatars: None,
             workspace: Vec::new(),
             active_workspace: None,
-            session_order: BTreeMap::new(),
+            session_order: Vec::new(),
             session_drag: None,
             folder_menu: None,
             folder_editor: None,
