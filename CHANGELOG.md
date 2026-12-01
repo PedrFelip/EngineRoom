@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.1.0](https://github.com/PedrFelip/EngineRoom/compare/v3.0.0...v3.1.0) (2026-12-01)
+
+
+### Funcionalidades
+
+* **desktop:** add in-app updates and organize Stockfish sessions ([aaf4414](https://github.com/PedrFelip/EngineRoom/commit/aaf441422cefbedfd4d6749778daafd829279379))
+* **play:** add local games against Stockfish ([01a4e74](https://github.com/PedrFelip/EngineRoom/commit/01a4e7452152dead9611cce6893da27bb3e73294))
+* **play:** refine Stockfish games and desktop controls ([7405462](https://github.com/PedrFelip/EngineRoom/commit/7405462de4ef1f9fea278a928a42ec96299db69c))
+* promote EngineRoom 3.1 changes to main ([c1e54e1](https://github.com/PedrFelip/EngineRoom/commit/c1e54e1b77feda925be930c55ec8a16a8d0f5826))
+
+
+### Correções
+
+* **board:** improve legal move contrast ([f1df9c6](https://github.com/PedrFelip/EngineRoom/commit/f1df9c6a48ac47f4442af58753c8aef71ad98f12))
+* **packaging:** make the AppImage launcher executable for all users ([df49f6d](https://github.com/PedrFelip/EngineRoom/commit/df49f6d3e2e4bdaeb27425ae4ae2e72cae261622))
+
 ## [3.0.0](https://github.com/PedrFelip/EngineRoom/compare/v2.3.4...v3.0.0) (2026-11-28)
 
 
