@@ -28,9 +28,42 @@ durante o desenvolvimento.
 
 A navegação **Jogar contra Stockfish** abre uma partida local, sem relógio, com
 rating entre **1320 e 3190 Elo** e escolha de brancas, pretas ou cor aleatória.
-A força usa `UCI_LimitStrength` e `UCI_Elo` do Stockfish; o Elo é uma estimativa
-do motor, não uma equivalência ao rating do Chess.com. O executável é resolvido
+A força usa `UCI_LimitStrength` e `UCI_Elo` do Stockfish; é uma estimativa do motor,
+sem equivalência direta ao rating do Chess.com. O executável é resolvido
 pelos mesmos caminhos da análise nativa.
+
+A navegação usa glifos próprios e distintos: **Jogar** mostra um robô com um peão, e **Revisar** uma lente sobre um caminho de lances. Eles
+aparecem na barra lateral, na barra recolhida e nas listas de sessões, para que
+partidas e análises não se confundam. O formulário oferece quatro níveis de
+força como atalho, mantendo o slider para ajuste fino em 10 Elo. Durante a
+partida, o painel se identifica como **Partida**, com um ponto de estado (sua
+vez, motor pensando ou encerrada); consultar um lance anterior destaca um
+atalho para voltar à posição atual, e o fim da partida mostra o resultado antes
+da opção de analisar.
+
+Antes de começar, é possível ativar **Barra de avaliação** e **Feedback dos lances**.
+Ambos começam desligados e ficam fixos por partida, inclusive ao reabrir a sessão.
+As ajudas usam avaliações preliminares de 250 ms com força completa, independentes
+da dificuldade do adversário. As ajudas analisam apenas a partida visível e são canceladas ao sair dela ou jogar;
+os lances pendentes do adversário têm prioridade. Cada pedido avalia uma posição e libera o motor,
+priorizando a posição consultada e o último lance, sem recalcular todo o histórico
+ao reabrir. Em caso de falha, **Tentar novamente as ajudas** preserva os resultados
+já obtidos e retoma a análise. Sessões antigas fora dessa faixa são reabertas no Elo nativo mais próximo. A revisão final continua disponível com ou sem ajudas.
+
+**Modos especiais** oferece **Busca pelo empate**: com regras normais de xadrez,
+o adversário escolhe a avaliação mais próxima de 0,00, mesmo abrindo mão de
+vantagem. Não há controle de Elo. Cor e ajudas são escolhidas antes de iniciar;
+o objetivo acompanha a identificação do adversário e a sessão salva.
+
+A cada turno, Stockfish analisa todos os lances legais com MultiPV por 1,5 s,
+usando um thread e 32 MiB. A escolha usa a última profundidade em que todos os
+candidatos receberam uma avaliação exata, evitando misturar uma iteração parcial
+com a anterior. Empates na distância a zero têm desempate determinístico por UCI.
+É uma busca limitada: **não garante empate** nem equilíbrio contra qualquer jogada.
+Falhas de avaliação aparecem como erro com opção de tentar novamente.
+O adjudicador compartilhado com a partida normal ainda encerra automaticamente
+por repetição tripla ou 50 lances; a distinção entre reclamar empate e os limites
+automáticos FIDE (cinco repetições/75 lances) permanece pendente.
 
 O tabuleiro aceita cliques e arraste, roque, en passant e escolha de promoção.
 Xeque-mate, afogamento, material insuficiente, repetição tripla e a regra dos

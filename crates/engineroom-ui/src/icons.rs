@@ -1,6 +1,23 @@
 //! Primer Octicons; MIT license in assets/OCTICONS-LICENSE.txt.
 use rune::Icon;
 
+/// Icon sizes in points, by function.
+///
+/// `rune-kit` derives glyph sizes inside `Button` and `IconButton` from their
+/// `ControlSize` (12–18 pt). Use these constants only for the few explicit
+/// `rune::icon` calls, so inline and compact surfaces do not drift upward with
+/// navigation and action glyphs.
+pub mod size {
+    /// Leading glyphs in navigation rows and the collapsed rail.
+    pub const NAVIGATION: f32 = 16.0;
+    /// Glyphs inside push buttons and square icon buttons.
+    pub const ACTION: f32 = 16.0;
+    /// Glyphs in board playback and other toolbars.
+    pub const TOOLBAR: f32 = 16.0;
+    /// Glyphs beside headings, in headers and in compact indicators.
+    pub const INLINE: f32 = 14.0;
+}
+
 pub static PLUS: Icon = Icon {
     name: "plus",
     view: 16.0,
@@ -43,6 +60,26 @@ pub static SESSION: Icon = Icon {
     body: concat!(
         "<g fill=\"currentColor\" stroke=\"none\">",
         include_str!("../../../assets/book-16.svg"),
+        "</g>"
+    ),
+};
+/// Original EngineRoom glyph: a robot head with a hollow pawn in front (live games).
+pub static GAME: Icon = Icon {
+    name: "robot-pawn",
+    view: 16.0,
+    body: concat!(
+        "<g fill=\"currentColor\" stroke=\"none\">",
+        include_str!("../../../assets/play-game-16.svg"),
+        "</g>"
+    ),
+};
+/// Original EngineRoom glyph: a lens over a move path (post-game analysis).
+pub static REVIEW: Icon = Icon {
+    name: "review-lens",
+    view: 16.0,
+    body: concat!(
+        "<g fill=\"currentColor\" stroke=\"none\">",
+        include_str!("../../../assets/review-lens-16.svg"),
         "</g>"
     ),
 };

@@ -1444,3 +1444,233 @@ fn newly_created_fifteenth_game_is_visible_in_the_scrolling_session_list() {
     tap(&mut rt, "play-session-15");
     assert_eq!(rt.state.play.active, Some(15));
 }
+
+#[test]
+fn play_aids_are_opt_in_and_locked_to_each_match() {
+    let mut rt = runtime();
+    rt.state.open_play_setup();
+    rt.invalidate();
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!rt.state.play.show_eval && !rt.state.play.show_feedback);
+    tap(&mut rt, "play-show-eval");
+    tap(&mut rt, "play-show-feedback");
+    tap(&mut rt, "play-start");
+    assert!(
+        rt.state
+            .play
+            .game
+            .as_ref()
+            .is_some_and(|g| g.show_eval && g.show_feedback)
+    );
+    assert!(rt.presented("evaluation-meter").is_some());
+    assert!(rt.find("play-show-eval").is_none());
+    let assisted = rt.state.play.active.expect("assisted match");
+    rt.state.open_play_setup();
+    assert!(!rt.state.play.show_eval && !rt.state.play.show_feedback);
+    rt.state.start_play();
+    rt.invalidate();
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.presented("evaluation-meter").is_none());
+    rt.state.activate_play(assisted);
+    rt.invalidate();
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.presented("evaluation-meter").is_some());
+}
+
+#[test]
+fn normal_game_levels_set_rating_without_removing_the_slider() {
+    let mut rt = runtime();
+    rt.state.open_play_setup();
+    rt.invalidate();
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    tap(&mut rt, "play-level/segment2");
+    assert_eq!(rt.state.play.rating, 2500);
+    assert!(rt.presented("play-rating").is_some());
+    assert!(rt.presented("play-rating-label").is_some());
+    tap(&mut rt, "play-level/segment0");
+    assert_eq!(rt.state.play.rating, 1400);
+}
+
+#[test]
+fn consulting_an_old_move_offers_a_return_to_the_live_position() {
+    let mut rt = runtime();
+    rt.state = fixtures::play_scene(1);
+    rt.invalidate();
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.presented("play-history-banner").is_none());
+    tap(&mut rt, "move-2");
+    assert_eq!(rt.state.play.cursor, 2);
+    assert!(rt.presented("play-history-banner").is_some());
+    tap(&mut rt, "play-return-live");
+    assert_eq!(rt.state.play.cursor, 8);
+    assert!(rt.presented("play-history-banner").is_none());
+}
+
+#[test]
+fn resigning_shows_the_result_before_analysis() {
+    let mut rt = runtime();
+    rt.state = fixtures::play_scene(1);
+    rt.invalidate();
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    tap(&mut rt, "play-resign");
+    assert!(rt.presented("play-result-banner").is_some());
+    assert!(rt.presented("play-analyze").is_some());
+}
+
+#[test]
+fn assisted_feedback_and_retry_stay_inside_the_inspector() {
+    for (width, height) in [(720.0, 560.0), (1440.0, 1080.0)] {
+        let mut rt = runtime();
+        rt.state = fixtures::play_scene(1);
+        let game = rt.state.play.game.as_mut().expect("fixture match");
+        game.show_feedback = true;
+        game.evaluations = vec![Some(0); game.game.positions().len()];
+        game.aid_error = Some("temporary failure".into());
+        rt.set_viewport((width, height), 1.0);
+        rt.invalidate();
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        if width == 720.0 {
+            tap(&mut rt, "play-panels/segment1");
+        }
+        for key in ["play-feedback-preliminary", "play-retry-aids"] {
+            let rect = rt
+                .presented(key)
+                .unwrap_or_else(|| panic!("{key} should be presented at {width}"))
+                .0;
+            assert!(
+                rect[0] >= 0.0 && rect[0] + rect[2] <= width,
+                "{key}: {rect:?}"
+            );
+            assert!(
+                rect[1] >= 0.0 && rect[1] + rect[3] <= height,
+                "{key}: {rect:?}"
+            );
+        }
+        tap(&mut rt, "play-retry-aids");
+        assert!(
+            rt.state
+                .play
+                .game
+                .as_ref()
+                .expect("match")
+                .aid_error
+                .is_none()
+        );
+        assert!(rt.state.play.game.as_ref().expect("match").show_feedback);
+        assert!(rt.find("play-show-feedback").is_none());
+    }
+}
+
+#[test]
+fn play_rating_slider_fills_the_form_and_reaches_native_limits() {
+    for (width, height) in [(720.0, 560.0), (1440.0, 1080.0)] {
+        let mut rt = runtime();
+        rt.state.open_play_setup();
+        rt.set_viewport((width, height), 1.0);
+        rt.invalidate();
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let rect = rt.presented("play-rating").expect("rating slider").0;
+        let start = rt.presented("play-start").expect("start action").0;
+        assert!(
+            (rect[2] - start[2]).abs() <= 1.0,
+            "slider and action should align: {rect:?}, {start:?}"
+        );
+        let y = rect[1] + rect[3] / 2.0;
+        for (x, expected) in [(rect[0] + 1.0, 1320), (rect[0] + rect[2] - 1.0, 3190)] {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.play.rating, expected);
+        }
+    }
+}
+
+#[test]
+fn special_mode_starts_a_draw_seeking_match_without_elo() {
+    let mut rt = runtime();
+    rt.state.open_play_setup();
+    rt.invalidate();
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.play.setup, play::PlaySetup::Normal);
+    tap(&mut rt, "play-special-modes");
+    assert_eq!(rt.state.play.setup, play::PlaySetup::SpecialModes);
+    assert!(rt.find("play-draw-preview").is_some());
+    assert!(rt.find("play-normal-back").is_some());
+    tap(&mut rt, "play-draw-preview");
+    assert_eq!(rt.state.play.setup, play::PlaySetup::Draw);
+    assert!(!rt.state.play.draw_show_eval && !rt.state.play.draw_show_feedback);
+    assert!(
+        rt.find("play-start").is_some(),
+        "the mode offers a real match"
+    );
+    assert!(
+        rt.find("play-rating-label").is_none(),
+        "the preview must not offer Elo control"
+    );
+    assert!(rt.find("play-color").is_some());
+    tap(&mut rt, "play-start");
+    let game = rt.state.play.game.as_ref().expect("special match starts");
+    assert_eq!(game.mode, play::PlayMode::Draw);
+    assert!(!game.show_eval && !game.show_feedback);
+    assert!(game.game.black.contains("Busca pelo empate"));
+    assert!(!game.pgn().contains("Elo"));
+}
+
+#[test]
+fn draw_preview_choices_stay_demonstrative_and_preserve_the_normal_setup() {
+    use crate::play::Side;
+    let mut rt = runtime();
+    rt.state.open_play_setup();
+    rt.state.play.side = Side::Black;
+    rt.state.play.show_eval = true;
+    rt.invalidate();
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    tap(&mut rt, "play-special-modes");
+    tap(&mut rt, "play-draw-preview");
+    assert!(!rt.state.play.draw_show_eval && !rt.state.play.draw_show_feedback);
+    tap(&mut rt, "play-show-eval");
+    tap(&mut rt, "play-show-feedback");
+    tap(&mut rt, "play-color/segment0");
+    assert!(rt.state.play.draw_show_eval && rt.state.play.draw_show_feedback);
+    assert_eq!(rt.state.play.draw_side, Side::White);
+    tap(&mut rt, "play-special-back");
+    tap(&mut rt, "play-normal-back");
+    assert_eq!(rt.state.play.setup, play::PlaySetup::Normal);
+    assert_eq!(rt.state.play.side, Side::Black, "normal color survives");
+    assert!(rt.state.play.show_eval, "normal aid survives");
+    assert!(!rt.state.play.show_feedback);
+    // Re-entering the preview resets its own choices, not the normal ones.
+    tap(&mut rt, "play-special-modes");
+    tap(&mut rt, "play-draw-preview");
+    assert_eq!(rt.state.play.draw_side, Side::White);
+    assert!(!rt.state.play.draw_show_eval && !rt.state.play.draw_show_feedback);
+    assert_eq!(rt.state.play.side, Side::Black);
+    assert!(rt.state.play.show_eval);
+    tap(&mut rt, "play-special-back");
+    tap(&mut rt, "play-normal-back");
+    assert_eq!(rt.state.play.setup, play::PlaySetup::Normal);
+    rt.state.start_play();
+    let game = rt.state.play.game.as_ref().expect("normal match starts");
+    assert_eq!(game.human, shakmaty::Color::Black);
+    assert!(game.show_eval && !game.show_feedback);
+}

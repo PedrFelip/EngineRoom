@@ -308,6 +308,11 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
 pub(super) fn workspace(s: &State, k: &Kit, size: f32, compact: bool) -> El {
     let game = s.displayed_game();
     let playing = s.page == Page::Play;
+    let show_eval = if playing {
+        s.play.game.as_ref().is_some_and(|g| g.show_eval)
+    } else {
+        true
+    };
     let ratings = if playing {
         &[None, None]
     } else {
@@ -342,12 +347,12 @@ pub(super) fn workspace(s: &State, k: &Kit, size: f32, compact: bool) -> El {
                 .key("position-evaluation")
                 .items_center()
                 .gap(0.0)
-                .children((!playing).then(|| review_graph::readout(s, k, size)))
+                .children(show_eval.then(|| review_graph::readout(s, k, size)))
                 .child(
                     row()
                         .gap(10.0)
                         .items_start()
-                        .children((!playing).then(|| review_graph::meter(s, k, size)))
+                        .children(show_eval.then(|| review_graph::meter(s, k, size)))
                         .child(board::view(s, k, size)),
                 ),
         )
@@ -618,10 +623,18 @@ pub(super) fn move_list(s: &State, k: &Kit) -> El {
                     s.go_to(ply);
                     crate::reveal_move(s, tx);
                 });
-            if !playing
-                && s.preferences.feedback
-                && let Some(class) = s.classification(ply)
-            {
+            let class = if playing {
+                s.play
+                    .game
+                    .as_ref()
+                    .filter(|g| g.show_feedback)
+                    .and_then(|g| g.training_classification(ply))
+            } else if s.preferences.feedback {
+                s.classification(ply)
+            } else {
+                None
+            };
+            if let Some(class) = class {
                 cell = cell.child(review_feedback::badge(class));
             }
             line = line.child(cell);

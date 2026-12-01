@@ -173,6 +173,41 @@ fn spec() -> AppSpec<State> {
         families: theme::FAMILIES,
         scenes: &[
             ("play", |s| s.page = Page::Play),
+            ("play-special", |s| {
+                s.page = Page::Play;
+                s.play.setup = play::PlaySetup::SpecialModes;
+            }),
+            ("play-draw-preview", |s| {
+                s.page = Page::Play;
+                s.play.setup = play::PlaySetup::Draw;
+            }),
+            ("play-draw-game", |s| {
+                *s = fixtures::play_scene(1);
+                if let Some(game) = &mut s.play.game {
+                    game.set_mode(play::PlayMode::Draw);
+                }
+                if let Some(entry) = s.play.sessions.first_mut() {
+                    entry.game.set_mode(play::PlayMode::Draw);
+                }
+            }),
+            ("play-assisted", |s| {
+                *s = fixtures::play_scene(1);
+                if let Some(game) = &mut s.play.game {
+                    game.show_eval = true;
+                    game.show_feedback = true;
+                    game.evaluations = vec![
+                        Some(20),
+                        Some(15),
+                        Some(20),
+                        Some(25),
+                        Some(18),
+                        Some(15),
+                        Some(20),
+                        Some(10),
+                        Some(35),
+                    ];
+                }
+            }),
             ("play-game", |s| *s = fixtures::play_scene(1)),
             ("play-many", |s| *s = fixtures::play_scene(15)),
             ("sessions", |s| *s = fixtures::workspace_scene()),

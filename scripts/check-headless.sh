@@ -24,11 +24,7 @@ for scene in home-light review-light configure history settings settings-light d
     "$binary" --scene "$scene" --size "$size" --snap "artifacts/sidebar-$scene-$size.png" --tree "artifacts/sidebar-$scene-$size.json" --scale 1
   done
 done
-for scene in play play-game play-many; do
-  for size in 720x560 1440x1080; do
-    "$binary" --scene "$scene" --size "$size" --snap "artifacts/$scene-$size.png" --tree "artifacts/$scene-$size.json" --scale 1
-  done
-done
+# The play captures and their assertions are produced by check-play.py.
 python3 scripts/check-play.py
 python3 scripts/check-sidebar.py
 python3 scripts/check-tree.py

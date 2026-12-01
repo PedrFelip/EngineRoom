@@ -5,10 +5,18 @@ use shakmaty::Color;
 impl State {
     pub fn start_play(&mut self) {
         use std::hash::BuildHasher;
+        if self.play.setup == crate::play::PlaySetup::SpecialModes {
+            return;
+        }
         self.park_play();
         self.park_review();
         self.active_workspace = None;
-        let human = match self.play.side {
+        let draw = self.play.setup == crate::play::PlaySetup::Draw;
+        let human = match if draw {
+            self.play.draw_side
+        } else {
+            self.play.side
+        } {
             Side::White => Color::White,
             Side::Black => Color::Black,
             Side::Random => {
@@ -24,7 +32,21 @@ impl State {
         self.play.next_key += 1;
         self.play.active = Some(self.play.next_key);
         self.play.cursor = 0;
-        self.play.game = Some(Match::new(human, self.play.rating));
+        let mut game = Match::new(human, self.play.rating);
+        if draw {
+            game.set_mode(crate::play::PlayMode::Draw);
+        }
+        game.show_eval = if draw {
+            self.play.draw_show_eval
+        } else {
+            self.play.show_eval
+        };
+        game.show_feedback = if draw {
+            self.play.draw_show_feedback
+        } else {
+            self.play.show_feedback
+        };
+        self.play.game = Some(game);
         self.active_variation = None;
         self.compact_panel = false;
         self.review_sidebar.set_open(true);
@@ -68,7 +90,7 @@ impl State {
         self.play.thinking = false;
     }
     // Request identity belongs to the match, never to the visible page.
-    pub(super) fn queue_play(&mut self, key: u64) -> Option<(u64, u32, String)> {
+    pub(super) fn queue_play(&mut self, key: u64) -> Option<(u64, crate::play::Opponent, String)> {
         let entry = self
             .play
             .sessions
@@ -87,21 +109,34 @@ impl State {
         if self.play.active == Some(key) {
             self.play.thinking = true;
         }
-        Some((request, entry.game.rating, entry.game.position_command()))
+        Some((
+            request,
+            entry.game.opponent(),
+            entry.game.position_command(),
+        ))
     }
     pub(super) fn sync_play(&mut self) {
         self.save_play();
         if self.bridge.is_none() {
             return;
         }
+        if self
+            .play
+            .sessions
+            .iter()
+            .any(|entry| entry.game.result.is_none() && !entry.game.human_turn())
+        {
+            self.cancel_play_aids();
+        }
         let keys: Vec<_> = self.play.sessions.iter().map(|entry| entry.key).collect();
         for key in keys {
             if let Some((request, rating, position)) = self.queue_play(key)
                 && let Some(bridge) = &self.bridge
             {
-                bridge.play_move(request, rating, position);
+                bridge.play_opponent_move(request, rating, position);
             }
         }
+        self.sync_play_aids();
     }
     pub(super) fn receive_play_move(&mut self, request: u64, result: Result<String, String>) {
         self.save_play();
@@ -128,6 +163,107 @@ impl State {
                 self.selected_square = None;
             }
         }
+        self.sync_play_aids();
+    }
+    fn cancel_play_aids(&mut self) {
+        for entry in &mut self.play.sessions {
+            if let Some(request) = entry.game.aid_request.take()
+                && let Some(bridge) = &self.bridge
+            {
+                bridge.cancel_play(request);
+            }
+        }
+        if let Some(game) = &mut self.play.game {
+            game.aid_request = None;
+        }
+    }
+    pub(super) fn sync_play_aids(&mut self) {
+        if self.page != Page::Play
+            || self.play.game.is_none()
+            || self
+                .play
+                .sessions
+                .iter()
+                .any(|entry| entry.request.is_some())
+        {
+            return;
+        }
+        let Some(bridge) = &self.bridge else {
+            return;
+        };
+        for entry in self
+            .play
+            .sessions
+            .iter_mut()
+            .filter(|entry| Some(entry.key) == self.play.active)
+        {
+            let game = &mut entry.game;
+            if !(game.show_eval || game.show_feedback)
+                || entry.request.is_some()
+                || game.aid_request.is_some()
+                || game.aid_error.is_some()
+            {
+                continue;
+            }
+            let Some(position) = game.next_aid_position(entry.cursor) else {
+                continue;
+            };
+            self.play.request += 1;
+            game.aid_request = Some(self.play.request);
+            bridge.play_aid(self.play.request, vec![position]);
+            if self.play.active == Some(entry.key) {
+                self.play.game = Some(game.clone());
+            }
+        }
+    }
+    pub(super) fn receive_play_aid(
+        &mut self,
+        request: u64,
+        result: Result<Vec<(usize, i32)>, String>,
+    ) {
+        self.save_play();
+        let Some(entry) = self
+            .play
+            .sessions
+            .iter_mut()
+            .find(|e| e.game.aid_request == Some(request))
+        else {
+            return;
+        };
+        entry.game.aid_request = None;
+        match result {
+            Ok(scores) => {
+                entry
+                    .game
+                    .evaluations
+                    .resize(entry.game.game.positions().len(), None);
+                for (ply, cp) in scores {
+                    if let Some(value) = entry.game.evaluations.get_mut(ply) {
+                        *value = Some(cp);
+                    }
+                }
+            }
+            Err(error) => entry.game.aid_error = Some(error),
+        }
+        if self.play.active == Some(entry.key) {
+            self.play.game = Some(entry.game.clone());
+        }
+        self.sync_play_aids();
+    }
+    pub fn retry_play_aids(&mut self) {
+        self.save_play();
+        if let Some(game) = &mut self.play.game {
+            game.aid_error = None;
+        }
+        if let Some(entry) = self
+            .play
+            .sessions
+            .iter_mut()
+            .find(|e| Some(e.key) == self.play.active)
+        {
+            entry.game.aid_error = None;
+        }
+        self.sync_play_aids();
     }
     pub fn retry_play(&mut self) {
         self.play.error = None;
@@ -195,6 +331,7 @@ impl State {
     }
     pub(super) fn park_play(&mut self) {
         self.save_play();
+        self.cancel_play_aids();
     }
     pub fn open_play_setup(&mut self) {
         if self.page != Page::Play {
@@ -202,6 +339,12 @@ impl State {
             self.active_workspace = None;
         }
         self.reset_play();
+        self.play.setup = crate::play::PlaySetup::Normal;
+        self.play.show_eval = false;
+        self.play.show_feedback = false;
+        self.play.draw_side = Side::White;
+        self.play.draw_show_eval = false;
+        self.play.draw_show_feedback = false;
         self.navigate(Page::Play);
     }
     pub fn activate_play(&mut self, key: u64) {
@@ -257,6 +400,12 @@ impl State {
                 self.promotion_pending = None;
             }
         }
+        if let Some(entry) = self.play.sessions.iter().find(|entry| entry.key == key)
+            && let Some(request) = entry.game.aid_request
+            && let Some(bridge) = &self.bridge
+        {
+            bridge.cancel_play(request);
+        }
         self.play.sessions.retain(|entry| entry.key != key);
         if visible
             && self.play.game.is_none()
@@ -279,6 +428,8 @@ impl State {
         }
         self.selected_square = None;
         self.promotion_pending = None;
+        self.save_play();
+        self.sync_play_aids();
     }
     pub fn analyze_play(&mut self) {
         let Some(game) = &self.play.game else {

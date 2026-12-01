@@ -658,6 +658,9 @@ impl State {
                         Err(error) => crate::engine_probe::Status::Error(error),
                     };
                 }
+                crate::bridge::DataEvent::PlayAid(request, result) => {
+                    self.receive_play_aid(request, result)
+                }
                 crate::bridge::DataEvent::PlayMove(request, result) => {
                     self.receive_play_move(request, result)
                 }

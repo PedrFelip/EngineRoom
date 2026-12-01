@@ -12,3 +12,4 @@ __pycache__/
 /resources/stockfish-Copying.txt
 
 /perf/node_modules/
+/perf/bin/

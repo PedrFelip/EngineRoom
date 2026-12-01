@@ -230,3 +230,80 @@ fn activating_play_invalidates_a_pending_history_open() {
     assert_eq!(s.page, Page::Play);
     assert_eq!(s.play.active, Some(key));
 }
+
+#[test]
+fn aid_responses_belong_to_their_match_and_closed_matches_reject_them() {
+    let mut s = State::default();
+    s.play.show_eval = true;
+    s.start_play();
+    let key = s.play.active.expect("match");
+    s.play.game.as_mut().expect("match").aid_request = Some(900);
+    s.save_play();
+    // Keep the parked copy consistent with a queued worker.
+    s.play.sessions[0].game.aid_request = Some(900);
+    s.open_play_setup();
+    s.start_play();
+    s.receive_play_aid(900, Ok(vec![(0, 42)]));
+    assert!(
+        s.play
+            .game
+            .as_ref()
+            .expect("new match")
+            .evaluations
+            .is_empty()
+    );
+    s.activate_play(key);
+    assert!(
+        s.play
+            .game
+            .as_ref()
+            .expect("assisted match")
+            .evaluations
+            .is_empty(),
+        "a cancelled aid response from a parked match must be rejected"
+    );
+    s.close_play(key);
+    s.receive_play_aid(900, Ok(vec![(0, -900)]));
+    assert!(!s.play.sessions.iter().any(|entry| entry.key == key));
+}
+
+#[test]
+fn retrying_aids_preserves_existing_scores_and_match_flags() {
+    let mut s = State::default();
+    s.play.show_eval = true;
+    s.start_play();
+    s.play.game.as_mut().expect("match").evaluations = vec![Some(25)];
+    s.play.sessions[0].game.evaluations = vec![Some(25)];
+    s.play.sessions[0].game.aid_request = Some(801);
+    s.play.game.as_mut().expect("match").aid_request = Some(801);
+    s.receive_play_aid(801, Err("temporary failure".into()));
+    assert!(s.play.game.as_ref().expect("match").aid_error.is_some());
+    s.retry_play_aids();
+    let game = s.play.game.as_ref().expect("match");
+    assert!(game.aid_error.is_none());
+    assert!(s.play.sessions[0].game.aid_error.is_none());
+    assert_eq!(game.evaluations, vec![Some(25)]);
+    assert!(game.show_eval);
+    assert!(!game.show_feedback);
+}
+
+#[test]
+fn parking_a_match_clears_pending_aids_without_changing_flags() {
+    let mut s = State::default();
+    s.play.show_feedback = true;
+    s.start_play();
+    let game = s.play.game.as_mut().expect("match");
+    game.aid_request = Some(450);
+    s.play.sessions[0].game.aid_request = Some(450);
+    s.navigate(Page::Home);
+    assert!(s.play.sessions[0].game.aid_request.is_none());
+    assert!(
+        s.play
+            .game
+            .as_ref()
+            .expect("parked match")
+            .aid_request
+            .is_none()
+    );
+    assert!(s.play.sessions[0].game.show_feedback);
+}

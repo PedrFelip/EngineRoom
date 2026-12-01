@@ -208,7 +208,7 @@ fn session_row(
                 ),
         );
     let item = if folder.is_none() {
-        item.icon(&icons::SESSION)
+        item.icon(&icons::REVIEW)
     } else {
         item
     };
@@ -288,9 +288,9 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
             Page::Play,
             "play-nav",
             "Jogar contra Stockfish",
-            &icons::PLUS,
+            &icons::GAME,
         ))
-        .child(nav(Page::Home, "home-nav", "Nova revisão", &icons::PLUS))
+        .child(nav(Page::Home, "home-nav", "Nova revisão", &icons::REVIEW))
         .child(nav(
             Page::History,
             "history-nav",
@@ -548,10 +548,10 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
         } else {
             "Vez do Stockfish"
         };
-        let title = format!("Partida {key} · Stockfish {}", game.rating);
+        let title = format!("Partida {key} · {}", game.opponent_label());
         shell = shell.child(
             SidebarRow::new(&title)
-                .icon(&icons::SESSION)
+                .icon(&icons::GAME)
                 .subtitle(status)
                 .selected(active)
                 .height(48.0)
@@ -750,7 +750,7 @@ pub fn view(
                 .child(toggle(false, k))
                 .child(
                     rail_button(
-                        &icons::PLUS,
+                        &icons::REVIEW,
                         "Nova revisão",
                         matches!(s.page, Page::Home | Page::Configure),
                         k,
@@ -760,7 +760,7 @@ pub fn view(
                 )
                 .child(
                     rail_button(
-                        &icons::SESSION,
+                        &icons::GAME,
                         "Jogar contra Stockfish",
                         s.page == Page::Play,
                         k,
@@ -778,7 +778,7 @@ pub fn view(
                         .or_else(|| s.workspace.last().map(|entry| entry.key))
                         .map(|key| {
                             rail_button(
-                                &icons::SESSION,
+                                &icons::REVIEW,
                                 "Abrir última sessão",
                                 s.page == Page::Review,
                                 k,
@@ -798,8 +798,8 @@ pub fn view(
                         .children(s.play.sessions.iter().map(|entry| {
                             let key = entry.key;
                             rail_button(
-                                &icons::SESSION,
-                                &format!("Partida {key} · Stockfish {}", entry.game.rating),
+                                &icons::GAME,
+                                &format!("Partida {key} · {}", entry.game.opponent_label()),
                                 s.page == Page::Play && s.play.active == Some(key),
                                 k,
                             )

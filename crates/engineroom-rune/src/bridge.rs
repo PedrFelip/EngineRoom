@@ -81,6 +81,7 @@ enum Intent {
 }
 
 pub enum DataEvent {
+    PlayAid(u64, Result<Vec<(usize, i32)>, String>),
     PlayMove(u64, Result<String, String>),
     Games(
         Result<engineroom_backend::db::games::GamePage, String>,
@@ -481,7 +482,16 @@ impl Bridge {
             job.cancel.send_replace(true);
         }
     }
+    #[cfg(test)]
     pub fn play_move(&self, request: u64, rating: u32, position: String) {
+        self.play_opponent_move(request, crate::play::Opponent::Rated(rating), position);
+    }
+    pub fn play_opponent_move(
+        &self,
+        request: u64,
+        opponent: crate::play::Opponent,
+        position: String,
+    ) {
         let mut tasks = self.play_tasks.lock().expect("play tasks lock");
         tasks.retain(|_, job| !job.task.is_finished());
         if tasks.contains_key(&request) {
@@ -496,9 +506,37 @@ impl Bridge {
         let events = self.data_sender.clone();
         let wake = self.data_wake.clone();
         let task = self.runtime.spawn(async move {
-            let result = crate::play::best_move(factory.as_ref(), &cancel, rating, &position).await;
+            let result =
+                crate::play::opponent_move(factory.as_ref(), &cancel, opponent, &position).await;
             if cancel.check().is_ok() {
                 let _ = events.send(DataEvent::PlayMove(request, result));
+                wake();
+            }
+        });
+        tasks.insert(
+            request,
+            PlayTask {
+                cancel: cancel_tx,
+                task,
+            },
+        );
+    }
+
+    pub fn play_aid(&self, request: u64, positions: Vec<(usize, crate::play::AidPosition)>) {
+        let mut tasks = self.play_tasks.lock().expect("play tasks lock");
+        tasks.retain(|_, job| !job.task.is_finished());
+        let (cancel_tx, closed) = tokio::sync::watch::channel(false);
+        let factory = self.probe_factory.clone();
+        let events = self.data_sender.clone();
+        let wake = self.data_wake.clone();
+        let task = self.runtime.spawn(async move {
+            let cancel = engineroom_backend::review::engine::Cancellation {
+                closed,
+                revision: None,
+            };
+            let result = crate::play::evaluate_aids(factory.as_ref(), &cancel, positions).await;
+            if cancel.check().is_ok() {
+                let _ = events.send(DataEvent::PlayAid(request, result));
                 wake();
             }
         });

@@ -1,8 +1,8 @@
 //! Compatibility exports for shared EngineRoom UI primitives.
 
 pub use engineroom_ui::{
-    button, button_icon, button_trailing, group, heading, integer_slider, label, mono, page, rule,
-    section, setting, slider,
+    button, button_icon, button_trailing, group, heading, icon_size, integer_slider, label, mono,
+    page, rule, section, setting, sized_slider, slider,
 };
 
 /// Analysis status with a soft diagonal highlight moving across the glyphs.

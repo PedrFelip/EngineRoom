@@ -108,6 +108,12 @@ impl SavedVariation {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SavedPlay {
+    #[serde(default)]
+    mode: crate::play::PlayMode,
+    #[serde(default)]
+    show_eval: bool,
+    #[serde(default)]
+    show_feedback: bool,
     key: u64,
     white: bool,
     rating: u32,
@@ -121,6 +127,9 @@ impl SavedPlay {
     pub fn capture(s: &PlaySession) -> Self {
         Self {
             key: s.key,
+            mode: s.game.mode,
+            show_eval: s.game.show_eval,
+            show_feedback: s.game.show_feedback,
             white: s.game.human.is_white(),
             rating: s.game.rating,
             moves: s
@@ -138,7 +147,7 @@ impl SavedPlay {
     fn restore(self) -> Result<PlaySession, String> {
         if self.key == 0
             || self.key > 1_000_000_000
-            || !(crate::play::MIN_ELO..=crate::play::MAX_ELO).contains(&self.rating)
+            || !(200..=3200).contains(&self.rating)
             || self.moves.len() > 2000
         {
             return Err("Partida salva fora dos limites.".into());
@@ -149,8 +158,13 @@ impl SavedPlay {
             } else {
                 Color::Black
             },
+            // Keep the original Elo in the name and PGN; only future searches
+            // are clamped to the native Stockfish range.
             self.rating,
         );
+        game.set_mode(self.mode);
+        game.show_eval = self.show_eval;
+        game.show_feedback = self.show_feedback;
         for text in self.moves {
             let m = text
                 .parse::<UciMove>()
@@ -428,6 +442,64 @@ mod tests {
                 .as_nanos()
         ))
     }
+    #[test]
+    fn draw_mode_survives_workspace_roundtrip_without_rating_metadata() {
+        let mut state = State::default();
+        state.play.setup = crate::play::PlaySetup::Draw;
+        state.play.draw_side = crate::play::Side::Black;
+        state.play.draw_show_feedback = true;
+        state.start_play();
+        let restored = roundtrip(&mut state);
+        let game = &restored.play.sessions[0].game;
+        assert_eq!(game.mode, crate::play::PlayMode::Draw);
+        assert_eq!(game.human, Color::Black);
+        assert!(game.show_feedback && !game.show_eval);
+        assert!(game.game.white.contains("Busca pelo empate"));
+        assert!(!game.pgn().contains("Elo"));
+    }
+
+    #[test]
+    fn legacy_training_sessions_keep_their_original_rating_and_clamp_only_future_searches() {
+        for (old, search) in [(200, 1320), (3200, 3190)] {
+            let mut state = State::default();
+            state.start_play();
+            let entry = state.play.sessions.first().expect("saved match");
+            let mut saved = SavedPlay::capture(entry);
+            saved.rating = old;
+            saved.show_eval = true;
+            let restored = saved
+                .restore()
+                .expect("legacy match should remain accessible");
+            assert_eq!(
+                restored.game.rating, old,
+                "historical Elo must be preserved"
+            );
+            assert_eq!(restored.game.search_rating, search);
+            assert_eq!(
+                restored.game.opponent(),
+                crate::play::Opponent::Rated(search)
+            );
+            assert!(
+                restored
+                    .game
+                    .game
+                    .white
+                    .contains(&format!("Stockfish {old}"))
+                    || restored
+                        .game
+                        .game
+                        .black
+                        .contains(&format!("Stockfish {old}"))
+            );
+            assert!(
+                !restored.game.pgn().contains("Elo"),
+                "out-of-range Elo is not exported"
+            );
+            assert!(restored.game.rating_notice().is_some());
+            assert!(restored.game.show_eval);
+        }
+    }
+
     fn roundtrip(state: &mut State) -> State {
         let bytes = serde_json::to_vec(&state.workspace_document()).expect("serialize workspace");
         let doc: Document = serde_json::from_slice(&bytes).expect("decode workspace");
@@ -449,6 +521,8 @@ mod tests {
         for i in 0..15 {
             s.open_play_setup();
             s.play.rating = 1400 + i * 50;
+            s.play.show_eval = i % 2 == 0;
+            s.play.show_feedback = i % 3 == 0;
             s.start_play();
             s.click_square(52);
             s.click_square(36);
@@ -462,6 +536,11 @@ mod tests {
             .replace_text("[Event \"Unsaved draft\"]\n\n1. d4 d5 *");
         let mut restored = roundtrip(&mut s);
         assert_eq!(restored.play.sessions.len(), 15);
+        for (i, entry) in restored.play.sessions.iter().enumerate() {
+            assert_eq!(entry.game.show_eval, i % 2 == 0);
+            assert_eq!(entry.game.show_feedback, i % 3 == 0);
+            assert!(entry.game.aid_request.is_none());
+        }
         assert_eq!(restored.play.active, Some(15));
         assert_eq!(restored.play.cursor, 0);
         assert_eq!(
@@ -612,6 +691,27 @@ mod perf_fixture {
     fn write_startup_fixture() {
         let path = std::env::var_os("ENGINE_ROOM_PERF_WORKSPACE").expect("set fixture output path");
         let mut state = crate::fixtures::play_scene(15);
+        // The usability benches activate session 1 in their resets, so the restored
+        // workspace must open on it: row 1 is the only sidebar row every launch builds.
+        state.activate_play(1);
+        let doc = state.workspace_document();
+        std::fs::write(path, serde_json::to_vec(&doc).expect("fixture JSON"))
+            .expect("write fixture");
+    }
+
+    #[test]
+    #[ignore = "writes the 200-ply review usability fixture on request"]
+    fn write_review_fixture() {
+        let path = std::env::var_os("ENGINE_ROOM_PERF_REVIEW").expect("set fixture output path");
+        let mut state = crate::state::State::fixture();
+        let pgn = format!("{} *", "Nf3 Nf6 Ng1 Ng8 ".repeat(50));
+        state.game = crate::game::parse(&pgn).expect("long headless game is legal");
+        state.real_result = None;
+        state.real_progress = None;
+        state.pgn.replace_text(pgn);
+        state.prepare();
+        state.start_review();
+        state.bridge_error = None;
         let doc = state.workspace_document();
         std::fs::write(path, serde_json::to_vec(&doc).expect("fixture JSON"))
             .expect("write fixture");

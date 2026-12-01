@@ -21,9 +21,14 @@ https://github.com/primer/octicons/tree/main/icons. MIT license in OCTICONS-LICE
 
 Additional interface icons are Primer Octicons, sourced from https://github.com/primer/octicons/tree/main/icons and distributed under the included MIT license.
 
+`play-game-16.svg` (robot head with antenna, ears and eyes, with a hollow pawn
+interrupting its lower contour) and `review-lens-16.svg` (lens over a move path)
+are original glyphs drawn for EngineRoom. They give Jogar and Revisar distinct
+identities at every entry point and are not derived from external assets.
+
 # Marca EngineRoom
 
-Os SVGs editáveis ficam em [`docs/brand`](../../docs/brand). A barra lateral
+Os SVGs editáveis ficam em [`docs/brand`](../docs/brand). A barra lateral
 usa `engineroom-logo.svg` no tema escuro e `engineroom-logo-light.svg` no
 tema claro. O AppImage usa o PNG. O instalador NSIS e
 o executável Windows usam o ICO com múltiplos tamanhos. Para regenerar os

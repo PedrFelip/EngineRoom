@@ -52,7 +52,7 @@ pub fn button_trailing(key: &str, title: &str, variant: ButtonVariant, kit: &Kit
                 .gap(6.0)
                 .center_y()
                 .child(text(label).font(font).color(ink))
-                .child(icon(&super::icons::RIGHT, 16.0).color(ink))
+                .child(icon(&super::icons::RIGHT, super::icon_size::ACTION).color(ink))
         })
         .build(kit)
         .key(key)
@@ -112,9 +112,21 @@ pub fn slider<S: 'static>(
     change: fn(&mut S, f32),
     kit: &Kit,
 ) -> El {
-    const WIDTH: f32 = 180.0;
+    sized_slider(key, title, value, access, change, 180.0, kit)
+}
+
+/// Creates an accessible slider whose drawing and drag geometry share the given width.
+pub fn sized_slider<S: 'static>(
+    key: &str,
+    title: &str,
+    value: f32,
+    access: fn(&S) -> f32,
+    change: fn(&mut S, f32),
+    width: f32,
+    kit: &Kit,
+) -> El {
     const KNOB: f32 = 16.0;
-    let travel = WIDTH - KNOB;
+    let travel = width - KNOB;
     el().key(key)
         .role("slider")
         .label(title)
@@ -122,7 +134,7 @@ pub fn slider<S: 'static>(
         .range_value(f64::from(value), 0.0, 1.0)
         .range_step(0.05)
         .a11y_value(format!("{:.0}%", value * 100.0))
-        .size(WIDTH, 28.0)
+        .size(width, 28.0)
         .on_step(move |state: &mut S, steps, _| {
             change(state, (access(state) + steps as f32 * 0.05).clamp(0.0, 1.0))
         })
@@ -142,7 +154,7 @@ pub fn slider<S: 'static>(
             }
         })
         .child(
-            el().size(WIDTH, 4.0)
+            el().size(width, 4.0)
                 .radius(2.0)
                 .absolute(0.0, 12.0)
                 .fill(kit.c.layer_01)
