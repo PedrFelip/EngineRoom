@@ -163,9 +163,24 @@ pub fn workspace_scene() -> State {
 
 /// Populate named folders for deterministic sidebar scenes.
 pub fn file_session(s: &mut State, key: u64, color: crate::session_style::SessionColor) {
+    use crate::session_style::SessionKey;
+    if let Some(id) = ensure_folder(s, color) {
+        s.move_session(SessionKey::Review(key), Some(id));
+    }
+}
+
+/// File a Stockfish game alongside reviews in the same named folders.
+pub fn file_play_session(s: &mut State, key: u64, color: crate::session_style::SessionColor) {
+    use crate::session_style::SessionKey;
+    if let Some(id) = ensure_folder(s, color) {
+        s.move_session(SessionKey::Play(key), Some(id));
+    }
+}
+
+fn ensure_folder(s: &mut State, color: crate::session_style::SessionColor) -> Option<String> {
     use crate::session_style::{SessionColor, SessionFolder};
     if color == SessionColor::None {
-        return;
+        return None;
     }
     let id = format!("fixture-{}", color.slug());
     if !s
@@ -189,5 +204,28 @@ pub fn file_session(s: &mut State, key: u64, color: crate::session_style::Sessio
             color,
         });
     }
-    s.move_session(key, Some(id));
+    Some(id)
+}
+
+/// Populates the native play workspace without creating engine or database tasks.
+pub fn play_scene(count: usize) -> State {
+    let mut s = State::fixture();
+    for i in 0..count {
+        s.open_play_setup();
+        s.play.rating = 1500 + i as u32 * 50;
+        s.start_play();
+        for text in [
+            "e2e4", "c7c6", "d2d4", "d7d5", "e4e5", "c8f5", "b1c3", "e7e6",
+        ] {
+            let game = s.play.game.as_mut().expect("fixture match");
+            let m = text
+                .parse::<shakmaty::uci::UciMove>()
+                .expect("fixture move")
+                .to_move(game.position())
+                .expect("legal fixture move");
+            game.push(m).expect("fixture match accepts move");
+            s.play.cursor = game.moves.len();
+        }
+    }
+    s
 }

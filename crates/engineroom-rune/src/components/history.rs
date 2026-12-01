@@ -74,7 +74,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 .gap(8.0)
                 .child(
                     Button::new("Cancelar")
-                        .control_size(ControlSize::Large)
+                        .control_size(ControlSize::ExtraLarge)
                         .build(k)
                         .key("history-delete-cancel")
                         .autofocus()
@@ -87,7 +87,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     } else {
                         "Excluir revisão"
                     })
-                    .control_size(ControlSize::Large)
+                    .control_size(ControlSize::ExtraLarge)
                     .variant(ButtonVariant::Danger)
                     .disabled(s.history_delete_pending)
                     .build(k)
@@ -239,7 +239,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .gap(8.0)
                     .child(
                         Button::new("Abrir revisão")
-                            .control_size(ControlSize::Large)
+                            .control_size(ControlSize::ExtraLarge)
                             .variant(ButtonVariant::Neutral)
                             .build(k)
                             .key(format!("open-{id}"))
@@ -247,14 +247,14 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     )
                     .child(
                         Button::new("Reanalisar")
-                            .control_size(ControlSize::Large)
+                            .control_size(ControlSize::ExtraLarge)
                             .build(k)
                             .key(format!("reanalyze-{id}"))
                             .on_press(move |s: &mut State| s.history_open(id, true)),
                     )
                     .child(
                         Button::new("Excluir")
-                            .control_size(ControlSize::Large)
+                            .control_size(ControlSize::ExtraLarge)
                             .build(k)
                             .key(format!("delete-{id}"))
                             .disabled(s.history_delete_pending)

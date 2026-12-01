@@ -26,6 +26,13 @@ def verify(installer):
             )
             if "id name Stockfish 19" not in stockfish.stdout or "uciok" not in stockfish.stdout:
                 raise RuntimeError(f"Bundled Stockfish failed its UCI handshake:\n{stockfish.stdout}")
+            # The updater runs this probe before it starts the installed app.
+            version = installer.name.split("_", 2)[1]
+            probe = [app, "--verify-update-version"]
+            subprocess.run([*probe, version], check=True, timeout=20)
+            wrong_version = subprocess.run([*probe, "0.0.0"], timeout=20)
+            if wrong_version.returncode != 1:
+                raise RuntimeError("EngineRoom accepted an incorrect update version")
             tree = Path(tmp) / "home.json"
             subprocess.run(
                 [app, "--tree", tree], cwd=destination, check=True, timeout=30,

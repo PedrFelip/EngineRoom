@@ -6,8 +6,10 @@ use rune::{El, LineCap, Phase, Shape, col, el, icon, oklch, row};
 use rune_kit::Kit;
 use shakmaty::Position;
 pub fn view(s: &State, k: &Kit, size: f32) -> El {
+    // The board palette stays constant across themes, so its markers do too.
+    let move_ink = rune::color::hex("#292722").unwrap();
     let square_size = size / 8.0;
-    let pieces = if s.active_variation.is_some() {
+    let pieces = if s.page == crate::state::Page::Play || s.active_variation.is_some() {
         variation::board(s.position())
     } else {
         s.game.board(s.ply)
@@ -133,15 +135,25 @@ pub fn view(s: &State, k: &Kit, size: f32) -> El {
                 tile = tile.fill(oklch(0.75, 0.11, 92.0));
             }
             if s.selected_square == Some(index) {
-                tile = tile.border(3.0, k.c.bg_accent);
+                tile = tile.border(3.0, move_ink);
+            }
+            if targets[index] && piece_icon.is_some() {
+                // A ring leaves the captured piece visible.
+                let inset = square_size * 0.04;
+                let diameter = square_size - 2.0 * inset;
+                tile = tile.child(
+                    el().size(diameter, diameter)
+                        .radius(diameter / 2.0)
+                        .absolute(inset, inset)
+                        .border(3.0, move_ink)
+                        .inert()
+                        .a11y_hidden(),
+                );
             }
             if let Some((body, lines, white)) = piece_icon {
                 let sz = (square_size * 0.78).round();
                 let (fill, stroke) = if white {
-                    (
-                        rune::color::hex("#f5f1e8").unwrap(),
-                        rune::color::hex("#292722").unwrap(),
-                    )
+                    (rune::color::hex("#f5f1e8").unwrap(), move_ink)
                 } else {
                     (
                         rune::color::hex("#302e2a").unwrap(),
@@ -156,17 +168,18 @@ pub fn view(s: &State, k: &Kit, size: f32) -> El {
                         .a11y_hidden(),
                 );
             }
-            if targets[index] {
+            if targets[index] && piece_icon.is_none() {
                 tile = tile.child(
                     el().size(square_size * 0.2, square_size * 0.2)
                         .radius(square_size * 0.1)
                         .absolute(square_size * 0.4, square_size * 0.4)
-                        .fill(k.c.bg_accent.alpha(0.7))
+                        .fill(move_ink)
                         .inert()
                         .a11y_hidden(),
                 );
             }
-            if s.preferences.feedback
+            if s.page != crate::state::Page::Play
+                && s.preferences.feedback
                 && last.is_some_and(|(_, to)| to == index)
                 && let Some(class) = s.displayed_classification()
             {
@@ -180,7 +193,7 @@ pub fn view(s: &State, k: &Kit, size: f32) -> El {
         }
         board = board.child(line);
     }
-    if s.preferences.live_engine {
+    if s.page != crate::state::Page::Play && s.preferences.live_engine {
         let opacities = [0.9, 0.7, 0.5, 0.35, 0.22];
         let arrow_color = oklch(0.72, 0.15, 155.0);
         let candidates = s.candidate_roots();
