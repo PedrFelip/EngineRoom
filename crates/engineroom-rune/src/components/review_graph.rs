@@ -210,6 +210,19 @@ fn white_cp(fen: &str, cp: i32) -> i32 {
 }
 
 pub fn evaluation(s: &State) -> Evaluation {
+    if s.page == crate::state::Page::Play {
+        return match s.play.game.as_ref() {
+            Some(game) => match game.evaluations.get(s.play.cursor).copied().flatten() {
+                Some(white_cp) => Evaluation::Scored {
+                    white_cp,
+                    preliminary: true,
+                },
+                None if game.aid_error.is_none() => Evaluation::Loading,
+                None => Evaluation::Unavailable,
+            },
+            None => Evaluation::Unavailable,
+        };
+    }
     let Some(analysis) = s.position_analysis() else {
         return if s.real_progress.is_some() || s.live_running {
             Evaluation::Loading
@@ -280,7 +293,16 @@ pub fn score(cp: i32) -> String {
 
 pub fn meter(s: &State, _k: &Kit, size: f32) -> El {
     let evaluation = evaluation(s);
-    let value = s.position_analysis().map_or(0.0, |p| p.win_pct as f32);
+    let value = if s.page == crate::state::Page::Play {
+        match evaluation {
+            Evaluation::Scored { white_cp, .. } => {
+                engineroom_backend::review::scoring::win_pct(white_cp) as f32
+            }
+            _ => 50.0,
+        }
+    } else {
+        s.position_analysis().map_or(50.0, |p| p.win_pct as f32)
+    };
     const PAD: f32 = 1.0;
     const W: f32 = 14.0;
     let track_w = W - PAD * 2.0;

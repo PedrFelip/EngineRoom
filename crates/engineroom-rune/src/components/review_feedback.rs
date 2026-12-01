@@ -4,10 +4,16 @@ use crate::{review_data::Classification, state::State};
 use rune::{Color, El, col, icon, row};
 use rune_kit::Kit;
 pub fn badge(class: Classification) -> El {
+    // One glyph size for every classification: the star/check icons and the
+    // textual grades must read as peers inside the same compact badge.
     let glyph = match class {
-        Classification::Best => icon(&super::icons::STAR, 14.0).color(Color::BLACK),
-        Classification::Good => icon(&super::icons::CHECK, 14.0).color(Color::BLACK),
-        _ => ui::mono(class.glyph(), 12.0, Color::BLACK),
+        Classification::Best => {
+            icon(&super::icons::STAR, ui::icon_size::INLINE).color(Color::BLACK)
+        }
+        Classification::Good => {
+            icon(&super::icons::CHECK, ui::icon_size::INLINE).color(Color::BLACK)
+        }
+        _ => ui::mono(class.glyph(), ui::icon_size::INLINE, Color::BLACK),
     };
     row()
         .role("img")

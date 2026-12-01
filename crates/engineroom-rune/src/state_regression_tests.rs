@@ -1,4 +1,5 @@
 use super::{Appearance, HistoryOperation, ImportSource, State};
+use crate::session_style::SessionKey;
 use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
@@ -339,10 +340,13 @@ fn new_and_history_reviews_start_unfiled_without_changing_existing_sessions() {
     state.start_review();
     assert!(
         state
-            .session_folder(state.active_workspace.unwrap())
+            .session_folder(SessionKey::Review(state.active_workspace.unwrap()))
             .is_none()
     );
-    assert_eq!(state.session_folder(first).unwrap().id, "fixture-blue");
+    assert_eq!(
+        state.session_folder(SessionKey::Review(first)).unwrap().id,
+        "fixture-blue"
+    );
     for reanalyze in [false, true] {
         state.navigate(Page::History);
         state.history_open(7, reanalyze);
@@ -353,9 +357,12 @@ fn new_and_history_reviews_start_unfiled_without_changing_existing_sessions() {
         );
         assert!(
             state
-                .session_folder(state.active_workspace.unwrap())
+                .session_folder(SessionKey::Review(state.active_workspace.unwrap()))
                 .is_none()
         );
-        assert_eq!(state.session_folder(first).unwrap().id, "fixture-blue");
+        assert_eq!(
+            state.session_folder(SessionKey::Review(first)).unwrap().id,
+            "fixture-blue"
+        );
     }
 }

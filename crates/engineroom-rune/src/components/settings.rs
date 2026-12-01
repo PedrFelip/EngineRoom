@@ -407,8 +407,8 @@ fn storage(s: &State, k: &Kit) -> El {
         .child(ui::section("Dados locais", details, k))
         .child(ui::section("Manutenção", maintenance, k))
 }
-fn about(k: &Kit) -> El {
-    ui::section(
+fn about(s: &State, k: &Kit) -> El {
+    let information = ui::section(
         "EngineRoom",
         col()
             .gap(8.0)
@@ -432,7 +432,95 @@ fn about(k: &Kit) -> El {
             )),
         k,
     )
-    .key("settings-about")
+    .key("settings-about");
+    col()
+        .w_full()
+        .gap(16.0)
+        .child(information)
+        .child(update_section(s, k))
+}
+
+fn update_section(s: &State, k: &Kit) -> El {
+    use crate::updater::Status;
+    type UpdateAction = (&'static str, &'static str, fn(&mut State));
+    let (status, action, progress): (String, Option<UpdateAction>, Option<u8>) =
+        match &s.updater.status {
+            Status::Idle | Status::Current => (
+                if matches!(s.updater.status, Status::Current) {
+                    "Você está em dia"
+                } else {
+                    "Verifique se há uma nova versão"
+                }
+                .into(),
+                Some(("update-check", "Verificar agora", |s| s.updater.check())),
+                None,
+            ),
+            Status::Unsupported => (
+                "Atualize pelo instalador da sua distribuição".into(),
+                None,
+                None,
+            ),
+            Status::Checking => ("Verificando atualizações…".into(), None, None),
+            Status::Available(package) => (
+                format!("Versão {} disponível", package.version),
+                Some(("update-download", "Baixar", |s| s.updater.download())),
+                None,
+            ),
+            Status::Downloading(package, percent) => (
+                format!("Baixando versão {} · {percent}%", package.version),
+                Some(("update-cancel", "Cancelar", |s| s.updater.cancel())),
+                Some(*percent),
+            ),
+            Status::Ready(package, _) => (
+                format!("Versão {} pronta para instalar", package.version),
+                Some(("update-install", "Instalar e reiniciar", |s| {
+                    s.flush_workspace();
+                    s.updater.install();
+                })),
+                None,
+            ),
+            Status::Installing => ("Preparando instalação…".into(), None, None),
+            Status::Error => (
+                "Não foi possível concluir a atualização".into(),
+                Some(("update-retry", "Tentar novamente", |s| s.updater.check())),
+                None,
+            ),
+        };
+    let title = if progress.is_some() {
+        ui::analysis_label(&status, rune::TextStyle::new(14.0, 500.0), s, k)
+    } else {
+        ui::label(status, 14.0, k.c.text_base).wrap()
+    };
+    let mut summary = row()
+        .w_full()
+        .flex_wrap()
+        .gap(12.0)
+        .center_y()
+        .child(col().grow(1.0).child(title));
+    if let Some((key, label, press)) = action {
+        let variant = match &s.updater.status {
+            Status::Available(_) | Status::Ready(..) => ButtonVariant::Contrast,
+            Status::Downloading(..) => ButtonVariant::Ghost,
+            _ => ButtonVariant::Neutral,
+        };
+        summary = summary.child(
+            Button::new(label)
+                .variant(variant)
+                .control_size(ControlSize::ExtraLarge)
+                .build(k)
+                .key(key)
+                .on_press(press),
+        );
+    }
+    let mut content = col().gap(10.0).child(summary);
+    if let Some(percent) = progress {
+        content = content.child(
+            rune_kit::Progress::new(Some(f32::from(percent) / 100.0))
+                .build(k)
+                .key("update-progress"),
+        );
+    }
+    ui::section("Atualizações", content, k).key("settings-updates")
 }
 
 pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
@@ -467,7 +555,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
         SettingsSection::Preferences => preferences(s, k),
         SettingsSection::Analysis => analysis(s, k, layers),
         SettingsSection::Storage => storage(s, k),
-        SettingsSection::About => about(k),
+        SettingsSection::About => about(s, k),
     };
     let header = row()
         .gap(16.0)
