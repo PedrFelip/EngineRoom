@@ -998,6 +998,15 @@ fn dropped_files_require_one_pgn() {
 }
 
 #[test]
+fn native_file_picker_is_available_before_its_worker_starts() {
+    let mut state = State::default();
+    assert!(!state.file_picker_available());
+    state.startup.wake = Some(std::sync::Arc::new(|| {}));
+    assert!(state.file_picker_available());
+    assert!(state.file_dialog.is_none());
+}
+
+#[test]
 fn missing_file_picker_is_reported_without_io() {
     let mut state = State::default();
     state.pick_pgn_file();

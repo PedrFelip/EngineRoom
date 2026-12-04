@@ -14,25 +14,33 @@ use rune_kit::{
     TextInput, context_menu,
     shell::{Sidebar, SidebarRow, SidebarSection},
 };
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, OnceLock};
 
 const SESSIONS_TITLE: &str = "SESSÕES ABERTAS";
 const LOGO_WIDTH: f32 = 116.0;
 const LOGO_HEIGHT: f32 = LOGO_WIDTH * 601.0 / 854.0;
-static DARK_LOGO: LazyLock<rune::Image> =
-    LazyLock::new(|| decode_logo(include_bytes!("../../../../docs/brand/engineroom-logo.svg")));
-static LIGHT_LOGO: LazyLock<rune::Image> = LazyLock::new(|| {
-    decode_logo(include_bytes!(
-        "../../../../docs/brand/engineroom-logo-light.svg"
-    ))
-});
-
-fn decode_logo(bytes: &'static [u8]) -> rune::Image {
-    let cache = rune::ImageCache::new(Arc::new(|| {}));
-    let image = cache.svg(bytes, LOGO_WIDTH, 3.0);
-    // wait() publishes the pixels before returning, so the first headless frame has the logo
-    // without depending on a cache wake.
-    image.wait().expect("embedded EngineRoom logo must decode");
+fn sidebar_logo(dark: bool, wake: Option<&rune::Waker>) -> &'static rune::Image {
+    static DARK: OnceLock<rune::Image> = OnceLock::new();
+    static LIGHT: OnceLock<rune::Image> = OnceLock::new();
+    let (slot, bytes) = if dark {
+        (
+            &DARK,
+            include_bytes!("../../../../docs/brand/engineroom-logo.svg").as_slice(),
+        )
+    } else {
+        (
+            &LIGHT,
+            include_bytes!("../../../../docs/brand/engineroom-logo-light.svg").as_slice(),
+        )
+    };
+    let image = slot.get_or_init(|| {
+        let cache = rune::ImageCache::new(wake.cloned().unwrap_or_else(|| Arc::new(|| {})));
+        cache.svg(bytes, LOGO_WIDTH, 3.0)
+    });
+    // A headless snapshot captures a single frame without a desktop wake loop.
+    if wake.is_none() {
+        image.wait().expect("embedded EngineRoom logo must decode");
+    }
     image
 }
 
@@ -346,7 +354,7 @@ fn group_rows(
 }
 
 fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
-    let logo = if k.dark { &DARK_LOGO } else { &LIGHT_LOGO };
+    let logo = sidebar_logo(k.dark, s.startup.wake.as_ref());
     let nav = |page: Page, key: &str, title: &str, icon: &'static rune::Icon| {
         SidebarRow::new(title)
             .icon(icon)
@@ -1041,20 +1049,11 @@ mod tests {
 
     #[test]
     fn embedded_logos_decode_before_the_first_frame() {
-        for (bytes, name) in [
-            (
-                &include_bytes!("../../../../docs/brand/engineroom-logo.svg")[..],
-                "dark",
-            ),
-            (
-                &include_bytes!("../../../../docs/brand/engineroom-logo-light.svg")[..],
-                "light",
-            ),
-        ] {
-            let logo = super::decode_logo(bytes);
+        for (dark, name) in [(true, "dark"), (false, "light")] {
+            let logo = super::sidebar_logo(dark, None);
+            assert!(logo.is_ready(), "{name} logo is ready synchronously");
             let [width, height] = logo.wait().expect("embedded logo must decode");
             assert!(width > 0 && height > 0, "{name} logo has pixels");
-            assert!(logo.is_ready(), "{name} logo is ready synchronously");
         }
     }
 
