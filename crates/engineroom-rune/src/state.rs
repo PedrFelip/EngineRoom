@@ -430,11 +430,8 @@ impl State {
             && config.initial_result.is_none()
             && config.analysis_kind != engineroom_backend::review::types::AnalysisKind::Manual
     }
-    pub fn setup_file_dialog(&mut self, wake: rune::Waker) {
-        match crate::file_dialog::FileDialog::new(move || (wake)()) {
-            Ok(dialog) => self.file_dialog = Some(dialog),
-            Err(error) => self.import_error = Some(format!("Seletor de arquivos: {error}")),
-        }
+    pub fn file_picker_available(&self) -> bool {
+        self.file_dialog.is_some() || self.startup.enabled()
     }
     pub fn start_review(&mut self) {
         use engineroom_backend::{
@@ -1407,7 +1404,14 @@ impl State {
         if self.file_dialog.is_none()
             && let Some(wake) = &self.startup.wake
         {
-            self.setup_file_dialog(wake.clone());
+            let wake = wake.clone();
+            match crate::file_dialog::FileDialog::new(move || wake()) {
+                Ok(dialog) => self.file_dialog = Some(dialog),
+                Err(error) => {
+                    self.import_error = Some(format!("Seletor de arquivos: {error}"));
+                    return;
+                }
+            }
         }
         let Some(dialog) = &self.file_dialog else {
             self.import_error = Some("Seletor de arquivos indisponível.".into());

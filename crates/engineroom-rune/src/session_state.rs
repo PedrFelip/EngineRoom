@@ -186,7 +186,7 @@ impl State {
                 }
             }
         }
-        if self.page == Page::Review && self.avatars.is_none() {
+        if self.page == Page::Review && self.game.avatar_key.is_some() && self.avatars.is_none() {
             let wake = self
                 .startup
                 .wake
