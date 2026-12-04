@@ -5,8 +5,7 @@
 
 ### Desempenho
 
-* **desktop:** draw the first frame sooner and defer import workers ([bb6d9e0](https://github.com/PedrFelip/EngineRoom/commit/bb6d9e0733256bc9eb2f236fc211cf64b547b4ce))
-* **desktop:** draw the first frame sooner and defer import workers ([#107](https://github.com/PedrFelip/EngineRoom/issues/107)) ([fcb46bd](https://github.com/PedrFelip/EngineRoom/commit/fcb46bdcdddc6ffc4c9994e20f7cfa07f29c7b75))
+* **Inicialização mais rápida.** A janela principal aparece mais cedo ao abrir o EngineRoom. A preparação das tarefas de importação foi adiada para depois da primeira renderização. ([#109](https://github.com/PedrFelip/EngineRoom/pull/109))
 
 ## [3.1.0](https://github.com/PedrFelip/EngineRoom/compare/v3.0.0...v3.1.0) (2026-12-01)
 
