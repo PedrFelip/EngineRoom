@@ -191,14 +191,14 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                         })
                         .control_size(ControlSize::ExtraLarge)
                         .variant(ButtonVariant::Contrast)
-                        .disabled(s.file_loading || s.pending_picks > 0 || s.file_dialog.is_none())
+                        .disabled(s.file_loading || s.pending_picks > 0 || !s.file_picker_available())
                         .on_press(State::pick_pgn_file)
                         .build(k)
                         .key("choose-file"),
                     )
                     .key("pgn-drop-zone"),
             )
-            .child(if s.file_dialog.is_none() {
+            .child(if !s.file_picker_available() {
                 ui::label("Seletor de arquivos indisponível. Arraste um arquivo para a área acima ou cole o PGN.", 12.0, k.c.text_muted).wrap().w_full()
             } else { el() })
             .child(s.import_error.as_ref().map_or_else(el, |error| {

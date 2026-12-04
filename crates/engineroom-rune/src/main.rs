@@ -630,8 +630,6 @@ fn spec() -> AppSpec<State> {
                         .map_err(|error| s.bridge_error = Some(error))
                         .ok();
                 }
-                s.setup_avatars(wake.clone());
-                s.setup_file_dialog(wake.clone());
                 s.updater.setup(wake.clone());
                 s.setup_startup(wake);
             }
