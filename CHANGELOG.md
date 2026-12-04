@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.1](https://github.com/PedrFelip/EngineRoom/compare/v3.1.0...v3.1.1) (2026-12-04)
+
+
+### Desempenho
+
+* **Inicialização mais rápida.** A janela principal aparece mais cedo ao abrir o EngineRoom. A preparação das tarefas de importação foi adiada para depois da primeira renderização. ([#109](https://github.com/PedrFelip/EngineRoom/pull/109))
+
 ## [3.1.0](https://github.com/PedrFelip/EngineRoom/compare/v3.0.0...v3.1.0) (2026-12-01)
 
 

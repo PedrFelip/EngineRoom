@@ -1034,7 +1034,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engineroom-application"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "fixedbitset",
  "pgn-reader",
@@ -1046,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "engineroom-backend"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "engineroom-application",
  "engineroom-sqlite",
@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "engineroom-rune"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "blake3",
  "directories",
@@ -1087,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "engineroom-sqlite"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "engineroom-application",
  "rusqlite",
@@ -1100,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "engineroom-uci"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "blake3",
  "engineroom-application",
@@ -1110,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "engineroom-ui"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "rune",
  "rune-kit",
