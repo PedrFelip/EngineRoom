@@ -43,7 +43,7 @@ tempfile = "3"
 engineroom-backend = { path = "crates/engineroom-backend" }
 engineroom-ui = { path = "crates/engineroom-ui" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62", default-features = false, features = ["svg", "accessibility"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62", default-features = false, features = ["svg", "accessibility", "x11"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62", default-features = false }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
 pgn-reader = "0.29"
