@@ -29,6 +29,9 @@ e `bun install --frozen-lockfile && bun run test` em `.github/scripts/`.
 - O aplicativo Rune fica em `crates/engineroom-rune/src`, com manifesto na raiz.
   I/O e tarefas pertencem às portas e à bridge, não aos componentes visuais.
   Chess.com usa HTTP nativo com limites e cancelamento no backend.
+- Rune, rune-kit e rune-theme-opencode usam o mesmo `rev` do `dev` em todos os
+  manifestos, mais o bloco `[patch.crates-io]` do manifesto raiz com o mesmo `rev`.
+  Ao atualizar o pin, confira a lista atual de patches no `Cargo.toml` do upstream.
 - O sidecar baixado fica em `binaries/stockfish-<triple>`. Os pacotes o
   colocam ao lado do executável. Não inclua binários baixados no Git.
 - Preserve `LICENSE`, `RUNE-LICENSE.txt` e avisos de terceiros nos pacotes.

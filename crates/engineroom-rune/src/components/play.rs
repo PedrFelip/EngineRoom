@@ -6,7 +6,7 @@ use crate::{
     state::State,
 };
 use rune::{El, ScrollSpec, col, el, icon, row};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Callout, Kit, SegmentedControl};
 use shakmaty::Position;
 
 /// Quick strength choices for the normal game; the slider stays available for fine tuning.
@@ -16,6 +16,22 @@ const LEVELS: [(u32, &str); 4] = [
     (2500, "Difícil"),
     (3190, "Máximo"),
 ];
+
+/// A persisted play-aid switch flip for the active setup form.
+type Toggle = fn(&mut State);
+
+fn toggle_eval(s: &mut State) {
+    s.play.show_eval = !s.play.show_eval;
+}
+fn toggle_draw_eval(s: &mut State) {
+    s.play.draw_show_eval = !s.play.draw_show_eval;
+}
+fn toggle_feedback(s: &mut State) {
+    s.play.show_feedback = !s.play.show_feedback;
+}
+fn toggle_draw_feedback(s: &mut State) {
+    s.play.draw_show_feedback = !s.play.draw_show_feedback;
+}
 
 fn level_index(rating: u32) -> usize {
     if rating < 1650 {
@@ -35,17 +51,14 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
     }
     let draw_mode = s.play.setup == PlaySetup::Draw;
     let compact = layout.compact_height();
-    // Medium-height windows still need the whole form above the fold.
-    let dense = compact || layout.height < 820.0;
-    let padding = if compact {
-        16.0
-    } else if dense {
-        20.0
-    } else {
-        32.0
-    };
     let width = (layout.width - layout.padding() * 2.0).min(520.0);
-    let slider_width = (width - padding * 2.0).max(180.0);
+    // The shared card pads its content by 16 on each side.
+    let slider_width = (width - 32.0).max(180.0);
+    let (eval_change, feedback_change): (Toggle, Toggle) = if draw_mode {
+        (toggle_draw_eval, toggle_draw_feedback)
+    } else {
+        (toggle_eval, toggle_feedback)
+    };
     // Keep the two setup forms independent.
     let (side, show_eval, show_feedback) = if draw_mode {
         (
@@ -113,55 +126,51 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
         })
         .build(k)
         .key("play-level");
-    col()
-        .key("play-setup-scroll")
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .px(layout.padding())
-        .py(if compact { 12.0 } else if dense { 20.0 } else { 48.0 })
-        .items_center()
-        .child(
-            col()
-                .key("play-setup-card")
-                .w_full()
-                .max_w(520.0)
-                .gap(if compact { 10.0 } else if dense { 14.0 } else { 26.0 })
-                .padding(padding)
-                .radius(k.radius.lg)
-                .border(1.0, k.c.border_base)
-                .fill(k.c.bg_deep)
-                .child(
-                    col()
-                        .gap(8.0)
-                        .child(ui::label(if draw_mode { "Busca pelo empate" } else { "Nova partida" }, 26.0, k.c.text_base))
-                        .child(
-                            ui::label(
-                                if draw_mode { "Tente vencer um adversário que busca manter a posição equilibrada." } else { "Uma partida sem relógio, no seu ritmo." },
-                                14.0,
-                                k.c.text_muted,
-                            )
-                            .wrap()
-                            .w_full(),
-                        ),
-                )
-                .child(if draw_mode {
-                    col().gap(8.0)
-                        .child(ui::label("Objetivo do adversário", 13.0, k.c.text_base).wrap().w_full())
-                        .child(ui::label("Regras normais de xadrez. O adversário avalia os lances legais e busca a avaliação mais próxima de 0,00, mesmo abrindo mão de vantagem. Isso não garante empate.", 13.0, k.c.text_muted).wrap().w_full())
+    ui::page(
+        col()
+            .w_full()
+            .gap(if compact { 12.0 } else { ui::PAGE_GAP })
+            .child(ui::page_header(
+                if draw_mode {
+                    "Busca pelo empate"
                 } else {
-                    Button::new("Modos especiais").build(k).key("play-special-modes")
-                        .on_press(|s: &mut State| s.play.setup = PlaySetup::SpecialModes)
-                })
+                    "Nova partida"
+                },
+                Some(if draw_mode {
+                    "Tente vencer um adversário que busca manter a posição equilibrada."
+                } else {
+                    "Uma partida sem relógio, no seu ritmo."
+                }),
+                None,
+                k,
+            ))
+            .child(
+                ui::group(
+                    col()
+                        .gap(if compact { 10.0 } else { 16.0 })
+                        .child(if draw_mode {
+                            col().gap(8.0)
+                                .child(ui::label("Objetivo do adversário", 13.0, k.c.text_base).wrap().w_full())
+                                .child(ui::label("Regras normais de xadrez. O adversário avalia os lances legais e busca a avaliação mais próxima de 0,00, mesmo abrindo mão de vantagem. Isso não garante empate.", 13.0, k.c.text_muted).wrap().w_full())
+                        } else {
+                            row().w_full().child(
+                                ui::button_icon(
+                                    "play-special-modes",
+                                    "Modos especiais",
+                                    &super::icons::RIGHT,
+                                    k,
+                                )
+                                .on_press(|s: &mut State| {
+                                    s.play.setup = PlaySetup::SpecialModes
+                                }),
+                            )
+                        })
                 .child(ui::rule(k))
                 .children((!draw_mode).then(|| {
                     col()
-                        .gap(if dense { 8.0 } else { 12.0 })
+                        .gap(12.0)
                         .child(ui::label(
-                            if dense {
+                            if compact {
                                 "Força do adversário · estimativa do Stockfish"
                             } else {
                                 "Força do adversário"
@@ -170,12 +179,12 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
                             k.c.text_muted,
                         ))
                         .child(
-                            ui::label(format!("{} Elo", s.play.rating), 24.0, k.c.text_base)
+                            ui::heading(&format!("{} Elo", s.play.rating), k)
                                 .key("play-rating-label"),
                         )
                         .child(levels)
                         .child(rating)
-                        .children((!dense).then(|| {
+                        .children((!compact).then(|| {
                             ui::label(
                                 format!("{MIN_ELO}–{MAX_ELO} Elo · estimativa do Stockfish"),
                                 12.0,
@@ -193,7 +202,7 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
                 )
                 .child(
                     col()
-                        .gap(12.0)
+                        .gap(if compact { 8.0 } else { 12.0 })
                         .child(ui::label("Ajudas durante a partida", 12.0, k.c.text_muted))
                         .child(
                             row()
@@ -203,21 +212,13 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
                                 .child(
                                     ui::label("Barra de avaliação", 13.0, k.c.text_base).grow(1.0),
                                 )
-                                .child(
-                                    Switch::new(show_eval)
-                                        .label("Barra de avaliação")
-                                        .hide_label()
-                                        .on_toggle(move |s: &mut State| {
-                                            if draw_mode {
-                                                s.play.draw_show_eval =
-                                                    !s.play.draw_show_eval;
-                                            } else {
-                                                s.play.show_eval = !s.play.show_eval;
-                                            }
-                                        })
-                                        .build(k)
-                                        .key("play-show-eval"),
-                                ),
+                                .child(ui::switch::<State>(
+                                    "play-show-eval",
+                                    "Barra de avaliação",
+                                    show_eval,
+                                    eval_change,
+                                    k,
+                                )),
                         )
                         .child(
                             row()
@@ -227,21 +228,13 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
                                 .child(
                                     ui::label("Feedback dos lances", 13.0, k.c.text_base).grow(1.0),
                                 )
-                                .child(
-                                    Switch::new(show_feedback)
-                                        .label("Feedback dos lances")
-                                        .hide_label()
-                                        .on_toggle(move |s: &mut State| {
-                                            if draw_mode {
-                                                s.play.draw_show_feedback =
-                                                    !s.play.draw_show_feedback;
-                                            } else {
-                                                s.play.show_feedback = !s.play.show_feedback;
-                                            }
-                                        })
-                                        .build(k)
-                                        .key("play-show-feedback"),
-                                ),
+                                .child(ui::switch::<State>(
+                                    "play-show-feedback",
+                                    "Feedback dos lances",
+                                    show_feedback,
+                                    feedback_change,
+                                    k,
+                                )),
                         )
                         .child(
                             ui::label(
@@ -252,63 +245,53 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
                             .wrap()
                             .w_full(),
                         ),
-                )
-                .children(draw_mode.then(|| Button::new("Voltar aos modos especiais").build(k).key("play-special-back").on_press(|s: &mut State| s.play.setup = PlaySetup::SpecialModes)))
-                .child(
-                    Button::new("Iniciar partida")
-                        .variant(ButtonVariant::Contrast)
-                        .control_size(ControlSize::Large)
-                        .build(k)
-                        .key("play-start")
-                        .on_press_tx(|s: &mut State, tx| {
-                            s.start_play();
-                            if let Some(key) = s.play.active {
-                                tx.scroll_into_view(format!("play-session-{key}"));
-                            }
-                        })
                 ),
-        )
+                    k,
+                )
+                .key("play-setup-card"),
+            )
+            .child(ui::page_actions(
+                draw_mode.then(|| {
+                    ui::secondary_button(
+                        "play-special-back",
+                        "Voltar aos modos especiais",
+                        k,
+                    )
+                    .on_press(|s: &mut State| s.play.setup = PlaySetup::SpecialModes)
+                }),
+                ui::primary_button("play-start", "Iniciar partida", k).on_press(
+                    |s: &mut State, tx: &mut rune::Tx| {
+                        s.start_play();
+                        if let Some(key) = s.play.active {
+                            tx.scroll_into_view(format!("play-session-{key}"));
+                        }
+                    },
+                ),
+            )),
+        layout.padding(),
+        520.0,
+    )
 }
 fn special_modes(k: &Kit, layout: Layout) -> El {
-    col()
-        .key("play-special-scroll")
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .padding(layout.padding())
-        .items_center()
-        .child(
-            col()
-                .key("play-special-card")
-                .w_full()
-                .max_w(520.0)
-                .padding(24.0)
-                .gap(20.0)
-                .radius(k.radius.lg)
-                .border(1.0, k.c.border_base)
-                .fill(k.c.bg_deep)
-                .child(ui::label("Modos especiais", 26.0, k.c.text_base))
-                .child(
-                    ui::label(
-                        "Outra forma de desafiar seu xadrez, com as regras de sempre.",
-                        14.0,
-                        k.c.text_muted,
-                    )
-                    .wrap()
-                    .w_full(),
-                )
-                .child(ui::rule(k))
-                .child(
+    ui::page(
+        col()
+            .w_full()
+            .gap(ui::PAGE_GAP)
+            .child(ui::page_header(
+                "Modos especiais",
+                Some("Outra forma de desafiar seu xadrez, com as regras de sempre."),
+                None,
+                k,
+            ))
+            .child(
+                ui::group(
                     col()
                         .gap(10.0)
-                        .child(ui::label("Busca pelo empate", 20.0, k.c.text_base))
+                        .child(ui::label("Busca pelo empate", 16.0, k.c.text_base))
                         .child(
                             ui::label(
                                 "Tente vencer um adversário que busca manter a posição equilibrada",
-                                14.0,
+                                13.0,
                                 k.c.text_muted,
                             )
                             .wrap()
@@ -322,27 +305,28 @@ fn special_modes(k: &Kit, layout: Layout) -> El {
                             )
                             .wrap()
                             .w_full(),
-                        )
-                        .child(
-                            Button::new("Configurar modo")
-                                .variant(ButtonVariant::Contrast)
-                                .build(k)
-                                .key("play-draw-preview")
-                                .on_press(|s: &mut State| {
-                                    s.play.setup = PlaySetup::Draw;
-                                    s.play.draw_side = Side::White;
-                                    s.play.draw_show_eval = false;
-                                    s.play.draw_show_feedback = false;
-                                }),
                         ),
+                    k,
                 )
-                .child(
-                    Button::new("Voltar à partida normal")
-                        .build(k)
-                        .key("play-normal-back")
+                .key("play-special-card"),
+            )
+            .child(ui::page_actions(
+                Some(
+                    ui::secondary_button("play-normal-back", "Voltar à partida normal", k)
                         .on_press(|s: &mut State| s.play.setup = PlaySetup::Normal),
                 ),
-        )
+                ui::primary_button("play-draw-preview", "Configurar modo", k).on_press(
+                    |s: &mut State| {
+                        s.play.setup = PlaySetup::Draw;
+                        s.play.draw_side = Side::White;
+                        s.play.draw_show_eval = false;
+                        s.play.draw_show_feedback = false;
+                    },
+                ),
+            )),
+        layout.padding(),
+        520.0,
+    )
 }
 fn status(s: &State) -> String {
     let Some(game) = &s.play.game else {
@@ -391,32 +375,34 @@ fn actions(s: &State, k: &Kit) -> El {
         if let Some(error) = &s.play.error
             && game.result.is_none()
         {
-            actions = actions
-                .child(ui::label(error, 13.0, k.c.text_muted).wrap().w_full())
-                .child(
-                    Button::new("Tentar novamente")
-                        .build(k)
-                        .key("play-retry")
-                        .on_press(|s: &mut State| s.retry_play()),
-                );
+            actions = actions.child(
+                Callout::danger()
+                    .description(error.as_str())
+                    .action(
+                        Button::new("Tentar novamente")
+                            .build(k)
+                            .key("play-retry")
+                            .on_press(|s: &mut State| s.retry_play()),
+                    )
+                    .role("alert")
+                    .build(k)
+                    .w_full(),
+            );
         }
         if game.aid_error.is_some() && (game.show_eval || game.show_feedback) {
-            actions = actions
-                .child(
-                    ui::label(
-                        "As ajudas estão indisponíveis. Tente novamente.",
-                        12.0,
-                        k.c.text_muted,
+            actions = actions.child(
+                Callout::warning()
+                    .description("As ajudas estão indisponíveis.")
+                    .action(
+                        Button::new("Tentar novamente as ajudas")
+                            .build(k)
+                            .key("play-retry-aids")
+                            .on_press(|s: &mut State| s.retry_play_aids()),
                     )
-                    .wrap()
+                    .role("status")
+                    .build(k)
                     .w_full(),
-                )
-                .child(
-                    Button::new("Tentar novamente as ajudas")
-                        .build(k)
-                        .key("play-retry-aids")
-                        .on_press(|s: &mut State| s.retry_play_aids()),
-                );
+            );
         }
         if game.result.is_some() {
             if !game.moves.is_empty() {
@@ -486,23 +472,16 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
         )
         .children(s.play.game.as_ref().and_then(|game| {
             game.result.map(|result| {
-                col()
-                    .key("play-result-banner")
-                    .gap(4.0)
-                    .padding(12.0)
-                    .radius(k.radius.md)
-                    .border(1.0, k.c.border_base)
-                    .fill(k.c.layer_01)
-                    .child(ui::label("Partida encerrada", 12.0, k.c.text_muted))
-                    .child(ui::label(
-                        format!("{} · {result}", outcome(game)),
-                        18.0,
-                        k.c.text_base,
-                    ))
-                    .children(
-                        game.reason
-                            .map(|reason| ui::label(reason, 12.0, k.c.text_muted).wrap()),
-                    )
+                let mut banner = match outcome(game) {
+                    "Vitória" => Callout::success(),
+                    "Empate" => Callout::warning(),
+                    _ => Callout::danger(),
+                }
+                .title(format!("{} · {result}", outcome(game)));
+                if let Some(reason) = game.reason {
+                    banner = banner.description(reason);
+                }
+                banner.build(k).key("play-result-banner").w_full()
             })
         }))
         .children(
@@ -511,20 +490,17 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
                 .as_ref()
                 .is_some_and(|game| game.result.is_none() && s.play.cursor < game.moves.len()))
             .then(|| {
-                col()
-                    .key("play-history-banner")
-                    .gap(8.0)
-                    .padding(10.0)
-                    .radius(k.radius.md)
-                    .border(1.0, k.c.border_base)
-                    .fill(k.c.layer_01)
-                    .child(ui::label("Consultando um lance anterior.", 12.0, k.c.text_muted).wrap())
-                    .child(
+                Callout::neutral()
+                    .description("Consultando um lance anterior.")
+                    .action(
                         Button::new("Voltar ao lance atual")
                             .build(k)
                             .key("play-return-live")
                             .on_press(|s: &mut State| s.last()),
                     )
+                    .build(k)
+                    .key("play-history-banner")
+                    .w_full()
             }),
         )
         .children(
@@ -564,7 +540,9 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
                         .min_w(0.0),
                     )
                     .child(
-                        ui::label("Preliminar", 11.0, k.c.text_muted)
+                        Badge::new("Preliminar")
+                            .variant(BadgeVariant::Subtle)
+                            .build(k)
                             .key("play-feedback-preliminary"),
                     )
             } else {

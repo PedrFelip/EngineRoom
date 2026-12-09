@@ -188,6 +188,7 @@ pub struct State {
     pub history_delete_pending: bool,
     pub history_delete_error: Option<String>,
     pub history_focus_after_delete: bool,
+    pub review_blur_focus_after_enter: bool,
     pub history: Vec<engineroom_backend::db::games::GameSummary>,
     pub history_cursor: Option<engineroom_backend::db::games::GameCursor>,
     pub history_total: i64,
@@ -283,6 +284,7 @@ impl Default for State {
             history_delete_pending: false,
             history_delete_error: None,
             history_focus_after_delete: false,
+            review_blur_focus_after_enter: false,
             history: Vec::new(),
             history_cursor: None,
             history_total: 0,
@@ -1090,6 +1092,11 @@ impl State {
         if page == Page::History && self.page != Page::History {
             self.refresh_history();
         }
+        if page == Page::Review && self.page != Page::Review {
+            // The control that opened the review unmounts with its page; without this the
+            // next focusable element (a sidebar grip) would swallow review shortcuts.
+            self.review_blur_focus_after_enter = true;
+        }
         self.page = page;
         self.playing = false;
         self.analysis_settings_open = false;
@@ -1329,14 +1336,22 @@ impl State {
         self.start_chess_search(None);
     }
     pub fn next_chesscom(&mut self) {
-        if let Some(cursor) = self.chess_cursor.take() {
+        // Keep the cursor while the request is pending: a cancel or an error must
+        // leave "Mais partidas" available to retry the same page. A successful
+        // completion replaces it with the next cursor.
+        if let Some(cursor) = self.chess_cursor.clone() {
             self.start_chess_search(Some(cursor));
         }
     }
     fn start_chess_search(&mut self, cursor: Option<engineroom_backend::imports::Cursor>) {
         self.cancel_chesscom();
         self.import_error = None;
-        self.chess_warning = None;
+        // A fresh search clears stale feedback; a pagination retry keeps the
+        // previous warning until the new page settles, so a failure does not
+        // erase what the loaded games already reported.
+        if cursor.is_none() {
+            self.chess_warning = None;
+        }
         let request = engineroom_backend::imports::SearchRequest {
             owner: "window".into(),
             request_id: self.chess_request.to_string(),

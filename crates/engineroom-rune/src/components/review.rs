@@ -6,8 +6,8 @@ use crate::{
 };
 use rune::{Color, Cursor, Drag, El, Icon, Phase, ScrollSpec, col, el, row};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Progress,
-    SegmentedControl, Switch,
+    Button, ButtonVariant, Callout, ControlSize, Dialog, IconButton, IconButtonVariant, Kit,
+    Progress, SegmentedControl, Switch,
 };
 use shakmaty::Position;
 
@@ -178,7 +178,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                 .help(label)
                 .shortcut(shortcut)
                 .disabled(disabled)
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     action(s);
                     crate::reveal_move(s, tx);
                 })
@@ -273,7 +273,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                     .control_size(ControlSize::Large)
                     .label("Voltar à partida")
                     .help("Voltar à partida")
-                    .on_press_tx(|s: &mut State, tx| {
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| {
                         s.selected_square = None;
                         s.go_to(s.ply);
                         crate::reveal_move(s, tx);
@@ -294,7 +294,8 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Large)
                 .label(if s.playing { "Pausar" } else { "Reproduzir" })
-                .on_press_tx(|s: &mut State, tx| {
+                .help(if s.playing { "Pausar" } else { "Reproduzir" })
+                .on_press(|s: &mut State, tx: &mut rune::Tx| {
                     s.toggle_playback();
                     tx.wake_after(std::time::Duration::from_millis(50));
                 })
@@ -420,8 +421,8 @@ fn learning(s: &State, k: &Kit) -> El {
             notation
         );
         moves = moves.child(
-            ui::button(&format!("critical-{ply}"), &label, k).on_press_tx(
-                move |s: &mut State, tx| {
+            ui::chip_button(&format!("critical-{ply}"), &label, k).on_press(
+                move |s: &mut State, tx: &mut rune::Tx| {
                     s.go_to(ply);
                     crate::reveal_move(s, tx);
                 },
@@ -482,7 +483,7 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
                         if selected { ", lance atual" } else { "" }
                     ))
                     .fill(Color::TRANSPARENT)
-                    .on_press_tx(move |s: &mut State, tx| {
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         s.go_to_variation(i, offset + 1);
                         crate::reveal_move(s, tx);
                     }),
@@ -619,7 +620,7 @@ pub(super) fn move_list(s: &State, k: &Kit) -> El {
                         .center()
                         .a11y_hidden(),
                 )
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.go_to(ply);
                     crate::reveal_move(s, tx);
                 });
@@ -677,19 +678,16 @@ fn moves_panel(s: &State, k: &Kit) -> El {
 }
 fn status(s: &State, k: &Kit) -> El {
     if let Some(error) = &s.bridge_error {
-        return col()
-            .key("analysis-error")
-            .gap(8.0)
-            .role("alert")
-            .child(
-                ui::label("Não foi possível concluir a análise.", 13.0, k.c.text_base)
-                    .wrap()
-                    .w_full(),
-            )
-            .child(ui::label(error, 13.0, k.c.danger.fg).wrap().w_full())
-            .child(
+        return Callout::danger()
+            .title("Não foi possível concluir a análise.")
+            .description(error.as_str())
+            .action(
                 ui::button("retry-analysis", "Tentar novamente", k).on_press(State::retry_review),
-            );
+            )
+            .role("alert")
+            .build(k)
+            .key("analysis-error")
+            .w_full();
     }
     if let Some((done, total)) = s.real_progress {
         return col()
@@ -895,7 +893,7 @@ pub(super) fn promotion_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
                 .build(k)
                 .key(format!("promote-{name}"))
                 .grow(1.0)
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.promote(role);
                     crate::reveal_move(s, tx);
                 }),
@@ -954,9 +952,17 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
         )
         .children(s.can_export_pgn().then(|| export_button(s, k)))
         .child(
-            ui::button("review-settings", "⋯", k)
-                .label("Configurar análise")
-                .on_press(|s: &mut State| s.analysis_settings_open = true),
+            ui::icon_feedback(
+                IconButton::new(&super::icons::MORE)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .control_size(ControlSize::ExtraLarge)
+                    .label("Configurar análise")
+                    .help("Configurar análise")
+                    .build(k),
+                k,
+            )
+            .key("review-settings")
+            .on_press(|s: &mut State| s.analysis_settings_open = true),
         );
     let size = if s.review_sidebar.is_open() {
         layout.board_size()
@@ -1009,16 +1015,9 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
         .children(s.export_outcome().and_then(|outcome| {
             let error = outcome.as_ref().err()?;
             Some(
-                ui::label(
-                    format!("Não foi possível salvar o PGN. {error}"),
-                    12.0,
-                    k.c.danger.fg,
-                )
-                .key("pgn-export-error")
-                .role("alert")
-                .wrap()
-                .px(16.0)
-                .py(4.0),
+                ui::error_callout(&format!("Não foi possível salvar o PGN. {error}"), k)
+                    .key("pgn-export-error")
+                    .w_full(),
             )
         }))
         .children(

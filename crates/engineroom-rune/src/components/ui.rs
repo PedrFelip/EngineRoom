@@ -1,8 +1,10 @@
 //! Compatibility exports for shared EngineRoom UI primitives.
 
 pub use engineroom_ui::{
-    button, button_icon, button_trailing, group, heading, icon_size, integer_slider, label, mono,
-    page, rule, section, setting, sized_slider, slider,
+    PAGE_GAP, button, button_icon, chip_button, danger_button, empty_state, error_callout,
+    ghost_button, group, heading, icon_size, integer_slider, label, mono, page, page_actions,
+    page_header, primary_button, rule, secondary_button, section, section_title, setting,
+    sized_slider, slider, success_callout, switch, warning_callout,
 };
 
 /// Analysis status with a soft diagonal highlight moving across the glyphs.

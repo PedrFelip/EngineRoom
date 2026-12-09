@@ -97,7 +97,41 @@ fn invalid_import_stays_on_the_form() {
     rt.frame(1.0 / 60.0);
     tap(&mut rt, "continue");
     assert_eq!(rt.state.page, Page::Home);
-    assert!(rt.state.import_error.is_some());
+    assert!(
+        rt.find("import-error").is_some(),
+        "the parse error is presented before the disabled continue action"
+    );
+}
+
+#[test]
+fn chesscom_empty_first_page_with_cursor_still_offers_more_games() {
+    let mut rt = runtime();
+    rt.state.import_source = ImportSource::ChessCom;
+    rt.state.chess_searched = true;
+    rt.state.chess_cursor = Some(engineroom_backend::imports::Cursor {
+        username: "jogador".into(),
+        year: 2026,
+        month: 11,
+        before: None,
+    });
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(
+        rt.find("chess-next").is_some(),
+        "a zero-game page with a cursor must keep loading older games reachable"
+    );
+    assert!(
+        rt.find("chess-empty").is_none(),
+        "the exhausted-search empty state must not replace the pagination retry"
+    );
+    rt.state.chess_cursor = None;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(
+        rt.find("chess-empty").is_some(),
+        "an exhausted zero-game search shows the empty state"
+    );
+    assert!(rt.find("chess-next").is_none());
 }
 
 #[test]
@@ -1595,10 +1629,15 @@ fn play_rating_slider_fills_the_form_and_reaches_native_limits() {
             rt.frame(1.0 / 60.0);
         }
         let rect = rt.presented("play-rating").expect("rating slider").0;
-        let start = rt.presented("play-start").expect("start action").0;
+        let card = rt.presented("play-setup-card").expect("setup card").0;
         assert!(
-            (rect[2] - start[2]).abs() <= 1.0,
-            "slider and action should align: {rect:?}, {start:?}"
+            (rect[0] - (card[0] + 16.0)).abs() <= 1.0
+                && (rect[0] + rect[2] - (card[0] + card[2] - 16.0)).abs() <= 1.0,
+            "slider should fill the card content width: {rect:?} in {card:?}"
+        );
+        assert!(
+            rt.find("play-start").is_some(),
+            "the start action should be presented"
         );
         let y = rect[1] + rect[3] / 2.0;
         for (x, expected) in [(rect[0] + 1.0, 1320), (rect[0] + rect[2] - 1.0, 3190)] {

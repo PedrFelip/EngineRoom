@@ -1,8 +1,8 @@
 //! Candidate lines, preliminary triage and legal variation exploration.
 use super::ui;
 use crate::{review_data, state::State};
-use rune::{Color, El, Icon, ScrollSpec, col};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch};
+use rune::{Color, El, Icon, ScrollSpec, col, row};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl};
 
 // Primer Octicons, MIT; see assets/OCTICONS-LICENSE.txt.
 static PLAY: Icon = Icon {
@@ -118,8 +118,8 @@ pub fn view(s: &State, k: &Kit) -> El {
                 .w_full(),
             )
             .child(
-                ui::button_icon("explore-line", "Explorar esta linha", &PLAY, k).on_press_tx(
-                    |s: &mut State, tx| {
+                ui::button_icon("explore-line", "Explorar esta linha", &PLAY, k).on_press(
+                    |s: &mut State, tx: &mut rune::Tx| {
                         s.explore_candidate();
                         tx.wake_after(std::time::Duration::from_millis(50));
                     },
@@ -147,23 +147,25 @@ pub fn dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
         .child(ui::setting(
             "Análise durante a revisão",
             "Alternativas e setas da posição analisada.",
-            Switch::new(s.preferences.live_engine)
-                .label("Ativar análise na revisão")
-                .hide_label()
-                .on_toggle(|s: &mut State| s.toggle_live_engine())
-                .build(k)
-                .key("dialog-live-engine"),
+            ui::switch::<State>(
+                "dialog-live-engine",
+                "Ativar análise na revisão",
+                s.preferences.live_engine,
+                State::toggle_live_engine,
+                k,
+            ),
             k,
         ))
         .child(ui::setting(
             "Feedback dos lances",
             "Selos de classificação no tabuleiro e na lista.",
-            Switch::new(s.preferences.feedback)
-                .label("Feedback dos lances")
-                .hide_label()
-                .on_toggle(|s: &mut State| s.preferences.feedback = !s.preferences.feedback)
-                .build(k)
-                .key("dialog-feedback"),
+            ui::switch::<State>(
+                "dialog-feedback",
+                "Feedback dos lances",
+                s.preferences.feedback,
+                |s| s.preferences.feedback = !s.preferences.feedback,
+                k,
+            ),
             k,
         ))
         .child(ui::label("Linhas candidatas", 13.0, k.c.text_base))
@@ -232,11 +234,18 @@ pub fn dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
             k,
         ))
         .child(
-            Switch::new(s.preferences.threads_auto)
-                .label("Adaptar ao computador")
-                .on_toggle(|s: &mut State| s.preferences.threads_auto = !s.preferences.threads_auto)
-                .build(k)
-                .key("dialog-threads-auto"),
+            row()
+                .w_full()
+                .min_h(28.0)
+                .center_y()
+                .child(ui::label("Adaptar ao computador", 13.0, k.c.text_base).grow(1.0))
+                .child(ui::switch::<State>(
+                    "dialog-threads-auto",
+                    "Adaptar ao computador",
+                    s.preferences.threads_auto,
+                    |s| s.preferences.threads_auto = !s.preferences.threads_auto,
+                    k,
+                )),
         )
         .child(ui::setting(
             "Memória Hash",

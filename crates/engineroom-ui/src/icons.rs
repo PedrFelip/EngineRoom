@@ -173,3 +173,12 @@ pub static SIDEBAR_EXPAND: Icon = Icon {
         "</g>"
     ),
 };
+pub static MORE: Icon = Icon {
+    name: "kebab-horizontal",
+    view: 16.0,
+    body: concat!(
+        "<g fill=\"currentColor\" stroke=\"none\">",
+        include_str!("../../../assets/kebab-horizontal-16.svg"),
+        "</g>"
+    ),
+};

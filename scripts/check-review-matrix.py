@@ -64,7 +64,7 @@ def inspect(tree, panel_open, left_open=None):
     if left_open is not None:
         if not body:
             errors.append("Missing page-body for left sidebar visibility check")
-        elif (body[0] >= 55) != left_open:
+        elif (body[0] >= 100) != left_open:
             errors.append(f"Left sidebar visibility: expected {left_open}, body={body}")
     if tree["warnings"]:
         errors.append(f"Rune warnings: {tree['warnings']}")

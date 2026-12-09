@@ -3,30 +3,44 @@
 mod history_search;
 
 use super::ui;
-use crate::{layout::Layout, state::State};
+use crate::{
+    layout::Layout,
+    state::{Page, State},
+};
 use rune::{El, col, el, row};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune_kit::{Badge, Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
-    let mut content = col().gap(16.0).child(ui::heading("Histórico", k)).child(
-        ui::label(
-            "Revisões salvas, da mais recente para a mais antiga. A busca filtra apenas as partidas carregadas.",
-            14.0,
-            k.c.text_muted,
-        )
-        .wrap()
-        .w_full(),
+    let empty_library = show_empty_history(
+        s.bridge.is_some(),
+        s.history.is_empty(),
+        s.history_loading,
+        s.history_error.is_some(),
     );
-    content = content.child(
-        TextInput::new(&s.history_filter)
-            .label("Buscar jogador nas partidas carregadas")
-            .placeholder("Nome de jogador")
-            .height(40.0)
-            .width(None)
-            .on_edit(|s: &mut State| &mut s.history_filter)
-            .build(k)
-            .key("history-search"),
-    );
+    let mut content = col()
+        .gap(ui::PAGE_GAP)
+        .child(ui::page_header(
+            "Histórico",
+            Some(if empty_library {
+                "Revisões salvas, da mais recente para a mais antiga."
+            } else {
+                "Revisões salvas, da mais recente para a mais antiga. A busca filtra apenas as partidas carregadas."
+            }),
+            None,
+            k,
+        ));
+    if !empty_library {
+        content = content.child(
+            TextInput::new(&s.history_filter)
+                .label("Buscar jogador nas partidas carregadas")
+                .placeholder("Nome de jogador")
+                .height(40.0)
+                .width(None)
+                .on_edit(|s: &mut State| &mut s.history_filter)
+                .build(k)
+                .key("history-search"),
+        );
+    }
     let search = history_search::HistorySearch::new(&s.history_filter.text);
     let filtered: Vec<_> = s
         .history
@@ -82,16 +96,16 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                         .on_press(State::cancel_history_delete),
                 )
                 .child(
-                    Button::new(if s.history_delete_pending {
-                        "Excluindo…"
-                    } else {
-                        "Excluir revisão"
-                    })
-                    .control_size(ControlSize::ExtraLarge)
-                    .variant(ButtonVariant::Danger)
+                    ui::danger_button(
+                        "history-delete-confirm",
+                        if s.history_delete_pending {
+                            "Excluindo…"
+                        } else {
+                            "Excluir revisão"
+                        },
+                        k,
+                    )
                     .disabled(s.history_delete_pending)
-                    .build(k)
-                    .key("history-delete-confirm")
                     .on_press(State::confirm_history_delete),
                 ),
         );
@@ -102,23 +116,20 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     }
     if let Some(error) = &s.history_error {
         content = content.child(
-            ui::label(
-                format!("{}: {error}", s.history_error_context()),
-                12.0,
-                k.c.danger.fg,
-            )
-            .role("alert")
-            .wrap()
-            .w_full(),
+            ui::error_callout(&format!("{}: {error}", s.history_error_context()), k).w_full(),
         );
     }
-    if show_empty_history(
-        s.bridge.is_some(),
-        s.history.is_empty(),
-        s.history_loading,
-        s.history_error.is_some(),
-    ) {
-        content = content.child(ui::label("Nenhuma revisão salva.", 12.0, k.c.text_muted));
+    if empty_library {
+        content = content.child(ui::empty_state(
+            "Nenhuma revisão salva",
+            Some("Importe uma partida para começar sua primeira revisão."),
+            Some(
+                ui::primary_button("history-empty-import", "Importar partida", k)
+                    .on_press(|s: &mut State| s.navigate(Page::Home)),
+            ),
+            Some(&super::icons::HISTORY),
+            k,
+        ));
     }
     if show_empty_search(
         &s.history_filter.text,
@@ -132,7 +143,13 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         } else {
             "Nenhuma partida corresponde à busca."
         };
-        content = content.child(ui::label(message, 12.0, k.c.text_muted).wrap().w_full());
+        content = content.child(ui::empty_state(
+            "Nenhum resultado para a busca",
+            Some(message),
+            None,
+            Some(&super::icons::HISTORY),
+            k,
+        ));
     }
     if s.history_error.is_some() && !s.history_loading {
         content = content.child(
@@ -183,12 +200,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                         .grow(1.0)
                         .min_w(180.0),
                     )
-                    .child(
-                        ui::label(&game.result, 14.0, k.c.text_base)
-                            .padding(8.0)
-                            .radius(6.0)
-                            .fill(k.c.layer_02),
-                    ),
+                    .child(Badge::new(&game.result).mono().build(k)),
             )
             .child(
                 ui::label(
@@ -208,7 +220,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .child(
                         col()
                             .gap(4.0)
-                            .child(ui::label("PRECISÃO", 12.0, k.c.text_muted))
+                            .child(ui::label("Acurácia", 12.0, k.c.text_muted))
                             .child(
                                 row()
                                     .flex_wrap()
@@ -221,7 +233,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .child(
                         col()
                             .gap(4.0)
-                            .child(ui::label("ANÁLISE", 12.0, k.c.text_muted))
+                            .child(ui::label("Análise", 12.0, k.c.text_muted))
                             .child(
                                 ui::label(
                                     format!("{} · {} linhas", analysis, game.multipv),
@@ -240,7 +252,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .child(
                         Button::new("Abrir revisão")
                             .control_size(ControlSize::ExtraLarge)
-                            .variant(ButtonVariant::Neutral)
+                            .variant(ButtonVariant::Contrast)
                             .build(k)
                             .key(format!("open-{id}"))
                             .on_press(move |s: &mut State| s.history_open(id, false)),
@@ -255,10 +267,11 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .child(
                         Button::new("Excluir")
                             .control_size(ControlSize::ExtraLarge)
+                            .variant(ButtonVariant::Ghost)
                             .build(k)
                             .key(format!("delete-{id}"))
                             .disabled(s.history_delete_pending)
-                            .on_press_tx(move |s: &mut State, tx| {
+                            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                                 s.request_history_delete(id);
                                 tx.scroll_into_view("history-delete-confirm");
                             }),

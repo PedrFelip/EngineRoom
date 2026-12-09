@@ -18,6 +18,7 @@ pub fn badge(class: Classification) -> El {
     row()
         .role("img")
         .label(class.label())
+        .help(class.label())
         .size(22.0, 22.0)
         .radius(5.0)
         .center()
