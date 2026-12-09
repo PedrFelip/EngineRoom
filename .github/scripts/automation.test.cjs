@@ -42,7 +42,10 @@ function fixture({ draft = true, assets, tagSha = sha, tag = 'v1.0.0' } = {}) {
         list: async () => ({ data: [] }),
         create: async data => { calls.push(['pr', data]); return { data: pr({ head: { ref: 'main' } }) }; },
       },
-      actions: { createWorkflowDispatch: async data => calls.push(['ci', data]) },
+      actions: {
+        createWorkflowDispatch: async data => calls.push(['ci', data]),
+        listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
+      },
     },
     paginate: async endpoint => endpoint === 'releases' ? [release] : endpoint === 'assets' ? installers : [],
   };
@@ -114,6 +117,29 @@ test('bot PR CI dispatch works even if the version PR was not updated', async ()
   await checkReleasePRs(f);
   assert.equal(f.calls[0][0], 'ci');
   assert.equal(f.calls[0][1].inputs.pr_number, '12');
+});
+
+test('bot PR CI dispatch is skipped when the head already has a live or successful run', async () => {
+  for (const status of ['queued', 'in_progress']) {
+    const f = fixture();
+    f.github.paginate = async () => [pr({ user: { login: 'github-actions[bot]' }, head: { ref: 'release-please--branches--main', repo: { full_name: 'owner/app' } } })];
+    f.github.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [{ status, conclusion: null }] } });
+    await checkReleasePRs(f);
+    assert.equal(f.calls.length, 0, status);
+  }
+  const passed = fixture();
+  passed.github.paginate = async () => [pr({ user: { login: 'github-actions[bot]' }, head: { ref: 'release-please--branches--main', repo: { full_name: 'owner/app' } } })];
+  passed.github.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [{ status: 'completed', conclusion: 'success' }] } });
+  await checkReleasePRs(passed);
+  assert.equal(passed.calls.length, 0, 'successful run already covers this head');
+});
+
+test('bot PR CI dispatch retries when every previous run failed', async () => {
+  const f = fixture();
+  f.github.paginate = async () => [pr({ user: { login: 'github-actions[bot]' }, head: { ref: 'release-please--branches--main', repo: { full_name: 'owner/app' } } })];
+  f.github.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [{ status: 'completed', conclusion: 'failure' }] } });
+  await checkReleasePRs(f);
+  assert.equal(f.calls[0][0], 'ci');
 });
 
 test('draft creates its tag once and retains the exact release commit', async () => {
