@@ -188,7 +188,7 @@ fn review_row(
         .subtitle_color(if active && s.real_progress.is_some() {
             Color::TRANSPARENT
         } else {
-            k.c.text_faint
+            k.c.text_muted
         })
         .selected(active && s.page == Page::Review)
         .height(48.0)
@@ -205,6 +205,7 @@ fn review_row(
                             .variant(IconButtonVariant::GhostMuted)
                             .control_size(ControlSize::Small)
                             .label(format!("Fechar sessão {}", entry.title))
+                            .help("Fechar sessão")
                             .build(k),
                         k,
                     )
@@ -297,6 +298,7 @@ fn play_row(
                     .variant(IconButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
                     .label(format!("Fechar partida {key}"))
+                    .help("Fechar partida")
                     .build(k),
                 k,
             )
@@ -421,6 +423,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                         .variant(IconButtonVariant::GhostMuted)
                         .control_size(ControlSize::Small)
                         .label("Nova pasta")
+                        .help("Nova pasta")
                         .build(k)
                         .key("new-folder")
                         .on_press(|s: &mut State| s.edit_folder(None, None)),
@@ -502,7 +505,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 .expanded(!collapsed)
                 .focusable(true)
                 .focus_highlight(k.c.layer_02)
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.toggle_folder(id.clone());
                     tx.focus(format!("folder-toggle-{id}"), true);
                 })
@@ -650,7 +653,13 @@ fn open_settings_from_sidebar(s: &mut State, _: &mut rune::Tx) {
         s.section = crate::state::SettingsSection::About;
     }
 }
-fn rail_button(icon: &'static rune::Icon, label: &str, selected: bool, k: &Kit) -> El {
+fn rail_button(
+    icon: &'static rune::Icon,
+    label: &str,
+    selected: bool,
+    size: ControlSize,
+    k: &Kit,
+) -> El {
     ui::icon_feedback(
         IconButton::new(icon)
             .variant(if selected {
@@ -658,13 +667,22 @@ fn rail_button(icon: &'static rune::Icon, label: &str, selected: bool, k: &Kit) 
             } else {
                 IconButtonVariant::GhostMuted
             })
-            .control_size(ControlSize::Large)
+            .control_size(size)
             .label(label)
             .help(label)
             .build(k),
         k,
     )
     .checked(selected)
+}
+
+/// Short centered rule separating rail groups (chrome, navigation, sessions, settings).
+fn rail_divider(k: &Kit) -> El {
+    el().w(20.0)
+        .h(1.0)
+        .radius(0.5)
+        .fill(k.c.border_base)
+        .a11y_hidden()
 }
 
 fn toggle(open: bool, k: &Kit) -> El {
@@ -802,25 +820,55 @@ pub fn view(
                 .child(grip),
         );
     } else {
+        // The compact rail carries commands only: open reviews and games live in
+        // the expanded sidebar, never as rail buttons.
+        let settings = rail_button(
+            &icons::GEAR,
+            "Configurações",
+            s.page == Page::Settings,
+            ControlSize::ExtraLarge,
+            k,
+        )
+        .key("rail-settings")
+        .on_press(|s: &mut State| {
+            s.open_settings();
+            if s.updater.available() {
+                s.section = crate::state::SettingsSection::About;
+            }
+        });
+        let settings = if s.updater.available() {
+            el().center().child(settings).child(
+                el().size(7.0, 7.0)
+                    .radius(3.5)
+                    .fill(k.c.text_base)
+                    .absolute(27.0, 4.0)
+                    .a11y_hidden(),
+            )
+        } else {
+            settings
+        };
         shell = shell.child(
             col()
                 .key("sidebar-rail")
                 .pb(12.0)
-                .w(36.0)
+                .w(52.0)
                 .h_full()
                 .pt(if cfg!(target_os = "macos") && cx.titlebar_inset() > 0.0 {
                     40.0
                 } else {
                     12.0
                 })
-                .px(4.0)
-                .gap(8.0)
+                .px(6.0)
+                .gap(6.0)
+                .items_center()
                 .child(toggle(false, k))
+                .child(rail_divider(k))
                 .child(
                     rail_button(
                         &icons::REVIEW,
                         "Nova revisão",
                         matches!(s.page, Page::Home | Page::Configure),
+                        ControlSize::ExtraLarge,
                         k,
                     )
                     .key("rail-home")
@@ -831,71 +879,26 @@ pub fn view(
                         &icons::GAME,
                         "Jogar contra Stockfish",
                         s.page == Page::Play,
+                        ControlSize::ExtraLarge,
                         k,
                     )
                     .key("rail-play")
                     .on_press(|s: &mut State| s.open_play_setup()),
                 )
                 .child(
-                    rail_button(&icons::HISTORY, "Histórico", s.page == Page::History, k)
-                        .key("rail-history")
-                        .on_press(|s: &mut State| s.navigate(Page::History)),
+                    rail_button(
+                        &icons::HISTORY,
+                        "Histórico",
+                        s.page == Page::History,
+                        ControlSize::ExtraLarge,
+                        k,
+                    )
+                    .key("rail-history")
+                    .on_press(|s: &mut State| s.navigate(Page::History)),
                 )
-                .children(
-                    s.active_workspace
-                        .or_else(|| s.workspace.last().map(|entry| entry.key))
-                        .map(|key| {
-                            rail_button(
-                                &icons::REVIEW,
-                                "Abrir última sessão",
-                                s.page == Page::Review,
-                                k,
-                            )
-                            .key("rail-session")
-                            .on_press(move |s: &mut State| s.activate_review(key))
-                        }),
-                )
-                .child(
-                    col()
-                        .key("rail-play-sessions")
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .scroll(rune::ScrollSpec {
-                            stick_bottom: false,
-                        })
-                        .children({
-                            // The compact rail has no room for drag targets, but it
-                            // still follows the same order as the expanded sidebar.
-                            let mut games: Vec<_> = s.play.sessions.iter().collect();
-                            games.sort_by_key(|entry| {
-                                s.session_order
-                                    .iter()
-                                    .position(|key| *key == SessionKey::Play(entry.key))
-                                    .unwrap_or(usize::MAX)
-                            });
-                            games.into_iter().map(|entry| {
-                                let key = entry.key;
-                                rail_button(
-                                    &icons::GAME,
-                                    &format!("Partida {key} · {}", entry.game.opponent_label()),
-                                    s.page == Page::Play && s.play.active == Some(key),
-                                    k,
-                                )
-                                .key(format!("rail-play-{key}"))
-                                .on_press(move |s: &mut State| s.activate_play(key))
-                            })
-                        }),
-                )
-                .child(
-                    rail_button(&icons::GEAR, "Configurações", s.page == Page::Settings, k)
-                        .key("rail-settings")
-                        .on_press(|s: &mut State| {
-                            s.open_settings();
-                            if s.updater.available() {
-                                s.section = crate::state::SettingsSection::About;
-                            }
-                        }),
-                ),
+                .child(el().grow(1.0).min_h(0.0))
+                .child(rail_divider(k))
+                .child(settings),
         );
     }
     shell
@@ -1166,7 +1169,7 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_rail_navigates_and_returns_to_active_session() {
+    fn collapsed_rail_navigates_without_sessions() {
         let mut rt = rune::App::new(crate::spec()).headless_runtime(
             (720.0, 560.0),
             Env {
@@ -1184,8 +1187,14 @@ mod tests {
         assert_eq!(rt.state.page, Page::Settings);
         tap(&mut rt, "rail-home");
         assert_eq!(rt.state.page, Page::Home);
-        tap(&mut rt, "rail-session");
-        assert_eq!(rt.state.page, Page::Review);
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| !e.key.as_deref().is_some_and(|key| {
+                    key.starts_with("rail-review-") || key.starts_with("rail-play-")
+                })),
+            "the compact rail carries commands only, never open sessions"
+        );
         assert!(!rt.state.sidebar.is_open());
     }
 
@@ -1762,7 +1771,7 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_rail_follows_the_saved_game_order() {
+    fn expanded_sidebar_follows_the_saved_game_order() {
         let mut rt = rune::App::new(crate::spec()).headless_runtime(
             (1220.0, 900.0),
             Env {
@@ -1771,7 +1780,6 @@ mod tests {
             },
         );
         rt.state = crate::fixtures::play_scene(2);
-        rt.state.sidebar.set_open(false);
         let first = rt.state.play.sessions[0].key;
         let second = rt.state.play.sessions[1].key;
         rt.state.apply_session_drop(
@@ -1783,8 +1791,8 @@ mod tests {
         );
         settle(&mut rt);
         let y = |key: u64| {
-            rt.find(&format!("rail-play-{key}"))
-                .unwrap_or_else(|| panic!("rail game {key}"))
+            rt.find(&format!("play-session-{key}"))
+                .unwrap_or_else(|| panic!("sidebar game {key}"))
                 .1
         };
         assert!(y(second) < y(first));

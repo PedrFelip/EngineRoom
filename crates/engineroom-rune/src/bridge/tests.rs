@@ -959,6 +959,10 @@ fn chess_controller_fetches_next_page() {
         if expected == 20 {
             assert!(state.chess_cursor.is_some());
             state.next_chesscom();
+            assert!(
+                state.chess_cursor.is_some(),
+                "the cursor is retained while the next page is pending, so a cancel or error can retry it"
+            );
         }
     }
     assert!(state.chess_cursor.is_none());

@@ -75,7 +75,14 @@ jobs:
           path: binaries/stockfish-*
           key: rune-stockfish-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-stockfish.mjs') }}
 
+      - uses: actions/cache@v4
+        id: packager-cache
+        with:
+          path: ~/.cargo/bin/cargo-packager*
+          key: cargo-packager-0.11.8-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install cargo-packager
+        if: steps.packager-cache.outputs.cache-hit != 'true'
         run: cargo install cargo-packager --version 0.11.8 --locked
 
       - name: Test AppImage verification policy

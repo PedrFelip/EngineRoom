@@ -1,7 +1,13 @@
 //! Reusable, application-state-generic Rune controls and layout primitives.
 
 use rune::{Color, Drag, El, Icon, Phase, ScrollSpec, TextStyle, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Kit, Switch};
+
+/// Standard vertical rhythm between page-level blocks.
+pub const PAGE_GAP: f32 = 24.0;
+
+/// Size of the muted subtitle rendered under a page heading.
+pub const SUBTITLE_SIZE: f32 = 13.0;
 
 /// Creates a label with a minimum readable font size.
 pub fn label(value: impl Into<String>, size: f32, color: Color) -> El {
@@ -69,18 +75,177 @@ pub fn group(content: El, kit: &Kit) -> El {
         .child(content)
 }
 
+/// Creates the muted title that heads a section or a group of panels.
+pub fn section_title(title: &str, kit: &Kit) -> El {
+    text(title)
+        .font(kit.ty.ui_medium)
+        .color(kit.c.text_muted)
+        .pl(4.0)
+}
+
 /// Creates a titled section with the standard bordered content surface.
 pub fn section(title: &str, content: El, kit: &Kit) -> El {
     col()
         .gap(10.0)
         .w_full()
-        .child(
-            text(title)
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_muted)
-                .pl(4.0),
-        )
+        .child(section_title(title, kit))
         .child(group(content, kit))
+}
+
+/// Creates the standard page header: heading, optional subtitle, optional trailing action.
+pub fn page_header(title: &str, subtitle: Option<&str>, action: Option<El>, kit: &Kit) -> El {
+    let mut copy = col()
+        .gap(8.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .child(heading(title, kit));
+    if let Some(subtitle) = subtitle {
+        copy = copy.child(
+            label(subtitle, SUBTITLE_SIZE, kit.c.text_muted)
+                .wrap()
+                .w_full(),
+        );
+    }
+    row()
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(copy)
+        .children(action)
+}
+
+/// Creates the standard form footer: secondary action left, primary action right.
+/// Without a secondary action the primary keeps the right edge.
+pub fn page_actions(back: Option<El>, primary: El) -> El {
+    match back {
+        Some(back) => row()
+            .w_full()
+            .flex_wrap()
+            .gap(12.0)
+            .justify_between()
+            .center_y()
+            .child(back)
+            .child(primary),
+        None => row()
+            .w_full()
+            .flex_wrap()
+            .gap(12.0)
+            .justify_end()
+            .center_y()
+            .child(primary),
+    }
+}
+
+/// Creates the prominent forward action of a screen (contrast surface, trailing chevron).
+pub fn primary_button(key: &str, title: &str, kit: &Kit) -> El {
+    button_trailing(key, title, ButtonVariant::Contrast, kit)
+}
+
+/// Creates a secondary ExtraLarge button (back, close, cancel, load more).
+pub fn secondary_button(key: &str, title: &str, kit: &Kit) -> El {
+    button(key, title, kit)
+}
+
+/// Creates a destructive-confirmation ExtraLarge button.
+pub fn danger_button(key: &str, title: &str, kit: &Kit) -> El {
+    Button::new(title)
+        .variant(ButtonVariant::Danger)
+        .control_size(ControlSize::ExtraLarge)
+        .build(kit)
+        .key(key)
+}
+
+/// Creates a quiet ghost button for housekeeping actions beside a primary row.
+pub fn ghost_button(key: &str, title: &str, size: ControlSize, kit: &Kit) -> El {
+    Button::new(title)
+        .variant(ButtonVariant::Ghost)
+        .control_size(size)
+        .build(kit)
+        .key(key)
+}
+
+/// Creates a compact navigation chip (jump moments, filters inside dense panels).
+pub fn chip_button(key: &str, title: &str, kit: &Kit) -> El {
+    Button::new(title)
+        .control_size(ControlSize::Large)
+        .build(kit)
+        .key(key)
+}
+
+/// Creates the standard small switch with a hidden label (the row carries the visible text).
+pub fn switch<S: 'static>(
+    key: &str,
+    title: &str,
+    value: bool,
+    change: fn(&mut S),
+    kit: &Kit,
+) -> El {
+    Switch::new(value)
+        .control_size(ControlSize::Small)
+        .label(title)
+        .hide_label()
+        .on_toggle(change)
+        .build(kit)
+        .key(key)
+}
+
+/// Creates a bordered empty state with a title, optional description, and optional action.
+pub fn empty_state(
+    title: &str,
+    description: Option<&str>,
+    action: Option<El>,
+    leading_icon: Option<&'static Icon>,
+    kit: &Kit,
+) -> El {
+    let mut content = col()
+        .gap(10.0)
+        .child(label(title, 14.0, kit.c.text_base).wrap().w_full());
+    if let Some(description) = description {
+        content = content.child(
+            label(description, SUBTITLE_SIZE, kit.c.text_muted)
+                .wrap()
+                .w_full(),
+        );
+    }
+    if let Some(action) = action {
+        content = content.child(action);
+    }
+    match leading_icon {
+        Some(glyph) => group(
+            row()
+                .w_full()
+                .gap(12.0)
+                .items_start()
+                .child(icon(glyph, 20.0).color(kit.c.text_faint))
+                .child(content.grow(1.0).min_w(0.0)),
+            kit,
+        ),
+        None => group(content, kit),
+    }
+}
+
+/// Creates a danger callout for a page-level error message.
+pub fn error_callout(message: &str, kit: &Kit) -> El {
+    Callout::danger()
+        .description(message)
+        .role("alert")
+        .build(kit)
+}
+
+/// Creates a warning callout for a non-fatal problem the user should notice.
+pub fn warning_callout(message: &str, kit: &Kit) -> El {
+    Callout::warning()
+        .description(message)
+        .role("status")
+        .build(kit)
+}
+
+/// Creates a success callout confirming a completed action.
+pub fn success_callout(message: &str, kit: &Kit) -> El {
+    Callout::success()
+        .description(message)
+        .role("status")
+        .build(kit)
 }
 
 /// Creates a responsive preference row with a title, description, and control.
