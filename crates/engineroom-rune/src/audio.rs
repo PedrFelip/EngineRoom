@@ -37,18 +37,16 @@ pub fn play(sound: Sound, volume: f32) {
             Sound::Move => include_bytes!("../../../assets/sounds/Move.mp3"),
             Sound::Capture => include_bytes!("../../../assets/sounds/Capture.mp3"),
         };
-        let Ok((_stream, handle)) = rodio::OutputStream::try_default() else {
+        let Ok(stream) = rodio::DeviceSinkBuilder::open_default_sink() else {
             return;
         };
-        let Ok(sink) = rodio::Sink::try_new(&handle) else {
-            return;
-        };
+        let player = rodio::Player::connect_new(stream.mixer());
         let Ok(source) = rodio::Decoder::new(Cursor::new(bytes)) else {
             return;
         };
-        sink.set_volume(volume);
-        sink.append(source);
-        sink.sleep_until_end();
+        player.set_volume(volume);
+        player.append(source);
+        player.sleep_until_end();
     });
 }
 

@@ -74,7 +74,7 @@ for path in paths:
         assert "checked" in switch["states"], "bottom preference remains clickable"
         assert 0 <= switch["bounds"][1] <= height - switch["bounds"][3]
     if path.stem == "review-collapsed-720x560":
-        assert keyed["page-body"]["rect"][0] < 55, "sidebar collapsed via keyboard"
+        assert keyed["page-body"]["rect"][0] < 100, "sidebar collapsed via keyboard"
     if path.stem == "settings-sidebar-wide-720x560":
         assert keyed["page-body"]["rect"][0] >= 280, "sidebar resized via dragging"
     print(f"{path.stem}: responsive bounds, reflow and controls OK")

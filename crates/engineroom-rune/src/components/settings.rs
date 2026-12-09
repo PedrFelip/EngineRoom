@@ -5,16 +5,10 @@ use crate::{
     state::{Appearance, SettingsSection, State},
 };
 use rune::{El, col, row};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Select, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, Kit, SegmentedControl, Select};
 
 fn toggle(key: &str, title: &str, value: bool, change: fn(&mut State), k: &Kit) -> El {
-    Switch::new(value)
-        .control_size(ControlSize::Small)
-        .label(title)
-        .hide_label()
-        .on_toggle(change)
-        .build(k)
-        .key(key)
+    ui::switch::<State>(key, title, value, change, k)
 }
 fn preferences(s: &State, k: &Kit) -> El {
     let theme = SegmentedControl::new(
@@ -66,7 +60,7 @@ fn preferences(s: &State, k: &Kit) -> El {
     );
     col()
         .w_full()
-        .gap(26.0)
+        .gap(ui::PAGE_GAP)
         .child(ui::section(
             "Aparência",
             col().child(ui::setting(
@@ -112,6 +106,68 @@ fn preferences(s: &State, k: &Kit) -> El {
             )),
             k,
         ))
+        .child(shortcuts(k))
+}
+fn shortcuts(k: &Kit) -> El {
+    let sidebar_keys: &[&str] = if cfg!(target_os = "macos") {
+        &["⌘", "B"]
+    } else {
+        &["Ctrl", "B"]
+    };
+    let rows: [(&str, &str, &[&str]); 10] = [
+        (
+            "Lance anterior",
+            "Volta um lance na revisão ou na partida.",
+            &["←"],
+        ),
+        (
+            "Próximo lance",
+            "Avança um lance na revisão ou na partida.",
+            &["→"],
+        ),
+        (
+            "Primeiro lance",
+            "Volta para o início da partida.",
+            &["Home"],
+        ),
+        ("Último lance", "Avança para o fim da partida.", &["End"]),
+        (
+            "Momento crítico anterior",
+            "Pula para o momento crítico anterior na revisão.",
+            &["Shift", "←"],
+        ),
+        (
+            "Momento crítico próximo",
+            "Pula para o momento crítico próximo na revisão.",
+            &["Shift", "→"],
+        ),
+        ("Virar tabuleiro", "Inverte a orientação das cores.", &["F"]),
+        (
+            "Painéis da revisão",
+            "Mostra ou oculta o painel lateral da revisão.",
+            &["Ctrl", "Alt", "B"],
+        ),
+        (
+            "Barra lateral",
+            "Mostra ou oculta a barra lateral de sessões.",
+            sidebar_keys,
+        ),
+        (
+            "Opções da sessão",
+            "Abre o menu da sessão ou pasta focada.",
+            &["Shift", "F10"],
+        ),
+    ];
+    let mut content = col().w_full();
+    for (title, description, keys) in rows {
+        content = content.child(ui::setting(
+            title,
+            description,
+            Keybind::new(keys).build(k),
+            k,
+        ));
+    }
+    ui::section("Atalhos de teclado", content, k)
 }
 fn analysis(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     let line = s.preferences.lines.to_string();
@@ -129,7 +185,7 @@ fn analysis(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
         .build(k, layers);
     col()
         .w_full()
-        .gap(26.0)
+        .gap(ui::PAGE_GAP)
         .child(ui::section(
             "Durante a revisão",
             col()
@@ -240,22 +296,11 @@ fn probe(s: &State, k: &Kit) -> El {
     match &s.engine_probe {
         crate::engine_probe::Status::Success(name) => {
             content = content.child(
-                ui::label(
-                    name.as_deref().unwrap_or("Stockfish respondeu"),
-                    12.0,
-                    k.c.success.fg,
-                )
-                .wrap()
-                .w_full(),
+                ui::success_callout(name.as_deref().unwrap_or("Stockfish respondeu"), k).w_full(),
             );
         }
         crate::engine_probe::Status::Error(error) => {
-            content = content.child(
-                ui::label(error, 12.0, k.c.danger.fg)
-                    .role("alert")
-                    .wrap()
-                    .w_full(),
-            );
+            content = content.child(ui::error_callout(error, k).w_full());
         }
         crate::engine_probe::Status::Idle | crate::engine_probe::Status::Running => {}
     }
@@ -295,15 +340,10 @@ fn storage(s: &State, k: &Kit) -> El {
         details = details.child(ui::label("Carregando dados locais…", 12.0, k.c.text_muted));
     }
     if let Some(error) = &s.storage_error {
-        details = details.child(
-            ui::label(error, 12.0, k.c.danger.fg)
-                .role("alert")
-                .wrap()
-                .w_full(),
-        );
+        details = details.child(ui::error_callout(error, k).w_full());
     }
     if let Some(message) = &s.storage_message {
-        details = details.child(ui::label(message, 12.0, k.c.success.fg).wrap().w_full());
+        details = details.child(ui::success_callout(message, k).w_full());
     }
     if let Some(stats) = &s.storage_stats {
         details = details
@@ -337,11 +377,11 @@ fn storage(s: &State, k: &Kit) -> El {
                 .key("storage-database"),
             );
     } else if !s.storage_loading && s.storage_error.is_none() {
-        details = details.child(ui::label(
-            "Nenhum dado local encontrado.",
-            12.0,
-            k.c.text_muted,
-        ));
+        details = details.child(
+            ui::label("Nenhum dado local encontrado.", 13.0, k.c.text_muted)
+                .wrap()
+                .w_full(),
+        );
     }
     let actions = row()
         .flex_wrap()
@@ -362,7 +402,7 @@ fn storage(s: &State, k: &Kit) -> El {
         .child(ui::label("Limpar o cache remove avaliações reutilizáveis. Limpar o histórico remove as revisões salvas.", 12.0, k.c.text_muted).wrap().w_full())
         .child(actions);
     if s.confirm_clear_history {
-        maintenance = maintenance.child(ui::rule(k)).child(ui::group(
+        maintenance = maintenance.child(ui::rule(k)).child(
             col()
                 .gap(10.0)
                 .child(ui::label(
@@ -398,12 +438,11 @@ fn storage(s: &State, k: &Kit) -> El {
                                 .on_press(|s: &mut State| s.clear_storage(true)),
                         ),
                 ),
-            k,
-        ));
+        );
     }
     col()
         .w_full()
-        .gap(26.0)
+        .gap(ui::PAGE_GAP)
         .child(ui::section("Dados locais", details, k))
         .child(ui::section("Manutenção", maintenance, k))
 }
@@ -435,7 +474,7 @@ fn about(s: &State, k: &Kit) -> El {
     .key("settings-about");
     col()
         .w_full()
-        .gap(16.0)
+        .gap(ui::PAGE_GAP)
         .child(information)
         .child(update_section(s, k))
 }
@@ -549,33 +588,32 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
         }
     })
     .build(k)
-    .key("settings-tabs")
-    .max_w(500.0);
+    .key("settings-tabs");
     let content = match s.section {
         SettingsSection::Preferences => preferences(s, k),
         SettingsSection::Analysis => analysis(s, k, layers),
         SettingsSection::Storage => storage(s, k),
         SettingsSection::About => about(s, k),
     };
-    let header = row()
-        .gap(16.0)
-        .center_y()
-        .child(ui::heading("Configurações", k).grow(1.0))
-        .child(
-            ui::button("settings-close", "Concluir", k)
+    let header = ui::page_header(
+        "Configurações",
+        None,
+        Some(
+            ui::secondary_button("settings-close", "Concluir", k)
                 .on_press(|s: &mut State| s.navigate(s.previous_page)),
-        );
+        ),
+        k,
+    );
     ui::page(
         col()
-            .gap(24.0)
+            .gap(ui::PAGE_GAP)
             .child(header)
             .child(tabs)
-            .child(s.preference_error.as_ref().map_or_else(rune::el, |error| {
-                ui::label(error, 12.0, k.c.danger.fg)
-                    .role("alert")
-                    .wrap()
-                    .w_full()
-            }))
+            .children(
+                s.preference_error
+                    .as_ref()
+                    .map(|error| ui::error_callout(error, k).w_full()),
+            )
             .child(content),
         layout.padding(),
         800.0,

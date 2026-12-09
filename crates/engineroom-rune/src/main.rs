@@ -645,6 +645,10 @@ fn spec() -> AppSpec<State> {
                 s.history_focus_after_delete = false;
                 tx.focus("history-search", true);
             }
+            if s.review_blur_focus_after_enter {
+                s.review_blur_focus_after_enter = false;
+                tx.blur();
+            }
             let after = (
                 s.active_variation,
                 s.active_variation.map(|i| s.variations[i].cursor),

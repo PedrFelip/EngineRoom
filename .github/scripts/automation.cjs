@@ -45,6 +45,17 @@ async function checkPullRequest({ github, context }) {
 }
 
 async function dispatchCI(github, repo, pr) {
+  // Every push to main re-checks bot PRs so a failed dispatch can be retried, but
+  // redispatching CI for a head that already has a queued, running, or successful
+  // run only cancels and restarts the same checks. Skip those heads.
+  const runs = await github.rest.actions.listWorkflowRuns({
+    ...repo, workflow_id: 'ci.yml', head_sha: pr.head.sha, per_page: 20,
+  });
+  const existing = runs.data.workflow_runs || [];
+  if (existing.some(run => run.status === 'queued' || run.status === 'in_progress' ||
+      run.conclusion === 'success')) {
+    return;
+  }
   await github.rest.actions.createWorkflowDispatch({
     ...repo, workflow_id: 'ci.yml', ref: pr.head.ref,
     inputs: { pr_number: String(pr.number) },

@@ -114,7 +114,7 @@ pub fn view(s: &State, k: &Kit, size: f32) -> El {
             tile = tile
                 .role("button")
                 .focusable(true)
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.click_square(index);
                     crate::reveal_move(s, tx);
                 })

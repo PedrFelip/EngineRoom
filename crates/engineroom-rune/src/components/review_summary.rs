@@ -37,13 +37,13 @@ pub fn view(s: &State, k: &Kit) -> El {
                 k.c.text_muted,
             ));
     }
-    ui::label(
-        "Leve a partida à análise para ver o resumo.",
-        14.0,
-        k.c.text_muted,
+    ui::empty_state(
+        "Sem resumo ainda",
+        Some("Leve a partida à análise para ver o resumo."),
+        None,
+        Some(&super::icons::REVIEW),
+        k,
     )
-    .wrap()
-    .w_full()
 }
 
 fn classification_counts(
@@ -70,8 +70,8 @@ fn accuracy(white: f64, black: f64, k: &Kit) -> El {
             .grow(1.0)
             .min_w(0.0)
             .gap(8.0)
-            .padding(14.0)
-            .radius(10.0)
+            .padding(16.0)
+            .radius(12.0)
             .fill(k.c.bg_base)
             .border(1.0, k.c.border_base)
             .child(
@@ -92,7 +92,7 @@ fn accuracy(white: f64, black: f64, k: &Kit) -> El {
     col()
         .gap(10.0)
         .w_full()
-        .child(ui::label("Acurácia", 13.0, k.c.text_muted))
+        .child(ui::section_title("Acurácia", k))
         .child(
             row()
                 .w_full()
