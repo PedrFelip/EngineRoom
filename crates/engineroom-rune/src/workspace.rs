@@ -704,6 +704,34 @@ mod tests {
         state.real_progress = Some((2, 9));
         let first_white = state.game.white.clone();
         assert!(state.real_result.is_some());
+        // Corrupt the active entry's hollow placeholders. Switching swaps
+        // twice (park A, then swap B in), so these placeholders — not A's
+        // live values above — are what land in B's hollow slot. Only the
+        // hollowing defaults in `activate_review` clear them, which is
+        // what makes the hollow assertions below discriminating.
+        let stale = state
+            .workspace
+            .iter_mut()
+            .find(|entry| entry.key == first)
+            .expect("first entry");
+        stale.game = state.game.clone();
+        stale.ply = 99;
+        stale.flipped = true;
+        stale.tab = crate::state::ReviewTab::Analysis;
+        stale.compact_panel = true;
+        stale.variations.root(0, shakmaty::Chess::default());
+        stale.active_variation = Some(0);
+        stale.selected_candidate = 3;
+        stale.result = state.real_result.clone();
+        stale.error = Some("stale".into());
+        stale.progress = Some((1, 2));
+        stale.live_running = true;
+        stale.live_during_review = true;
+        stale.live_error = Some("stale".into());
+        stale.live_key = Some("stale-key".into());
+        stale.profile = crate::state::Profile::Deep;
+        stale.depth = 77;
+        stale.manual_time = true;
 
         state.activate_review(second);
         assert_eq!(state.active_workspace, Some(second));
@@ -750,6 +778,8 @@ mod tests {
         assert_eq!(state.active_variation, Some(0));
         assert_eq!(state.selected_candidate, 2);
         assert_eq!(state.live_error.as_deref(), Some("boom"));
+        assert!(state.compact_panel);
+        assert!(state.live_running);
         assert_eq!(state.depth, 42);
         assert_eq!(state.variations.len(), 1);
         assert_eq!(state.game.white, first_white);
