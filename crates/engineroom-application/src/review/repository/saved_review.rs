@@ -123,9 +123,12 @@ pub fn validate_review(review: &ReviewResult) -> Result<()> {
                     evidence.before_ply == i
                         && evidence.played_move_value_ply == i + 1
                         && evidence.best_move_available == m.best_uci.is_some()
-                        && m.best_uci
-                            .as_ref()
-                            .is_none_or(|best| review.positions[i].pv.first() == Some(best))
+                        && m.best_uci.as_ref().is_none_or(|best| {
+                            review.positions[i]
+                                .pv
+                                .first()
+                                .is_some_and(|m| *m == best.as_str())
+                        })
                 })
                 && m.critical_verification.as_ref().is_none_or(|verification| {
                     verification

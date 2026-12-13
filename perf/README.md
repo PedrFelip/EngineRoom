@@ -177,3 +177,30 @@ branches.
 - Não foi adicionado job de CI nem mudança em `.github/workflows/checks.yml`:
   a integração permanece opt-in, como os testes `#[ignore]` de
   [`perf_headless.rs`](../crates/engineroom-rune/src/perf_headless.rs).
+
+## Ramificação e consulta de candidatos
+
+Os dois testes ignorados em [analysis_lookup_bench.rs](../crates/engineroom-rune/src/analysis_lookup_bench.rs)
+usam a mesma partida de `perf/data/immortal.pgn`. Para comparar revisões, compile
+cada uma com `cargo test --workspace --locked --no-run` em diretórios de build
+separados. Copie o executável de testes de `engineroom-rune` indicado pelo Cargo
+para um caminho diferente por revisão. Os dois binários precisam conter os
+mesmos casos. Confira com `--list`, pois o harness aceita filtros sem correspondência.
+
+```sh
+for case in variation_branch_bench analysis_lookup_bench::analysis_lookup_bench
+do
+  bunx strobe run --check --head "$before --ignored $case"
+  bunx strobe run --check --head "$after --ignored $case"
+  bunx strobe run --base "$before --ignored $case" --head "$after --ignored $case" \
+    --primary cpu.work --pairs 12 --runs 2
+done
+```
+
+Defina `before` e `after` com os caminhos dos executáveis antes de rodar.
+A primeira carga cria 256 ramos no meio-lance 32 e copia o estado das variações,
+100 vezes. A segunda consulta a avaliação, as raízes e a prévia de candidatos
+no mesmo ponto, com uma continuação legal de oito lances. A posição final da
+partida é mate e não exercitaria a decodificação de PVs. Os tempos incluem o
+processo de teste e a montagem dos dados. Nenhuma das cargas executa Stockfish
+ou mede a renderização de uma janela.

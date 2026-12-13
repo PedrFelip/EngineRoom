@@ -2,7 +2,7 @@
 use super::{fen, invalid, position};
 use crate::review::types::*;
 use pgn_reader::{Outcome, RawTag, Reader, SanPlus, Visitor};
-use shakmaty::{CastlingMode, Chess, Position, san};
+use shakmaty::{Chess, Position, san};
 use std::{collections::HashMap, io::Cursor, ops::ControlFlow};
 
 pub struct Game {
@@ -86,13 +86,13 @@ impl Visitor for PgnVisitor {
         }
         .into();
         let before = fen(&state.pos);
-        let uci = m.to_uci(CastlingMode::Standard).to_string();
+
         let san = san::SanPlus::from_move_and_play_unchecked(&mut state.pos, m).to_string();
         state.game.moves.push(PlayedMove {
             ply: state.game.moves.len() + 1,
             color,
             san,
-            uci,
+            uci: PackedMove::played(m, state.pos.is_check()),
             fen_before: before,
         });
         state.game.fens.push(fen(&state.pos));

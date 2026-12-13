@@ -41,7 +41,7 @@ fn analysis_lookup_bench() {
             let pv: Vec<_> = core_game.moves[ply..]
                 .iter()
                 .take(8)
-                .map(|m| m.uci.clone())
+                .map(|m| m.uci)
                 .collect();
             let lines = (0_u32..3)
                 .map(|i| RawLine {
@@ -71,17 +71,17 @@ fn analysis_lookup_bench() {
 
     // A variation with cursor > 0 makes current_mainline_ply() return None so the
     // FEN lookup scans the positions vector, as it does for branch moves.
-    let mut variation = crate::variation::Variation::new(0, state.game.positions()[0].clone());
+    let variation = state.variations.root(0, state.game.positions()[0].clone());
     for san in &state.game.moves[..state.ply] {
         let mv = san
             .parse::<SanPlus>()
             .expect("legal SAN")
             .san
-            .to_move(variation.position())
+            .to_move(&state.variations.current(variation).position)
             .expect("legal move");
-        variation.append(mv);
+        state.variations.append(variation, mv);
     }
-    state.variations.push(variation);
+
     state.active_variation = Some(0);
 
     assert_eq!(state.candidates()[0].moves.len(), 8);

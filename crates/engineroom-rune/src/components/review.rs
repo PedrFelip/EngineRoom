@@ -156,7 +156,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
             let start = variation.branch_from.map_or(0, |(_, cursor)| cursor);
             (
                 variation.cursor.saturating_sub(start),
-                variation.moves.len().saturating_sub(start),
+                variation.len().saturating_sub(start),
             )
         })
     };
@@ -447,8 +447,10 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
         let v = &s.variations[i];
         let mut moves = row().gap(8.0).flex_wrap();
         let branch_start = v.branch_from.map_or(0, |(_, cursor)| cursor);
-        for (offset, san) in v.san.iter().enumerate().skip(branch_start) {
-            let position = &v.positions()[offset];
+        for offset in branch_start..v.len() {
+            let node = s.variations.node(i, offset + 1);
+            let san = &node.san;
+            let position = &s.variations.node(i, offset).position;
             let caption = format!(
                 "{}{} {}",
                 position.fullmoves(),
@@ -489,7 +491,7 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
                     }),
             );
             if s.preferences.feedback
-                && let Some(Some(class)) = v.classifications.get(offset)
+                && let Some(class) = &node.class
             {
                 move_cell = move_cell.child(review_feedback::badge(
                     crate::state::display_classification(*class),
@@ -499,7 +501,7 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
         }
         let origin = if let Some((parent, cursor)) = v.branch_from {
             if let Some(previous) = cursor.checked_sub(1) {
-                let position = &v.positions()[previous];
+                let position = &s.variations.node(i, previous).position;
                 format!(
                     "ramo de V{} após {}{} {}",
                     parent + 1,
@@ -509,7 +511,7 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
                     } else {
                         "."
                     },
-                    v.san[previous]
+                    s.variations.node(i, cursor).san
                 )
             } else {
                 format!("ramo de V{} na origem", parent + 1)

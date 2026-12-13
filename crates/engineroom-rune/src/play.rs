@@ -366,17 +366,13 @@ async fn draw_search(
             let line = port.next().await.map_err(|e| e.to_string())?;
             if let Some(info) = engine::parse_info(&line)
                 && let (Some(depth), Some(text)) = (info.depth, info.pv.first())
-                && text
-                    .parse::<UciMove>()
-                    .ok()
-                    .and_then(|m| m.to_move(&board).ok())
-                    .is_some()
+                && text.uci().to_move(&board).is_ok()
                 && (1..=count as u32).contains(&info.multipv)
             {
                 depths
                     .entry(depth)
                     .or_default()
-                    .insert(info.multipv, (text.clone(), info.cp));
+                    .insert(info.multipv, (text.to_string(), info.cp));
             }
             if line.starts_with("bestmove ") {
                 break;

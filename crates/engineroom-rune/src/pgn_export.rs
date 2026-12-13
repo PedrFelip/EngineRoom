@@ -13,7 +13,7 @@ use engineroom_backend::review::{
     types::{Classification, PlayedMove, PositionAnalysis, ReviewResult},
 };
 use pgn_reader::{RawTag, Reader, Visitor};
-use shakmaty::{Chess, Position, san::SanPlus, uci::UciMove};
+use shakmaty::{Chess, Position, san::SanPlus};
 
 struct Tags;
 
@@ -132,11 +132,11 @@ fn alternative(
     if candidate.fen != played.fen_before {
         return None;
     }
-    let played_move = played.uci.parse::<UciMove>().ok()?.to_move(before).ok()?;
+    let played_move = played.uci.uci().to_move(before).ok()?;
     let mut position = before.clone();
     let mut variation = String::new();
     for (index, uci) in candidate.pv.iter().take(4).enumerate() {
-        let m = uci.parse::<UciMove>().ok()?.to_move(&position).ok()?;
+        let m = uci.uci().to_move(&position).ok()?;
         if index == 0 && m == played_move {
             return None;
         }
@@ -189,7 +189,7 @@ mod tests {
                 depth: 12,
                 cp: 0,
                 pv: if index == 0 {
-                    vec!["e7e5".into(), "g1f3".into()]
+                    vec!["e7e5".parse().unwrap(), "g1f3".parse().unwrap()]
                 } else {
                     Vec::new()
                 },

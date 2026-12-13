@@ -290,7 +290,7 @@ impl InfoHeader {
             cp: self.cp,
             pv: line[self.pv.clone()]
                 .split_whitespace()
-                .map(str::to_owned)
+                .map_while(|text| text.parse().ok())
                 .collect(),
             san: None,
         }
@@ -652,6 +652,39 @@ pub async fn evaluate_position(
     search(port, &position, &go, result_fen, timeout, cancel, None).await
 }
 
+fn history_command(history: &super::core::PositionContext) -> Result<String> {
+    use std::fmt::Write;
+    let mut command = position_command(Some(&history.initial_fen), &[])?;
+    if !history.uci_path.is_empty() {
+        command.push_str(" moves");
+        for m in &history.uci_path {
+            write!(command, " {m}").unwrap();
+        }
+    }
+    Ok(command)
+}
+pub(crate) async fn evaluate_context(
+    port: &mut dyn EnginePort,
+    history: &super::core::PositionContext,
+    fen: &str,
+    mode: Mode,
+    value: u32,
+    timeout: u64,
+    cancel: &Cancellation,
+) -> Result<RawPosition> {
+    cancel.check()?;
+    search(
+        port,
+        &history_command(history)?,
+        &go_command(mode, value),
+        fen,
+        timeout,
+        cancel,
+        None,
+    )
+    .await
+}
+
 /// Runs one automatic time-budget search, publishing complete checkpoints before bestmove.
 ///
 /// The observer width must match the MultiPV setting on the configured engine.
@@ -671,7 +704,7 @@ pub async fn evaluate_with_checkpoints(
 ) -> Result<RawPosition> {
     cancel.check()?;
     let position = match history {
-        Some(history) => position_command(Some(&history.initial_fen), &history.uci_path)?,
+        Some(history) => history_command(history)?,
         None => format!("position fen {fen}"),
     };
     let go = go_command(Mode::Time, value);
@@ -827,9 +860,9 @@ mod tests {
             checkpoint
                 .lines
                 .iter()
-                .map(|line| (line.multipv, line.depth, line.pv[0].as_str()))
+                .map(|line| (line.multipv, line.depth, line.pv[0].to_string()))
                 .collect::<Vec<_>>(),
-            [(1, Some(7), "c2c4"), (2, Some(7), "d2d4")],
+            [(1, Some(7), "c2c4".into()), (2, Some(7), "d2d4".into())],
         );
         assert_eq!(final_result.depth, 8);
         assert_eq!(final_result.pv, ["e2e4"]);
