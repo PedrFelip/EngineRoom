@@ -104,12 +104,7 @@ impl Default for Preferences {
 mod workspace;
 pub(crate) use workspace::{RenderStatus, ReviewData, WorkspaceReview};
 
-#[derive(Clone, Debug, PartialEq)]
-enum HistoryOperation {
-    List,
-    Page { created_at: String, id: i64 },
-    Open { id: i64, reanalyze: bool },
-}
+pub(crate) use crate::features::history::HistoryOperation;
 
 #[cfg(test)]
 #[path = "play_qa_tests.rs"]
@@ -121,51 +116,17 @@ mod review_concurrency_tests;
 #[path = "play_state.rs"]
 mod play_state;
 
+#[path = "import_actions.rs"]
+mod import_actions;
+
+#[path = "history_actions.rs"]
+mod history_actions;
+
+#[path = "settings_actions.rs"]
+mod settings_actions;
+
 #[path = "session_state.rs"]
 mod session_state;
-
-/// Rune edits through &mut TextEdit, including paste, undo and replacement.
-/// Any `&mut` access bumps `revision` — selection-only changes included —
-/// so the checkpoint signature uses a cached hash of the text keyed by that
-/// revision: a bump with unchanged text rehashes once and yields the same
-/// signature (no spurious checkpoint), while idle polls never read the
-/// draft's bytes.
-pub struct DraftPgn {
-    edit: TextEdit,
-    revision: u64,
-    resolved: std::cell::Cell<Option<(u64, u64)>>,
-}
-
-impl DraftPgn {
-    /// Hash of the current text, recomputed only after a revision bump.
-    pub(crate) fn signature_hash(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        if let Some((revision, hash)) = self.resolved.get()
-            && revision == self.revision
-        {
-            return hash;
-        }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.edit.text.hash(&mut hasher);
-        let hash = hasher.finish();
-        self.resolved.set(Some((self.revision, hash)));
-        hash
-    }
-}
-
-impl std::ops::Deref for DraftPgn {
-    type Target = TextEdit;
-    fn deref(&self) -> &TextEdit {
-        &self.edit
-    }
-}
-
-impl std::ops::DerefMut for DraftPgn {
-    fn deref_mut(&mut self) -> &mut TextEdit {
-        self.revision = self.revision.wrapping_add(1);
-        &mut self.edit
-    }
-}
 
 pub struct State {
     pub updater: crate::updater::Updater,
@@ -186,10 +147,6 @@ pub struct State {
     /// Secondary-press target for the sidebar's context menu: session key and anchor point.
     pub session_menu: Option<(crate::session_style::SessionKey, PointerPress)>,
     next_workspace_key: u64,
-    preference_store: Option<crate::preferences::Store>,
-    preference_saved: Option<Preferences>,
-    preference_queued: Option<Preferences>,
-    pub preference_error: Option<String>,
     pub bridge: Option<crate::bridge::Bridge>,
     /// Global bridge failures with no owning review (backend startup and
     /// parse failures before registration). Per-review errors live in the
@@ -206,46 +163,13 @@ pub struct State {
     pub section: SettingsSection,
     pub preferences: Preferences,
     pub sidebar: PaneState,
-    pub pgn: DraftPgn,
-    pub import_source: ImportSource,
-    pub import_error: Option<String>,
-    pub file_loading: bool,
-    file_context: Option<(Page, ImportSource, String)>,
-    pub file_drag_over: bool,
-    pub pending_picks: usize,
-    pub file_dialog: Option<crate::file_dialog::FileDialog>,
-    pub chess_username: TextEdit,
-    pub chess_filter: TextEdit,
-    pub chess_loading: bool,
-    pub chess_searched: bool,
-    pub chess_offset: usize,
-    pub chess_games: Vec<engineroom_backend::imports::RemoteGame>,
-    pub chess_selected: Option<usize>,
-    chess_selected_key: Option<String>,
-    pub chess_speed: usize,
-    pub chess_cursor: Option<engineroom_backend::imports::Cursor>,
-    pub chess_warning: Option<String>,
-    pub chess_skipped: Option<String>,
-    chess_request: u64,
+    /// Home import panel: PGN draft, files and Chess.com search.
+    pub import: crate::features::import::ImportState,
+    pub history: crate::features::history::HistoryState,
+    pub storage: crate::features::settings::StorageState,
+    pub preference_sync: crate::features::settings::PreferenceSync,
     pub engine_probe: crate::engine_probe::Status,
-    pub history_filter: TextEdit,
-    pub history_confirm_delete: Option<i64>,
-    pub history_delete_pending: bool,
-    pub history_delete_error: Option<String>,
-    pub history_focus_after_delete: bool,
     pub review_blur_focus_after_enter: bool,
-    pub history: Vec<engineroom_backend::db::games::GameSummary>,
-    pub history_cursor: Option<engineroom_backend::db::games::GameCursor>,
-    pub history_total: i64,
-    pub storage_stats: Option<engineroom_backend::db::stats::StorageStats>,
-    pub storage_loading: bool,
-    pub storage_error: Option<String>,
-    pub storage_message: Option<String>,
-    pub confirm_clear_history: bool,
-    history_load_id: u64,
-    pub history_loading: bool,
-    pub history_error: Option<String>,
-    history_operation: Option<HistoryOperation>,
     pub learning_side: LearningSide,
     pub analysis_settings_open: bool,
     pub review_sidebar: PaneState,
@@ -277,10 +201,6 @@ impl Default for State {
             folder_name: TextEdit::new(""),
             session_menu: None,
             next_workspace_key: 0,
-            preference_store: None,
-            preference_saved: None,
-            preference_queued: None,
-            preference_error: None,
             bridge: None,
             bridge_error: None,
             export_pending: None,
@@ -291,50 +211,12 @@ impl Default for State {
             section: SettingsSection::Preferences,
             preferences: Preferences::default(),
             sidebar: PaneState::new(218.0).range(190.0, 290.0),
-            pgn: DraftPgn {
-                edit: TextEdit::new(""),
-                revision: 0,
-                resolved: std::cell::Cell::new(None),
-            },
-            import_source: ImportSource::Paste,
-            import_error: None,
-            file_loading: false,
-            file_context: None,
-            file_drag_over: false,
-            pending_picks: 0,
-            file_dialog: None,
-            chess_username: TextEdit::new(""),
-            chess_filter: TextEdit::new(""),
-            chess_loading: false,
-            chess_searched: false,
-            chess_offset: 0,
-            chess_games: Vec::new(),
-            chess_selected: None,
-            chess_selected_key: None,
-            chess_speed: 0,
-            chess_cursor: None,
-            chess_warning: None,
-            chess_skipped: None,
-            chess_request: 0,
+            import: Default::default(),
+            history: Default::default(),
+            storage: Default::default(),
+            preference_sync: Default::default(),
             engine_probe: crate::engine_probe::Status::Idle,
-            history_filter: TextEdit::new(""),
-            history_confirm_delete: None,
-            history_delete_pending: false,
-            history_delete_error: None,
-            history_focus_after_delete: false,
             review_blur_focus_after_enter: false,
-            history: Vec::new(),
-            history_cursor: None,
-            history_total: 0,
-            storage_stats: None,
-            storage_loading: false,
-            storage_error: None,
-            storage_message: None,
-            confirm_clear_history: false,
-            history_load_id: 0,
-            history_loading: false,
-            history_error: None,
-            history_operation: None,
             learning_side: LearningSide::All,
             analysis_settings_open: false,
             review_sidebar: PaneState::new(352.0).range(304.0, 392.0),
@@ -621,83 +503,7 @@ impl State {
         let key = self.data().game.avatar_key.as_ref()?;
         self.avatars.as_ref()?.get(key, index)
     }
-    pub fn setup_preferences(&mut self, wake: rune::Waker) {
-        match crate::desktop_paths::data_dir() {
-            Ok(base) => {
-                if let Err(error) = crate::preference_migration::migrate_first_launch(&base) {
-                    self.preference_error = Some(error);
-                }
-                let (store, initial) =
-                    crate::preferences::Store::open(base.join("preferences.json"), move || {
-                        (wake)()
-                    });
-                match initial {
-                    Ok(Some(preferences)) => {
-                        self.chess_username
-                            .replace_text(&preferences.chess_username);
-                        self.preferences = preferences.clone();
-                        self.preference_saved = Some(preferences);
-                    }
-                    Ok(None) => {}
-                    Err(error) => self.preference_error = Some(error),
-                }
-                self.preference_store = Some(store);
-            }
-            Err(error) => {
-                self.preference_error =
-                    Some(format!("Diretório de preferências indisponível: {error}"));
-            }
-        }
-    }
-    fn poll_preferences(&mut self) -> bool {
-        let Some(store) = &self.preference_store else {
-            return false;
-        };
-        let mut changed = false;
-        for event in store.drain() {
-            match event {
-                // The ACK carries the exact snapshot that reached disk. Advance
-                // the checkpoint only here; enqueueing is not a save.
-                Ok(saved) => {
-                    self.preference_saved = Some(saved.clone());
-                    if self.preference_queued.as_ref() == Some(&saved) {
-                        self.preference_queued = None;
-                    }
-                    if self.preference_saved.as_ref() == Some(&self.preferences) {
-                        self.preference_error = None;
-                    }
-                    changed = true;
-                }
-                // Recoverable: the worker keeps retrying the same snapshot with
-                // backoff. Do not re-enqueue from the UI thread or we would spin.
-                Err(error) => {
-                    self.preference_error = Some(error);
-                    changed = true;
-                }
-            }
-        }
-        if self
-            .preference_queued
-            .as_ref()
-            .or(self.preference_saved.as_ref())
-            != Some(&self.preferences)
-        {
-            store.save(self.preferences.clone());
-            self.preference_queued = Some(self.preferences.clone());
-        }
-        changed
-    }
 
-    #[cfg(test)]
-    pub(crate) fn set_preference_store(&mut self, store: crate::preferences::Store) {
-        self.preference_store = Some(store);
-    }
-    pub fn set_appearance(&mut self, appearance: Appearance) {
-        self.preferences.appearance = appearance;
-    }
-    pub fn toggle_live_engine(&mut self) {
-        self.preferences.live_engine = !self.preferences.live_engine;
-    }
     pub(crate) fn live_ready(&self) -> bool {
         let data = self.data();
         data.real_result.is_some() || (data.real_progress.is_some() && data.live_during_review)
@@ -709,9 +515,6 @@ impl State {
         bridge.scheduler() == engineroom_backend::review::session::SchedulerMode::Native
             && config.initial_result.is_none()
             && config.analysis_kind != engineroom_backend::review::types::AnalysisKind::Manual
-    }
-    pub fn file_picker_available(&self) -> bool {
-        self.file_dialog.is_some() || self.startup.enabled()
     }
     pub fn start_review(&mut self) {
         use engineroom_backend::{
@@ -727,7 +530,7 @@ impl State {
         let (profile, depth, manual_time) = (self.profile(), self.depth(), self.manual_time());
         let inherited_flipped = self.flipped();
         self.clear_active_review();
-        let game = match core::extract(&self.pgn.text) {
+        let game = match core::extract(&self.import.pgn.text) {
             Ok(game) => game,
             Err(e) => {
                 self.bridge_error = Some(e.to_string());
@@ -736,7 +539,7 @@ impl State {
             }
         };
         let config = ReviewConfig {
-            pgn: self.pgn.text.clone(),
+            pgn: self.import.pgn.text.clone(),
             meta: game.meta,
             engine: EngineTier {
                 id: "custom".into(),
@@ -757,7 +560,7 @@ impl State {
         // Configure already owns the validated game, including the avatar
         // associated with a remote import. Move it into the entry unchanged.
         if self.page != Page::Configure {
-            let parsed = match crate::game::parse(&self.pgn.text) {
+            let parsed = match crate::game::parse(&self.import.pgn.text) {
                 Ok(game) => game,
                 Err(error) => {
                     self.bridge_error = Some(error);
@@ -773,24 +576,7 @@ impl State {
         }
         self.bridge_error = None;
         self.register_review(config.clone());
-        let id = workspace::next_session_id();
-        if let Some(bridge) = &self.bridge {
-            let live_during_review = Self::allows_live_during_review(bridge, &config);
-            match bridge.open(&id, config) {
-                Ok(()) => {
-                    let data = self.data_mut();
-                    data.session.open(id);
-                    data.bridge_error = None;
-                    data.live_during_review = live_during_review;
-                    data.real_progress = Some((0, data.game.moves.len() + 1));
-                }
-                Err(e) => {
-                    let data = self.data_mut();
-                    data.live_during_review = false;
-                    data.bridge_error = Some(e);
-                }
-            }
-        } else {
+        if !self.open_active_session(config) {
             let data = self.data_mut();
             data.live_during_review = false;
             data.bridge_error = Some("Serviço de análise indisponível.".into());
@@ -868,7 +654,9 @@ impl State {
             .as_ref()
             .map_or_else(Vec::new, |bridge| bridge.drain_files());
         let picks = self
-            .file_dialog
+            .import
+            .file
+            .dialog
             .as_ref()
             .map_or_else(Vec::new, |dialog| dialog.drain());
         let data = self
@@ -881,141 +669,19 @@ impl State {
             .map_or_else(Vec::new, |bridge| bridge.drain_imports());
         let mut changed = preferences_changed | avatars_changed;
         for event in imports {
-            if event.request_id != self.chess_request.to_string() {
-                continue;
-            }
-            self.chess_loading = false;
-            match event.body {
-                engineroom_backend::imports::EventBody::Completed { result } => {
-                    self.append_chess_page(result);
-                }
-                engineroom_backend::imports::EventBody::Error { error } => {
-                    self.import_error = Some(error.to_string())
-                }
-            }
-            changed = true;
+            changed |= self.apply_import_event(event);
         }
         for event in data {
-            match event {
-                crate::bridge::DataEvent::PgnExport(result) => {
-                    if let Some(key) = self.export_pending.take() {
-                        self.export_outcome = result.transpose().map(|outcome| (key, outcome));
-                    }
-                }
-                crate::bridge::DataEvent::Probe(result) => {
-                    self.engine_probe = match result {
-                        Ok(name) => crate::engine_probe::Status::Success(name),
-                        Err(error) => crate::engine_probe::Status::Error(error),
-                    };
-                }
-                crate::bridge::DataEvent::PlayAid(request, result) => {
-                    self.receive_play_aid(request, result)
-                }
-                crate::bridge::DataEvent::PlayMove(request, result) => {
-                    self.receive_play_move(request, result)
-                }
-                crate::bridge::DataEvent::Deleted(id, result) => {
-                    self.history_delete_pending = false;
-                    match result {
-                        Ok(()) => {
-                            self.history.retain(|game| game.id != id);
-                            self.history_total = self.history_total.saturating_sub(1);
-                            if self.history_confirm_delete == Some(id) {
-                                self.history_confirm_delete = None;
-                                self.history_focus_after_delete = true;
-                            }
-                            self.history_delete_error = None;
-                        }
-                        Err(error) => self.history_delete_error = Some(error),
-                    }
-                }
-                crate::bridge::DataEvent::Games(Ok(page), append) => {
-                    self.apply_history_page(page, append);
-                }
-                crate::bridge::DataEvent::Storage(result) => {
-                    self.storage_loading = false;
-                    match result {
-                        Ok(stats) => self.storage_stats = Some(stats),
-                        Err(error) => self.storage_error = Some(error),
-                    }
-                }
-                crate::bridge::DataEvent::Cleared(result, history) => {
-                    self.storage_loading = false;
-                    match result {
-                        Ok(()) => {
-                            self.storage_message = Some(
-                                if history {
-                                    "Histórico apagado."
-                                } else {
-                                    "Cache limpo."
-                                }
-                                .into(),
-                            );
-                            if history {
-                                self.history.clear();
-                                self.history_cursor = None;
-                                self.history_total = 0;
-                            }
-                            self.refresh_storage();
-                        }
-                        Err(error) => self.storage_error = Some(error),
-                    }
-                }
-                crate::bridge::DataEvent::Game(result, reanalyze, request_id) => {
-                    self.apply_history_load(request_id, result, reanalyze);
-                }
-                crate::bridge::DataEvent::Games(Err(error), append) => {
-                    self.history_loading = false;
-                    self.history_error = Some(error);
-                    if !matches!(
-                        self.history_operation,
-                        Some(HistoryOperation::List | HistoryOperation::Page { .. })
-                    ) {
-                        self.history_operation = if append {
-                            self.history_cursor
-                                .as_ref()
-                                .map(|cursor| HistoryOperation::Page {
-                                    created_at: cursor.created_at.clone(),
-                                    id: cursor.id,
-                                })
-                        } else {
-                            Some(HistoryOperation::List)
-                        };
-                    }
-                }
-            }
+            self.apply_data_event(event);
             changed = true;
         }
         for result in files {
-            self.file_loading = false;
-            changed = true;
-            if self.file_context.take()
-                != Some((self.page, self.import_source, self.pgn.text.clone()))
-            {
-                continue;
-            }
-            match result {
-                Ok(pgn) => {
-                    self.pgn.replace_text(&pgn);
-                    self.prepare();
-                }
-                Err(error) => self.import_error = Some(error),
-            }
+            self.apply_file_read(result);
             changed = true;
         }
         for result in picks {
+            self.apply_file_pick(result);
             changed = true;
-            self.pending_picks = self.pending_picks.saturating_sub(1);
-            match result {
-                Ok(Some(path))
-                    if self.file_context.as_ref()
-                        == Some(&(self.page, self.import_source, self.pgn.text.clone())) =>
-                {
-                    self.read_pgn_path(path);
-                }
-                Ok(_) => {}
-                Err(error) => self.import_error = Some(format!("Seletor de arquivos: {error}")),
-            }
         }
         // Direct routing: every event goes straight to the entry that owns
         // its session, active or background, with no state swapping.
@@ -1027,6 +693,33 @@ impl State {
         }
         self.sync_live();
         changed
+    }
+    /// Routes one data event to the feature that owns it.
+    fn apply_data_event(&mut self, event: crate::bridge::DataEvent) {
+        use crate::bridge::DataEvent;
+        match event {
+            DataEvent::PgnExport(result) => {
+                if let Some(key) = self.export_pending.take() {
+                    self.export_outcome = result.transpose().map(|outcome| (key, outcome));
+                }
+            }
+            DataEvent::Probe(result) => {
+                self.engine_probe = match result {
+                    Ok(name) => crate::engine_probe::Status::Success(name),
+                    Err(error) => crate::engine_probe::Status::Error(error),
+                };
+            }
+            DataEvent::PlayAid(request, result) => self.receive_play_aid(request, result),
+            DataEvent::PlayMove(request, result) => self.receive_play_move(request, result),
+            DataEvent::Deleted(id, result) => self.history.apply_deleted(id, result),
+            DataEvent::Games(Ok(page), append) => self.history.apply_page(page, append),
+            DataEvent::Games(Err(error), append) => self.history.apply_page_error(error, append),
+            DataEvent::Storage(result) => self.storage.apply_stats(result),
+            DataEvent::Cleared(result, history) => self.apply_storage_cleared(result, history),
+            DataEvent::Game(result, reanalyze, request_id) => {
+                self.apply_history_load(request_id, result, reanalyze);
+            }
+        }
     }
     fn sync_live(&mut self) {
         use engineroom_backend::review::types::{LiveRequest, LiveSettings};
@@ -1128,91 +821,13 @@ impl State {
         Some(display_classification(class))
     }
 
-    pub(crate) fn invalidate_history_load(&mut self) {
-        self.history_load_id = self
-            .history_load_id
-            .checked_add(1)
-            .expect("history request ID exhausted");
-        self.history_loading = false;
-    }
-    pub(crate) fn apply_history_load(
-        &mut self,
-        request_id: u64,
-        result: Result<Option<Box<engineroom_backend::review::types::ReviewConfig>>, String>,
-        reanalyze: bool,
-    ) {
-        if request_id != self.history_load_id {
-            return;
-        }
-        match result {
-            Ok(Some(mut config)) => {
-                self.history_loading = false;
-                match game::parse(&config.pgn) {
-                    Ok(mut game) => {
-                        self.history_error = None;
-                        self.history_operation = None;
-                        let key = crate::avatar::game_key(&config.pgn);
-                        if let Some(avatars) = &mut self.avatars {
-                            for side in 0..2 {
-                                avatars.request(&key, side, None);
-                            }
-                        }
-                        game.avatar_key = Some(key);
-                        let inherited_flipped = self.flipped();
-                        self.clear_active_review();
-                        self.draft = ReviewData {
-                            game,
-                            flipped: inherited_flipped,
-                            ..ReviewData::default()
-                        };
-                        self.bridge_error = None;
-                        // The seed belongs to the engine request. The entry keeps
-                        // only the settings and receives its result via events.
-                        let seed = config.initial_result.take();
-                        self.register_review((*config).clone());
-                        if !reanalyze {
-                            config.initial_result = seed;
-                        }
-                        let id = workspace::next_session_id();
-                        if let Some(bridge) = &self.bridge {
-                            let live_during_review =
-                                Self::allows_live_during_review(bridge, &config);
-                            match bridge.open(&id, *config) {
-                                Ok(()) => {
-                                    let data = self.data_mut();
-                                    data.session.open(id);
-                                    data.live_during_review = live_during_review;
-                                    data.real_progress = Some((0, data.game.moves.len() + 1));
-                                }
-                                Err(e) => {
-                                    let data = self.data_mut();
-                                    data.live_during_review = false;
-                                    data.bridge_error = Some(e);
-                                }
-                            }
-                        }
-                        self.navigate(Page::Review);
-                    }
-                    Err(error) => self.history_error = Some(error),
-                }
-            }
-            Ok(None) => {
-                self.history_loading = false;
-                self.history_error = Some("Partida não encontrada.".into());
-            }
-            Err(error) => {
-                self.history_loading = false;
-                self.history_error = Some(error);
-            }
-        }
-    }
     pub fn navigate(&mut self, page: Page) {
         self.session_drag = None;
         self.session_menu = None;
         self.folder_editor = None;
         self.folder_menu = None;
         if page != self.page {
-            self.file_context = None;
+            self.import.file.context = None;
         }
         if self.page == Page::Play && page != Page::Play {
             self.park_play();
@@ -1239,408 +854,13 @@ impl State {
         self.playing = false;
         self.analysis_settings_open = false;
         self.select_open = false;
-        self.confirm_clear_history = false;
+        self.storage.confirm_clear_history = false;
         // Promotions need no restore: each review entry and each match owns
         // its pending promotion, and the page-aware accessors resolve it.
     }
-    pub(crate) fn apply_history_page(
-        &mut self,
-        page: engineroom_backend::db::games::GamePage,
-        append: bool,
-    ) {
-        self.history_loading = false;
-        self.history_error = None;
-        self.history_operation = None;
-        self.history_total = page.total;
-        if append {
-            for game in page.games {
-                if !self.history.iter().any(|existing| existing.id == game.id) {
-                    self.history.push(game);
-                }
-            }
-        } else {
-            self.history = page.games;
-        }
-        self.history_cursor = page.next_cursor;
-    }
-    fn run_history_operation(&mut self, operation: HistoryOperation) {
-        if self.history_loading {
-            return;
-        }
-        self.history_operation = Some(operation.clone());
-        let result = match (&self.bridge, operation) {
-            (Some(bridge), HistoryOperation::List) => bridge.list_games(None),
-            (Some(bridge), HistoryOperation::Page { created_at, id }) => {
-                bridge.list_games(Some(engineroom_backend::db::games::GameCursor {
-                    created_at,
-                    id,
-                }))
-            }
-            (Some(bridge), HistoryOperation::Open { id, reanalyze }) => {
-                bridge.load_game(id, reanalyze, self.history_load_id)
-            }
-            (None, _) => {
-                self.history_error = None;
-                return;
-            }
-        };
-        match result {
-            Ok(()) => {
-                self.history_loading = true;
-                self.history_error = None;
-            }
-            Err(error) => self.history_error = Some(error),
-        }
-    }
-    pub fn refresh_history(&mut self) {
-        self.run_history_operation(HistoryOperation::List);
-    }
-    pub fn next_history(&mut self) {
-        if let Some(cursor) = &self.history_cursor {
-            self.run_history_operation(HistoryOperation::Page {
-                created_at: cursor.created_at.clone(),
-                id: cursor.id,
-            });
-        }
-    }
-    pub(crate) fn history_error_context(&self) -> &'static str {
-        match self.history_operation {
-            Some(HistoryOperation::List) => "Não foi possível carregar o histórico",
-            Some(HistoryOperation::Page { .. }) => "Não foi possível carregar mais partidas",
-            Some(HistoryOperation::Open {
-                reanalyze: false, ..
-            }) => "Não foi possível abrir a partida",
-            Some(HistoryOperation::Open {
-                reanalyze: true, ..
-            }) => "Não foi possível reanalisar a partida",
-            None => "Erro no histórico",
-        }
-    }
-    pub fn retry_history(&mut self) {
-        if let Some(operation) = self.history_operation.clone() {
-            if matches!(operation, HistoryOperation::Open { .. }) {
-                self.invalidate_history_load();
-            }
-            self.run_history_operation(operation);
-        }
-    }
-    pub fn refresh_storage(&mut self) {
-        if let Some(bridge) = &self.bridge {
-            match bridge.storage_stats() {
-                Ok(()) => {
-                    self.storage_loading = true;
-                    self.storage_error = None;
-                }
-                Err(e) => self.storage_error = Some(e),
-            }
-        }
-    }
-    pub fn request_clear_history(&mut self) {
-        if self.storage_loading {
-            return;
-        }
-        self.confirm_clear_history = true;
-        self.storage_message = None;
-    }
-    pub fn cancel_clear_history(&mut self) {
-        self.confirm_clear_history = false;
-    }
-    pub fn clear_storage(&mut self, history: bool) {
-        if self.storage_loading {
-            return;
-        }
-        self.confirm_clear_history = false;
-        if let Some(bridge) = &self.bridge {
-            let result = if history {
-                bridge.clear_history()
-            } else {
-                bridge.clear_cache()
-            };
-            match result {
-                Ok(()) => {
-                    self.storage_loading = true;
-                    self.storage_error = None;
-                    self.storage_message = None;
-                }
-                Err(e) => self.storage_error = Some(e),
-            }
-        }
-    }
-    pub fn history_open(&mut self, id: i64, reanalyze: bool) {
-        self.invalidate_history_load();
-        self.run_history_operation(HistoryOperation::Open { id, reanalyze });
-    }
-    pub fn start_engine_probe(&mut self) {
-        if matches!(self.engine_probe, crate::engine_probe::Status::Running) {
-            return;
-        }
-        if let Some(bridge) = &self.bridge {
-            self.engine_probe = crate::engine_probe::Status::Running;
-            bridge.start_probe();
-        } else {
-            self.engine_probe =
-                crate::engine_probe::Status::Error("Serviço de motor indisponível.".into());
-        }
-    }
-    pub fn request_history_delete(&mut self, id: i64) {
-        if !self.history_delete_pending {
-            self.history_confirm_delete = Some(id);
-            self.history_delete_error = None;
-        }
-    }
-    pub fn cancel_history_delete(&mut self) {
-        if !self.history_delete_pending {
-            self.history_confirm_delete = None;
-            self.history_delete_error = None;
-        }
-    }
-    pub fn confirm_history_delete(&mut self) {
-        if self.history_delete_pending {
-            return;
-        }
-        let Some(id) = self.history_confirm_delete else {
-            return;
-        };
-        let result = self
-            .bridge
-            .as_ref()
-            .ok_or_else(|| "Histórico indisponível".to_string())
-            .and_then(|bridge| bridge.delete_game(id));
-        match result {
-            Ok(()) => {
-                self.history_delete_pending = true;
-                self.history_delete_error = None;
-            }
-            Err(error) => self.history_delete_error = Some(error),
-        }
-    }
-    pub fn open_settings(&mut self) {
-        if self.page != Page::Settings {
-            self.previous_page = self.page;
-            self.navigate(Page::Settings);
-        }
-    }
-    pub fn cancel_chesscom(&mut self) {
-        if let Some(bridge) = &self.bridge {
-            bridge.cancel_chesscom(self.chess_request.to_string());
-        }
-        self.chess_request += 1;
-        self.chess_loading = false;
-    }
-    pub fn select_import_source(&mut self, source: ImportSource) {
-        if source != self.import_source {
-            self.file_context = None;
-        }
-        self.cancel_chesscom();
-        self.import_source = source;
-        self.import_error = None;
-        self.file_drag_over = false;
-        if source == ImportSource::ChessCom
-            && !self.preferences.chess_username.is_empty()
-            && self.chess_games.is_empty()
-            && !self.chess_searched
-        {
-            self.search_chesscom();
-        }
-    }
-    pub fn chess_username_changed(&mut self) {
-        self.chess_filter.replace_text("");
-        self.chess_searched = false;
-        self.chess_selected = None;
-        self.chess_selected_key = None;
-        self.cancel_chesscom();
-        self.chess_games.clear();
-        self.chess_offset = 0;
-        self.chess_cursor = None;
-        self.chess_warning = None;
-        self.chess_skipped = None;
-        self.import_error = None;
-    }
-    pub fn forget_chesscom(&mut self) {
-        self.preferences.chess_username.clear();
-        self.chess_username.replace_text("");
-        self.chess_username_changed();
-    }
-    pub fn search_chesscom(&mut self) {
-        self.chess_filter.replace_text("");
-        self.chess_searched = false;
-        self.chess_selected = None;
-        self.chess_selected_key = None;
-        self.chess_games.clear();
-        self.chess_offset = 0;
-        self.chess_cursor = None;
-        self.start_chess_search(None);
-    }
-    fn append_chess_page(&mut self, result: engineroom_backend::imports::SearchResult) {
-        // Keep PGN memory and the number of Rune rows bounded independently
-        // of how far the user has paged. The cursor always follows the last
-        // game examined by the backend, including skipped variants.
-        const WINDOW: usize = 100;
-        self.chess_searched = true;
-        self.preferences.chess_username = self.chess_username.text.trim().to_owned();
-        self.chess_games.extend(result.items);
-        let removed = self.chess_games.len().saturating_sub(WINDOW);
-        if removed > 0 {
-            self.chess_games.drain(..removed);
-            self.chess_offset += removed;
-            self.chess_selected = self.chess_selected.and_then(|i| i.checked_sub(removed));
-            // A filter can hide the selection while its game is still in the window.
-            if let Some(key) = &self.chess_selected_key
-                && !self
-                    .chess_games
-                    .iter()
-                    .any(|game| chess_game_key(game) == *key)
-            {
-                self.chess_selected_key = None;
-            }
-        }
-        self.chess_cursor = result.next_cursor;
-        self.chess_skipped = (result.skipped_invalid > 0 || result.skipped_unsupported > 0)
-            .then(|| format!("Partidas ignoradas nesta busca · Inválidas: {} · Modalidades não suportadas: {}", result.skipped_invalid, result.skipped_unsupported));
-        self.chess_warning = result.warning.map(|e| e.to_string());
-    }
 
-    pub fn next_chesscom(&mut self) {
-        if self.chess_loading {
-            return;
-        }
-        // Keep the cursor while the request is pending: a cancel or an error must
-        // leave "Mais partidas" available to retry the same page. A successful
-        // completion replaces it with the next cursor.
-        if let Some(cursor) = self.chess_cursor.clone() {
-            self.start_chess_search(Some(cursor));
-        }
-    }
-    fn start_chess_search(&mut self, cursor: Option<engineroom_backend::imports::Cursor>) {
-        self.cancel_chesscom();
-        self.import_error = None;
-        // A fresh search clears stale feedback; a pagination retry keeps the
-        // previous warning until the new page settles, so a failure does not
-        // erase what the loaded games already reported.
-        if cursor.is_none() {
-            self.chess_warning = None;
-            self.chess_skipped = None;
-        }
-        let request = engineroom_backend::imports::SearchRequest {
-            owner: "window".into(),
-            request_id: self.chess_request.to_string(),
-            username: self.chess_username.text.trim().into(),
-            cursor,
-        };
-        match self
-            .bridge
-            .as_ref()
-            .ok_or_else(|| "Serviço de importação indisponível.".to_string())
-            .and_then(|bridge| bridge.search_chesscom(request))
-        {
-            Ok(()) => self.chess_loading = true,
-            Err(error) => {
-                self.chess_loading = false;
-                self.import_error = Some(error);
-            }
-        }
-    }
-    pub fn select_chesscom(&mut self, index: usize) {
-        if self.avatars.is_none()
-            && let Some(wake) = &self.startup.wake
-        {
-            self.setup_avatars(wake.clone());
-        }
-        if let Some(game) = self.chess_games.get(index) {
-            let players = [game.white.username.clone(), game.black.username.clone()];
-            self.pgn.replace_text(&game.pgn);
-            self.cancel_chesscom();
-            self.prepare();
-            if self.page == Page::Configure {
-                let key = crate::avatar::game_key(&self.pgn.text);
-                if let Some(avatars) = &mut self.avatars {
-                    for (side, name) in players.iter().enumerate() {
-                        avatars.request(&key, side, Some(name));
-                    }
-                }
-                self.data_mut().game.avatar_key = Some(key);
-            }
-        }
-    }
-    pub fn chess_select(&mut self, index: usize) {
-        if let Some(game) = self.chess_games.get(index) {
-            self.chess_selected = Some(index);
-            self.chess_selected_key = Some(chess_game_key(game));
-        }
-    }
-    pub fn chess_sync_selection(&mut self, speed: usize, query: &str) {
-        let query = query.trim().to_lowercase();
-        let Some(key) = self.chess_selected_key.as_deref() else {
-            self.chess_selected = None;
-            return;
-        };
-        self.chess_selected = self.chess_games.iter().position(|game| {
-            chess_game_key(game) == key
-                && (speed == 0
-                    || game.time_class.as_deref()
-                        == Some(["", "bullet", "blitz", "rapid", "daily"][speed]))
-                && (query.is_empty()
-                    || game.white.username.to_lowercase().contains(&query)
-                    || game.black.username.to_lowercase().contains(&query))
-        });
-    }
-    pub fn pick_pgn_file(&mut self) {
-        if self.file_dialog.is_none()
-            && let Some(wake) = &self.startup.wake
-        {
-            let wake = wake.clone();
-            match crate::file_dialog::FileDialog::new(move || wake()) {
-                Ok(dialog) => self.file_dialog = Some(dialog),
-                Err(error) => {
-                    self.import_error = Some(format!("Seletor de arquivos: {error}"));
-                    return;
-                }
-            }
-        }
-        let Some(dialog) = &self.file_dialog else {
-            self.import_error = Some("Seletor de arquivos indisponível.".into());
-            return;
-        };
-        match dialog.request() {
-            Ok(()) => {
-                self.pending_picks += 1;
-                self.file_context = Some((self.page, self.import_source, self.pgn.text.clone()));
-                self.import_error = None;
-            }
-            Err(error) => self.import_error = Some(format!("Seletor de arquivos: {error}")),
-        }
-    }
-    pub fn drop_pgn_files(&mut self, files: &[std::path::PathBuf]) {
-        if self.file_loading || self.pending_picks > 0 {
-            return;
-        }
-        if let [path] = files {
-            self.read_pgn_path(path.clone());
-        } else {
-            self.import_error = Some("Escolha apenas um arquivo PGN.".into());
-        }
-    }
-    fn read_pgn_path(&mut self, path: std::path::PathBuf) {
-        if !crate::file_dialog::accepts_pgn_path(&path) {
-            self.import_error = Some("Escolha um arquivo com extensão .pgn ou .txt.".into());
-            return;
-        }
-        match self
-            .bridge
-            .as_ref()
-            .ok_or_else(|| "Serviço de importação indisponível.".to_string())
-            .and_then(|bridge| bridge.read_file(path))
-        {
-            Ok(()) => {
-                self.file_loading = true;
-                self.file_context = Some((self.page, self.import_source, self.pgn.text.clone()));
-                self.import_error = None;
-            }
-            Err(error) => self.import_error = Some(error),
-        }
-    }
     pub fn prepare(&mut self) {
-        match game::parse(&self.pgn.text) {
+        match game::parse(&self.import.pgn.text) {
             Ok(game) => {
                 let flipped = self.flipped();
                 self.clear_active_review();
@@ -1649,10 +869,10 @@ impl State {
                     flipped,
                     ..ReviewData::default()
                 };
-                self.import_error = None;
+                self.import.error = None;
                 self.navigate(Page::Configure);
             }
-            Err(error) => self.import_error = Some(error),
+            Err(error) => self.import.error = Some(error),
         }
     }
 
@@ -2283,14 +1503,6 @@ impl<'a> FrameAnalysis<'a> {
     }
 }
 
-fn chess_game_key(game: &engineroom_backend::imports::RemoteGame) -> String {
-    if game.url.is_empty() {
-        format!("{}\0{}\0{}", game.end_time, game.white.username, game.pgn)
-    } else {
-        game.url.clone()
-    }
-}
-
 pub(crate) fn display_classification(
     class: engineroom_backend::review::types::Classification,
 ) -> review_data::Classification {
@@ -2511,12 +1723,12 @@ mod council_regressions {
             let mut state = crate::fixtures::workspace_scene();
             let first = state.active_workspace.unwrap();
             let draft = "[White \"Rascunho incompleto";
-            state.pgn.replace_text(draft);
+            state.import.pgn.replace_text(draft);
             state.navigate(Page::Home);
             state.activate_review(first);
             state.navigate(Page::Home);
             assert_eq!(
-                state.pgn.text, draft,
+                state.import.pgn.text, draft,
                 "session selection overwrote import draft"
             );
             state.activate_review(first);
@@ -2524,7 +1736,7 @@ mod council_regressions {
             state.close_review(first);
             assert_eq!(state.page, page, "closing review stole the current task");
             assert!(state.active_workspace.is_none());
-            assert_eq!(state.pgn.text, draft);
+            assert_eq!(state.import.pgn.text, draft);
         }
     }
     #[test]
@@ -2534,18 +1746,18 @@ mod council_regressions {
         let config = state.workspace[0].config.clone();
         state.navigate(Page::History);
         state.history_open(7, false);
-        let old = state.history_load_id;
+        let old = state.history.load_id;
         state.activate_review(first);
         state.apply_history_load(old, Ok(Some(Box::new(config.clone()))), false);
         assert_eq!(state.active_workspace, Some(first));
         assert_eq!(state.workspace.len(), 2);
         state.navigate(Page::History);
         state.history_open(7, false);
-        let old = state.history_load_id;
+        let old = state.history.load_id;
         state.history_open(8, false);
-        let latest = state.history_load_id;
+        let latest = state.history.load_id;
         state.apply_history_load(old, Err("old failure".into()), false);
-        assert!(state.history_error.is_none());
+        assert!(state.history.error.is_none());
         state.navigate(Page::Settings);
         state.apply_history_load(latest, Ok(Some(Box::new(config))), false);
         assert_eq!(state.page, Page::Settings);

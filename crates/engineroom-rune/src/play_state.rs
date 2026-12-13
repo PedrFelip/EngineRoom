@@ -233,7 +233,7 @@ impl State {
             return;
         }
         self.invalidate_history_load();
-        self.file_context = None;
+        self.import.file.context = None;
         if self.page == Page::Play {
             self.park_play();
         } else {
@@ -292,7 +292,7 @@ impl State {
             return;
         }
         let pgn = game.pgn();
-        self.pgn.replace_text(pgn);
+        self.import.pgn.replace_text(pgn);
         self.prepare();
     }
 }

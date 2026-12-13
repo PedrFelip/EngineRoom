@@ -43,17 +43,17 @@ fn steps(configure: bool, k: &Kit) -> El {
 pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     let mut editor_kit = k.clone();
     editor_kit.ty.ui = k.ty.mono;
-    let editor = TextArea::new(&s.pgn)
+    let editor = TextArea::new(&s.import.pgn)
         .label("PGN da partida")
         .placeholder("Cole o PGN da sua partida…\n\n1. e4 e5 2. Nf3 Nc6 …")
         .rows(if layout.height < 650.0 { 6 } else { 9 })
         .max_height(260.0)
         .width(None)
-        .on_edit(|s: &mut State| &mut s.pgn)
-        .on_change(|s: &mut State, _| s.import_error = None)
+        .on_edit(|s: &mut State| &mut s.import.pgn)
+        .on_change(|s: &mut State, _| s.import.error = None)
         .build(&editor_kit)
         .key("pgn-editor");
-    let source = match s.import_source {
+    let source = match s.import.source {
         ImportSource::File => 0,
         ImportSource::Paste => 1,
         ImportSource::ChessCom => 2,
@@ -70,27 +70,32 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         })
         .build(k)
         .key("import-source");
-    let paste_invalid = s.import_source == ImportSource::Paste
-        && !s.pgn.text.trim().is_empty()
-        && game::parse(&s.pgn.text).is_err();
-    let chess_selected_visible = (s.import_source == ImportSource::ChessCom).then(|| {
+    let paste_invalid = s.import.source == ImportSource::Paste
+        && !s.import.pgn.text.trim().is_empty()
+        && game::parse(&s.import.pgn.text).is_err();
+    let chess_selected_visible = (s.import.source == ImportSource::ChessCom).then(|| {
         let speeds = ["Todos", "bullet", "blitz", "rapid", "daily"];
-        let query = s.chess_filter.text.trim().to_lowercase();
-        s.chess_games.iter().enumerate().find_map(|(index, game)| {
-            (s.chess_selected == Some(index)
-                && (s.chess_speed == 0
-                    || game.time_class.as_deref() == Some(speeds[s.chess_speed]))
-                && (query.is_empty()
-                    || game.white.username.to_lowercase().contains(&query)
-                    || game.black.username.to_lowercase().contains(&query)))
-            .then_some(index)
-        })
+        let query = s.import.chess.filter.text.trim().to_lowercase();
+        s.import
+            .chess
+            .games
+            .iter()
+            .enumerate()
+            .find_map(|(index, game)| {
+                (s.import.chess.selected == Some(index)
+                    && (s.import.chess.speed == 0
+                        || game.time_class.as_deref() == Some(speeds[s.import.chess.speed]))
+                    && (query.is_empty()
+                        || game.white.username.to_lowercase().contains(&query)
+                        || game.black.username.to_lowercase().contains(&query)))
+                .then_some(index)
+            })
     });
     let chess_selected_visible = chess_selected_visible.flatten();
-    let preview = if s.import_source != ImportSource::Paste || s.pgn.text.trim().is_empty() {
+    let preview = if s.import.source != ImportSource::Paste || s.import.pgn.text.trim().is_empty() {
         el()
     } else {
-        match game::parse(&s.pgn.text) {
+        match game::parse(&s.import.pgn.text) {
             Ok(game) => col()
                 .gap(6.0)
                 .w_full()
@@ -112,12 +117,12 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .wrap()
                     .w_full(),
                 ),
-            Err(error) => ui::error_callout(s.import_error.as_deref().unwrap_or(&error), k)
+            Err(error) => ui::error_callout(s.import.error.as_deref().unwrap_or(&error), k)
                 .key("import-error")
                 .w_full(),
         }
     };
-    let source_content = match s.import_source {
+    let source_content = match s.import.source {
         ImportSource::Paste => col()
             .gap(14.0)
             .child(ui::label("Cole a notação da partida", 14.0, k.c.text_base))
@@ -144,7 +149,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .radius(12.0)
                     .border(
                         1.0,
-                        if s.file_drag_over {
+                        if s.import.file.drag_over {
                             k.c.text_base
                         } else {
                             k.c.border_strong
@@ -169,27 +174,27 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                         .wrap()
                         .w_full(),
                     )
-                    .on_drop_hover(|s: &mut State, over, _| s.file_drag_over = over)
+                    .on_drop_hover(|s: &mut State, over, _| s.import.file.drag_over = over)
                     .on_drop_files(|s: &mut State, files, _| {
-                        s.file_drag_over = false;
+                        s.import.file.drag_over = false;
                         s.drop_pgn_files(files);
                     })
                     .child(
-                        Button::new(if s.pending_picks > 0 {
+                        Button::new(if s.import.file.pending_picks > 0 {
                             "Escolhendo arquivo…"
-                        } else if s.file_loading {
+                        } else if s.import.file.loading {
                             "Lendo arquivo…"
                         } else {
                             "Escolher arquivo…"
                         })
                         .control_size(ControlSize::ExtraLarge)
                         .variant(ButtonVariant::Contrast)
-                        .disabled(s.file_loading || s.pending_picks > 0 || !s.file_picker_available())
+                        .disabled(s.import.file.loading || s.import.file.pending_picks > 0 || !s.file_picker_available())
                         .on_press(State::pick_pgn_file)
                         .build(k)
                         .key("choose-file")
                         .opacity(
-                            if s.file_loading || s.pending_picks > 0 || !s.file_picker_available() {
+                            if s.import.file.loading || s.import.file.pending_picks > 0 || !s.file_picker_available() {
                                 0.45
                             } else {
                                 1.0
@@ -201,7 +206,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
             .child(if !s.file_picker_available() {
                 ui::label("Seletor de arquivos indisponível. Arraste um arquivo para a área acima ou cole o PGN.", 12.0, k.c.text_muted).wrap().w_full()
             } else { el() })
-            .child(s.import_error.as_ref().map_or_else(el, |error| {
+            .child(s.import.error.as_ref().map_or_else(el, |error| {
                 ui::error_callout(error, k).w_full()
             }))
             .key("source-file"),
@@ -209,10 +214,10 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
             let mut results = col().gap(8.0);
             let speeds = ["Todos", "bullet", "blitz", "rapid", "daily"];
             let mut visible = 0;
-            let query = s.chess_filter.text.trim().to_lowercase();
+            let query = s.import.chess.filter.text.trim().to_lowercase();
             let mut selected_visible = None;
-            for (index, game) in s.chess_games.iter().enumerate() {
-                if s.chess_speed != 0 && game.time_class.as_deref() != Some(speeds[s.chess_speed]) {
+            for (index, game) in s.import.chess.games.iter().enumerate() {
+                if s.import.chess.speed != 0 && game.time_class.as_deref() != Some(speeds[s.import.chess.speed]) {
                     continue;
                 }
                 if !query.is_empty()
@@ -222,10 +227,10 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     continue;
                 }
                 visible += 1;
-                if s.chess_selected == Some(index) {
+                if s.import.chess.selected == Some(index) {
                     selected_visible = Some(index);
                 }
-                let username = s.chess_username.text.trim();
+                let username = s.import.chess.username.text.trim();
                 let side = if game.white.username.eq_ignore_ascii_case(username) {
                     Some(true)
                 } else if game.black.username.eq_ignore_ascii_case(username) {
@@ -253,7 +258,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     })
                     .and_then(|line| line.strip_suffix("\"]"))
                     .unwrap_or("Data desconhecida");
-                let selected = s.chess_selected == Some(index);
+                let selected = s.import.chess.selected == Some(index);
                 let title = if side.is_some() {
                     format!("vs {opponent}")
                 } else {
@@ -300,7 +305,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .checked(selected)
                     .h(64.0)
                     .w_full()
-                    .key(format!("chess-game-{}", s.chess_offset + index));
+                    .key(format!("chess-game-{}", s.import.chess.offset + index));
                 let row_button = if selected {
                     row_button.border(2.0, k.c.border_focus)
                 } else {
@@ -308,11 +313,11 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 };
                 results = results.child(row_button);
             }
-            let back = if s.chess_loading {
+            let back = if s.import.chess.loading {
                 Some(
                     ui::ghost_button(
                         "chess-cancel",
-                        if s.chess_games.is_empty() {
+                        if s.import.chess.games.is_empty() {
                             "Cancelar busca"
                         } else {
                             "Cancelar carregamento"
@@ -348,12 +353,12 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .w_full(),
                 )
                 .child(
-                    TextInput::new(&s.chess_username)
+                    TextInput::new(&s.import.chess.username)
                         .label("Nome de usuário no Chess.com")
                         .placeholder("Seu nome de usuário")
                         .height(40.0)
                         .width(None)
-                        .on_edit(|s: &mut State| &mut s.chess_username)
+                        .on_edit(|s: &mut State| &mut s.import.chess.username)
                         .on_change(|s: &mut State, _| s.chess_username_changed())
                         .build(k)
                         .key("chess-username"),
@@ -362,18 +367,18 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     back,
                     ui::secondary_button(
                         "chess-search",
-                        if s.chess_loading {
+                        if s.import.chess.loading {
                             "Buscando…"
-                        } else if s.chess_offset > 0 {
+                        } else if s.import.chess.offset > 0 {
                             "Mais recentes"
                         } else {
                             "Buscar partidas"
                         },
                         k,
                     )
-                    .disabled(s.chess_username.text.trim().is_empty() || s.chess_loading)
+                    .disabled(s.import.chess.username.text.trim().is_empty() || s.import.chess.loading)
                     .opacity(
-                        if s.chess_username.text.trim().is_empty() || s.chess_loading {
+                        if s.import.chess.username.text.trim().is_empty() || s.import.chess.loading {
                             0.45
                         } else {
                             1.0
@@ -381,26 +386,26 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     )
                     .on_press(State::search_chesscom),
                 ));
-            if let Some(error) = &s.import_error {
+            if let Some(error) = &s.import.error {
                 search_block =
                     search_block.child(ui::error_callout(error, k).w_full().key("chess-error"));
-            } else if let Some(warning) = &s.chess_warning {
+            } else if let Some(warning) = &s.import.chess.warning {
                 search_block =
                     search_block.child(ui::warning_callout(warning, k).w_full().key("chess-warning"));
-            } else if s.chess_searched && s.chess_games.is_empty() && s.chess_cursor.is_some() && !s.chess_loading {
+            } else if s.import.chess.searched && s.import.chess.games.is_empty() && s.import.chess.cursor.is_some() && !s.import.chess.loading {
                 search_block = search_block.child(
                     ui::label("Nenhuma partida disponível neste período. Busque nos meses anteriores.", 12.0, k.c.text_muted)
                         .wrap().w_full().key("chess-older-hint"),
                 );
-            } else if s.chess_searched
-                && s.chess_games.is_empty()
-                && s.chess_cursor.is_none()
-                && !s.chess_loading
+            } else if s.import.chess.searched
+                && s.import.chess.games.is_empty()
+                && s.import.chess.cursor.is_none()
+                && !s.import.chess.loading
             {
                 search_block = search_block.child(
                     ui::empty_state(
                         "Nenhuma partida encontrada",
-                        s.chess_skipped.is_none().then_some("Confira o nome de usuário e tente de novo."),
+                        s.import.chess.skipped.is_none().then_some("Confira o nome de usuário e tente de novo."),
                         None,
                         None,
                         k,
@@ -408,7 +413,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .key("chess-empty"),
                 );
             }
-            if !s.chess_loading && let Some(info) = &s.chess_skipped {
+            if !s.import.chess.loading && let Some(info) = &s.import.chess.skipped {
                 search_block = search_block.child(
                     ui::label(info, 12.0, k.c.text_muted).wrap().w_full().key("chess-skipped"),
                 );
@@ -417,7 +422,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 .key("source-chesscom")
                 .gap(16.0)
                 .child(search_block);
-            if !s.chess_games.is_empty() {
+            if !s.import.chess.games.is_empty() {
                 let mut block = col()
                     .key("chess-results-block")
                     .gap(12.0)
@@ -429,29 +434,29 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                             .child(
                                 SegmentedControl::new(
                                     &["Todos", "Bullet", "Blitz", "Rapid", "Diário"],
-                                    Some(s.chess_speed),
+                                    Some(s.import.chess.speed),
                                 )
                                 .label("Filtrar por ritmo")
                                 .width(None)
                                 .on_pick(|s: &mut State, i, _| {
-                                    s.chess_speed = i;
-                                    let query = s.chess_filter.text.clone();
+                                    s.import.chess.speed = i;
+                                    let query = s.import.chess.filter.text.clone();
                                     s.chess_sync_selection(i, &query);
                                 })
                                 .build(k)
                                 .key("chess-speed"),
                             )
                             .child(
-                                TextInput::new(&s.chess_filter)
+                                TextInput::new(&s.import.chess.filter)
                                     .label("Filtrar partidas por jogador")
                                     .placeholder("Filtrar por jogador")
                                     .height(36.0)
                                     .width(None)
-                                    .on_edit(|s: &mut State| &mut s.chess_filter)
+                                    .on_edit(|s: &mut State| &mut s.import.chess.filter)
                                     .on_change(|s: &mut State, _| {
                                         s.chess_sync_selection(
-                                            s.chess_speed,
-                                            &s.chess_filter.text.clone(),
+                                            s.import.chess.speed,
+                                            &s.import.chess.filter.text.clone(),
                                         )
                                     })
                                     .build(k)
@@ -462,13 +467,13 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                         ui::label(
                             format!(
                                 "{}{} de {} partidas · {}{}",
-                                if s.chess_offset > 0 {
-                                    format!("Partidas {}–{} · ", s.chess_offset + 1, s.chess_offset + s.chess_games.len())
+                                if s.import.chess.offset > 0 {
+                                    format!("Partidas {}–{} · ", s.import.chess.offset + 1, s.import.chess.offset + s.import.chess.games.len())
                                 } else {
                                     String::new()
                                 },
                                 visible,
-                                s.chess_games.len(),
+                                s.import.chess.games.len(),
                                 if selected_visible.is_some() {
                                     "partida selecionada"
                                 } else if visible > 0 {
@@ -514,17 +519,17 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 }
                 chess_content = chess_content.child(block);
             }
-            if s.chess_cursor.is_some() {
+            if s.import.chess.cursor.is_some() {
                 chess_content = chess_content.child(row().w_full().key("chess-next-row").child(
-                    ui::secondary_button("chess-next", if s.chess_loading {
+                    ui::secondary_button("chess-next", if s.import.chess.loading {
                         "Carregando…"
-                    } else if s.import_error.is_some() || s.chess_warning.is_some() {
+                    } else if s.import.error.is_some() || s.import.chess.warning.is_some() {
                         "Tentar novamente"
                     } else {
                         "Mais partidas"
                     }, k)
-                        .disabled(s.chess_loading)
-                        .opacity(if s.chess_loading { 0.45 } else { 1.0 })
+                        .disabled(s.import.chess.loading)
+                        .opacity(if s.import.chess.loading { 0.45 } else { 1.0 })
                         .on_press(State::next_chesscom),
                 ));
             }
@@ -556,13 +561,13 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
             .wrap()
             .w_full(),
     );
-    let content = match s.import_source {
+    let content = match s.import.source {
         ImportSource::Paste => content.child(
             ui::page_actions(
                 None,
                 ui::primary_button("continue", "Continuar", k)
-                    .disabled(s.pgn.text.trim().is_empty() || paste_invalid)
-                    .opacity(if s.pgn.text.trim().is_empty() || paste_invalid {
+                    .disabled(s.import.pgn.text.trim().is_empty() || paste_invalid)
+                    .opacity(if s.import.pgn.text.trim().is_empty() || paste_invalid {
                         0.45
                     } else {
                         1.0

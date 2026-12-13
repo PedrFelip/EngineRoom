@@ -506,7 +506,7 @@ fn close_during_stalled_initial_review_is_not_blocked_by_live_cancel() {
     );
     let mut state = crate::state::State::default();
     state.bridge = Some(bridge);
-    state.pgn.replace_text("1. e4 e5 *");
+    state.import.pgn.replace_text("1. e4 e5 *");
     state.prepare();
     *state.profile_mut() = crate::state::Profile::Manual;
     *state.depth_mut() = 3;
@@ -567,7 +567,7 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     let (bridge, wake) = bridge(Arc::new(NativeEngineFactory::new(engine)), repo);
     let mut state = crate::state::State::default();
     state.bridge = Some(bridge);
-    state.pgn.replace_text("1. e4 e5 *");
+    state.import.pgn.replace_text("1. e4 e5 *");
     state.prepare();
     *state.profile_mut() = crate::state::Profile::Manual;
     *state.depth_mut() = 3;
@@ -779,7 +779,7 @@ fn dropped_pgn_without_pointer_is_read_and_opens_configuration() {
         },
     );
     rt.state.bridge = Some(bridge);
-    rt.state.import_source = crate::state::ImportSource::File;
+    rt.state.import.source = crate::state::ImportSource::File;
     rt.invalidate();
     rt.frame(0.0);
     rt.drop_files(vec![path.clone()], None);
@@ -788,7 +788,7 @@ fn dropped_pgn_without_pointer_is_read_and_opens_configuration() {
         .expect("file read wake");
     rt.state.poll_bridge();
     assert_eq!(rt.state.page, crate::state::Page::Configure);
-    assert_eq!(rt.state.pgn.text, "1. e4 e5 *");
+    assert_eq!(rt.state.import.pgn.text, "1. e4 e5 *");
     std::fs::remove_file(path).expect("remove PGN");
 }
 
@@ -872,7 +872,7 @@ fn import_bridge_search_cancel_and_replace() {
 fn chess_selection_uses_the_result_pgn() {
     use engineroom_backend::imports::{Player, RemoteGame};
     let mut state = crate::state::State::default();
-    state.chess_games.push(RemoteGame {
+    state.import.chess.games.push(RemoteGame {
         url: "https://www.chess.com/game/live/1".into(),
         end_time: 1,
         time_class: None,
@@ -888,7 +888,7 @@ fn chess_selection_uses_the_result_pgn() {
         pgn: "1. e4 e5 *".into(),
     });
     state.select_chesscom(0);
-    assert_eq!(state.pgn.text, "1. e4 e5 *");
+    assert_eq!(state.import.pgn.text, "1. e4 e5 *");
     assert_eq!(
         state.game().avatar_key,
         Some(crate::avatar::game_key("1. e4 e5 *"))
@@ -940,57 +940,57 @@ fn chess_controller_fetches_next_page() {
     .expect("test bridge");
     let mut state = crate::state::State::default();
     state.bridge = Some(bridge);
-    state.chess_username.replace_text("player");
+    state.import.chess.username.replace_text("player");
     state.search_chesscom();
     for expected in [0usize, 20, 40, 60, 80, 100, 120, 121] {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while state.chess_loading {
+        while state.import.chess.loading {
             rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .expect("search completes");
             state.poll_bridge();
         }
         assert_eq!(
-            state.chess_games.len(),
+            state.import.chess.games.len(),
             expected.min(100),
             "page results: {:?}",
-            state.import_error
+            state.import.error
         );
-        assert!(state.chess_warning.is_none());
-        assert_eq!(state.chess_skipped.is_some(), expected == 0);
-        assert!(state.import_error.is_none());
-        assert_eq!(state.chess_offset, expected.saturating_sub(100));
-        for (i, game) in state.chess_games.iter().enumerate() {
+        assert!(state.import.chess.warning.is_none());
+        assert_eq!(state.import.chess.skipped.is_some(), expected == 0);
+        assert!(state.import.error.is_none());
+        assert_eq!(state.import.chess.offset, expected.saturating_sub(100));
+        for (i, game) in state.import.chess.games.iter().enumerate() {
             assert_eq!(
                 game.end_time,
-                1_700_000_121 - (state.chess_offset + i) as u64
+                1_700_000_121 - (state.import.chess.offset + i) as u64
             );
         }
         if expected == 100 {
             state.chess_select(20);
         }
         if expected == 120 {
-            assert_eq!(state.chess_selected, Some(0));
+            assert_eq!(state.import.chess.selected, Some(0));
         }
         if expected < 121 {
-            assert!(state.chess_cursor.is_some());
+            assert!(state.import.chess.cursor.is_some());
             if expected == 100 {
                 state.next_chesscom();
                 state.cancel_chesscom();
-                assert_eq!(state.chess_games.len(), 100);
-                assert!(state.chess_cursor.is_some());
+                assert_eq!(state.import.chess.games.len(), 100);
+                assert!(state.import.chess.cursor.is_some());
             }
             state.next_chesscom();
             assert!(
-                state.chess_cursor.is_some(),
+                state.import.chess.cursor.is_some(),
                 "the cursor is retained while the next page is pending, so a cancel or error can retry it"
             );
         }
     }
-    assert!(state.chess_cursor.is_none());
-    assert!(state.chess_selected.is_none());
+    assert!(state.import.chess.cursor.is_none());
+    assert!(state.import.chess.selected.is_none());
     state.chess_username_changed();
-    assert_eq!(state.chess_offset, 0);
-    assert!(state.chess_games.is_empty());
+    assert_eq!(state.import.chess.offset, 0);
+    assert!(state.import.chess.games.is_empty());
 }
 
 #[test]
@@ -1013,7 +1013,7 @@ fn real_stockfish_workspace_switch_during_analysis_preserves_completed_review() 
     state.bridge = Some(b);
     *state.profile_mut() = Profile::Manual;
     *state.depth_mut() = 3;
-    state.pgn.replace_text("1. e4 e5 *");
+    state.import.pgn.replace_text("1. e4 e5 *");
     state.prepare();
     state.start_review();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -1034,7 +1034,7 @@ fn real_stockfish_workspace_switch_during_analysis_preserves_completed_review() 
     state.go_to(2);
     *state.flipped_mut() = true;
     state.navigate(Page::Home);
-    state.pgn.replace_text("1. d4 d5 2. c4 e6 *");
+    state.import.pgn.replace_text("1. d4 d5 2. c4 e6 *");
     state.prepare();
     *state.depth_mut() = 30;
     state.start_review();
@@ -1222,7 +1222,7 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
     use rune::{Env, Runtime};
     fn settle(rt: &mut Runtime<crate::state::State>, wake: &mpsc::Receiver<()>) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while rt.state.history_loading {
+        while rt.state.history.loading {
             wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .expect("history response before deadline");
             rt.state.poll_bridge();
@@ -1246,7 +1246,7 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
                 // The frame also polls the bridge. A fast response can already
                 // have cleared history_loading before the assertion runs.
                 assert!(
-                    rt.state.history_error.is_none(),
+                    rt.state.history.error.is_none(),
                     "retry must clear the previous error"
                 );
                 return;
@@ -1275,18 +1275,18 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
     rt.state.navigate(crate::state::Page::History);
     settle(&mut rt, &wake);
     assert!(
-        rt.state.history_error.is_some(),
+        rt.state.history.error.is_some(),
         "missing directory must fail initial load"
     );
     // A stale total proves a response was actually applied even if the
     // worker completed within the same frame as the key press.
-    rt.state.history_total = 42;
+    rt.state.history.total = 42;
     std::fs::create_dir(&data_dir).expect("restore database directory");
     retry(&mut rt);
     settle(&mut rt, &wake);
-    assert!(rt.state.history_error.is_none());
-    assert_eq!(rt.state.history_total, 0);
-    assert!(rt.state.history.is_empty());
+    assert!(rt.state.history.error.is_none());
+    assert_eq!(rt.state.history.total, 0);
+    assert!(rt.state.history.items.is_empty());
 
     let saved = config(false);
     let game = core::extract(&saved.pgn).expect("legal PGN");
@@ -1302,7 +1302,7 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
         .expect("bridge")
         .block_on(repo.save(&saved, &reviewed))
         .expect("save game");
-    rt.state.history_cursor = Some(engineroom_backend::db::games::GameCursor {
+    rt.state.history.cursor = Some(engineroom_backend::db::games::GameCursor {
         created_at: "9999".into(),
         id: i64::MAX,
     });
@@ -1311,17 +1311,17 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
     rt.state.next_history();
     settle(&mut rt, &wake);
     assert!(
-        rt.state.history_error.is_some(),
+        rt.state.history.error.is_some(),
         "pagination failure must be visible"
     );
     std::fs::rename(&moved, &data_dir).expect("restore database");
     retry(&mut rt);
     settle(&mut rt, &wake);
-    assert!(rt.state.history_error.is_none());
-    assert_eq!(rt.state.history_total, 1);
-    assert!(rt.state.history_cursor.is_none());
+    assert!(rt.state.history.error.is_none());
+    assert_eq!(rt.state.history.total, 1);
+    assert!(rt.state.history.cursor.is_none());
     assert_eq!(
-        rt.state.history.len(),
+        rt.state.history.items.len(),
         1,
         "retry must append the saved game"
     );

@@ -217,7 +217,7 @@ fn activating_play_invalidates_a_pending_history_open() {
     s.start_play();
     let key = s.play.active.expect("match");
     s.navigate(Page::History);
-    let request = s.history_load_id;
+    let request = s.history.load_id;
     let config = s.workspace[0].config.clone();
     s.activate_play(key);
     s.apply_history_load(request, Ok(Some(Box::new(config))), false);

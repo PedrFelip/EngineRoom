@@ -58,18 +58,18 @@ impl State {
             previous_page: self.previous_page,
             section: self.section,
             session_order: self.session_order.clone(),
-            pgn: self.pgn.text.clone(),
-            import_source: self.import_source,
+            pgn: self.import.pgn.text.clone(),
+            import_source: self.import.source,
             profile: self.profile(),
             depth: self.depth(),
             manual_time: self.manual_time(),
             sidebar: (self.sidebar.is_open(), self.sidebar.width()),
             inspector: (self.review_sidebar.is_open(), self.review_sidebar.width()),
             draft_fields: crate::session_store::DraftFields {
-                history_filter: self.history_filter.text.clone(),
-                chess_username: self.chess_username.text.clone(),
-                chess_filter: self.chess_filter.text.clone(),
-                chess_speed: self.chess_speed,
+                history_filter: self.history.filter.text.clone(),
+                chess_username: self.import.chess.username.text.clone(),
+                chess_filter: self.import.chess.filter.text.clone(),
+                chess_speed: self.import.chess.speed,
             },
             play_rating: self.play.rating,
             play_side: self.play.side,
@@ -97,18 +97,24 @@ impl State {
         if let Some(key) = d.active_review {
             self.activate_review(key);
         }
-        self.pgn.replace_text(d.pgn);
-        self.history_filter
+        self.import.pgn.replace_text(d.pgn);
+        self.history
+            .filter
             .replace_text(d.draft_fields.history_filter);
-        self.chess_username
+        self.import
+            .chess
+            .username
             .replace_text(d.draft_fields.chess_username);
-        self.chess_filter.replace_text(d.draft_fields.chess_filter);
-        self.chess_speed = d.draft_fields.chess_speed.min(4);
+        self.import
+            .chess
+            .filter
+            .replace_text(d.draft_fields.chess_filter);
+        self.import.chess.speed = d.draft_fields.chess_speed.min(4);
         self.play.rating = d
             .play_rating
             .clamp(crate::play::MIN_ELO, crate::play::MAX_ELO);
         self.play.side = d.play_side;
-        self.import_source = d.import_source;
+        self.import.source = d.import_source;
         self.default_profile = d.profile;
         self.default_depth = d.depth.clamp(1, 128);
         self.default_manual_time = d.manual_time;
@@ -236,19 +242,19 @@ impl State {
             self.page as u8,
             self.previous_page as u8,
             self.section as u8,
-            self.import_source as u8,
+            self.import.source as u8,
             self.profile() as u8,
             self.data().review_tab as u8,
         ] {
             value.hash(&mut hash);
         }
-        self.pgn.signature_hash().hash(&mut hash);
+        self.import.pgn.signature_hash().hash(&mut hash);
         self.session_order.hash(&mut hash);
         (
-            &self.history_filter.text,
-            &self.chess_username.text,
-            &self.chess_filter.text,
-            self.chess_speed,
+            &self.history.filter.text,
+            &self.import.chess.username.text,
+            &self.import.chess.filter.text,
+            self.import.chess.speed,
             self.play.rating,
             self.play.side as u8,
         )
@@ -335,10 +341,10 @@ mod revision_tests {
     #[test]
     fn signature_observes_same_length_edits_and_divergent_variations() {
         let mut state = State::default();
-        state.pgn.replace_text("1. e4 *");
+        state.import.pgn.replace_text("1. e4 *");
         let first = state.workspace_signature();
         assert_eq!(first, state.workspace_signature());
-        state.pgn.replace_text("1. d4 *");
+        state.import.pgn.replace_text("1. d4 *");
         assert_ne!(first, state.workspace_signature());
 
         let root = state.variations_mut().root(0, shakmaty::Chess::default());
@@ -361,13 +367,13 @@ mod revision_tests {
     #[test]
     fn signature_ignores_draft_revision_bumps_without_text_change() {
         let mut state = State::default();
-        state.pgn.replace_text("1. e4 *");
+        state.import.pgn.replace_text("1. e4 *");
         let first = state.workspace_signature();
         // Replacing with identical text bumps the revision (selection-only
         // edits bump it too) but must not change the signature.
-        state.pgn.replace_text("1. e4 *");
+        state.import.pgn.replace_text("1. e4 *");
         assert_eq!(first, state.workspace_signature());
-        let _ = std::ops::DerefMut::deref_mut(&mut state.pgn);
+        let _ = std::ops::DerefMut::deref_mut(&mut state.import.pgn);
         assert_eq!(first, state.workspace_signature());
     }
 
@@ -424,7 +430,7 @@ mod revision_tests {
         use std::{hint::black_box, time::Instant};
         let mut state = State::default();
         for size in [0, 1_000_000] {
-            state.pgn.replace_text(" ".repeat(size));
+            state.import.pgn.replace_text(" ".repeat(size));
             let start = Instant::now();
             for _ in 0..20_000 {
                 black_box(black_box(&state).workspace_signature());

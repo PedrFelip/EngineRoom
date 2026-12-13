@@ -10,6 +10,7 @@ fn workspace_switch_bench() {
         for i in 2..count {
             state.navigate(Page::Home);
             state
+                .import
                 .pgn
                 .replace_text(game::DEMO_PGN.replace("Jogador de brancas", &format!("White {i}")));
             state.prepare();
@@ -63,6 +64,7 @@ fn mixed_switch_bench() {
     for i in 0..10 {
         state.navigate(Page::Home);
         state
+            .import
             .pgn
             .replace_text(game::DEMO_PGN.replace("Jogador de brancas", &format!("White {i}")));
         state.prepare();

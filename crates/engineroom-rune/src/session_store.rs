@@ -675,7 +675,8 @@ mod tests {
         }
         s.sidebar.set_open(false);
         s.review_sidebar.set_width(376.0);
-        s.pgn
+        s.import
+            .pgn
             .replace_text("[Event \"Unsaved draft\"]\n\n1. d4 d5 *");
         let mut restored = roundtrip(&mut s);
         assert_eq!(restored.play.sessions.len(), 15);
@@ -689,7 +690,7 @@ mod tests {
         assert_eq!(restored.play.game().expect("game").game.moves, ["e4"]);
         assert!(!restored.sidebar.is_open());
         assert_eq!(restored.review_sidebar.width(), 376.0);
-        assert!(restored.pgn.text.contains("Unsaved draft"));
+        assert!(restored.import.pgn.text.contains("Unsaved draft"));
         assert!(restored.play.sessions.iter().all(|v| v.request.is_none()));
         restored.activate_play(2);
         assert_eq!(restored.play.cursor(), 1);
@@ -857,7 +858,7 @@ mod perf_fixture {
         *state.game_mut() = crate::game::parse(&pgn).expect("long headless game is legal");
         *state.real_result_mut() = None;
         *state.real_progress_mut() = None;
-        state.pgn.replace_text(pgn);
+        state.import.pgn.replace_text(pgn);
         state.prepare();
         state.start_review();
         state.bridge_error = None;

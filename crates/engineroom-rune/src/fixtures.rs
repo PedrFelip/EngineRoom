@@ -77,8 +77,8 @@ impl State {
         state
     }
     pub fn load_fixture(&mut self) {
-        self.pgn.replace_text(game::DEMO_PGN);
-        self.import_error = None;
+        self.import.pgn.replace_text(game::DEMO_PGN);
+        self.import.error = None;
     }
 }
 
@@ -148,7 +148,7 @@ pub fn workspace_scene() -> State {
     let first = state.workspace[0].key;
     state.page = crate::state::Page::Review;
     state.navigate(crate::state::Page::Home);
-    state.pgn.replace_text(
+    state.import.pgn.replace_text(
         game::DEMO_PGN
             .replace("Jogador de brancas", "Alex")
             .replace("Jogador de pretas", "Marina"),

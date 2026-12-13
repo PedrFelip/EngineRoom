@@ -550,26 +550,34 @@ impl State {
     }
     fn resume_review(&mut self, mut config: ReviewConfig) {
         config.initial_result = self.data().real_result.clone();
-        if let Some(bridge) = &self.bridge {
-            let live_during_review = State::allows_live_during_review(bridge, &config);
-            let id = next_session_id();
-            match bridge.open(&id, config) {
-                Ok(()) => {
-                    let data = self.data_mut();
-                    data.session.open(id);
-                    data.bridge_error = None;
-                    data.live_during_review = live_during_review;
-                    if data.real_result.is_none() {
-                        data.real_progress = Some((0, data.game.moves.len() + 1));
-                    }
-                }
-                Err(error) => {
-                    let data = self.data_mut();
-                    data.live_during_review = false;
-                    data.bridge_error = Some(error);
+        self.open_active_session(config);
+    }
+    /// Opens a fresh engine session for the active review: the single place
+    /// where a review acquires a session id. Returns `false` without a
+    /// bridge, leaving the caller to decide whether that is an error.
+    pub(super) fn open_active_session(&mut self, config: ReviewConfig) -> bool {
+        let Some(bridge) = &self.bridge else {
+            return false;
+        };
+        let live_during_review = State::allows_live_during_review(bridge, &config);
+        let id = next_session_id();
+        let opened = bridge.open(&id, config);
+        let data = self.data_mut();
+        match opened {
+            Ok(()) => {
+                data.session.open(id);
+                data.bridge_error = None;
+                data.live_during_review = live_during_review;
+                if data.real_result.is_none() {
+                    data.real_progress = Some((0, data.game.moves.len() + 1));
                 }
             }
+            Err(error) => {
+                data.live_during_review = false;
+                data.bridge_error = Some(error);
+            }
         }
+        true
     }
     /// Retries the active review, or starts a fresh one from the draft
     /// when no review is active.
