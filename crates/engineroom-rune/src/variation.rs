@@ -208,8 +208,8 @@ mod tests {
                 "split {split}"
             );
             assert_eq!(arena[branch].len(), split + 1);
-            for ply in 0..=split {
-                assert_eq!(arena.node(branch, ply).fen, game.fens[ply]);
+            for (ply, fen) in game.fens[..=split].iter().enumerate() {
+                assert_eq!(&arena.node(branch, ply).fen, fen);
                 assert_eq!(arena.id(root, ply), arena.id(branch, ply));
             }
             parent = branch;
