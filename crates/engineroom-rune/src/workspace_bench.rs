@@ -16,7 +16,12 @@ fn workspace_switch_bench() {
             state.prepare();
             state.start_review();
         }
-        let keys: Vec<_> = state.workspace.iter().map(|entry| entry.key).collect();
+        let keys: Vec<_> = state
+            .workspace
+            .reviews
+            .iter()
+            .map(|entry| entry.key)
+            .collect();
         assert_eq!(keys.len(), count);
         let mut allocations = Vec::new();
         for &key in &keys {
@@ -70,7 +75,12 @@ fn mixed_switch_bench() {
         state.prepare();
         state.start_review();
     }
-    let reviews: Vec<_> = state.workspace.iter().map(|entry| entry.key).collect();
+    let reviews: Vec<_> = state
+        .workspace
+        .reviews
+        .iter()
+        .map(|entry| entry.key)
+        .collect();
     let plays: Vec<_> = state.play.sessions.iter().map(|entry| entry.key).collect();
     let switches = 100_000;
     let start = Instant::now();

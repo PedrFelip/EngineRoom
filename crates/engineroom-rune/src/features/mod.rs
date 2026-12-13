@@ -6,4 +6,6 @@
 //! components only render them and dispatch intents.
 pub(crate) mod history;
 pub(crate) mod import;
+pub(crate) mod review;
+pub(crate) mod sessions;
 pub(crate) mod settings;

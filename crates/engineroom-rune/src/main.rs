@@ -111,9 +111,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if !matches!(s.page, Page::Review | Page::Play)
         || (s.page == Page::Play && s.play.game().is_none())
-        || s.analysis_settings_open
-        || s.folder_editor.is_some()
-        || s.session_drag.is_some()
+        || s.review.settings_open
+        || s.sessions.folder_editor.is_some()
+        || s.sessions.drag.is_some()
         || s.promotion_pending().is_some()
         || key.mods.ctrl
         || key.mods.alt
@@ -217,7 +217,7 @@ fn spec() -> AppSpec<State> {
             ("sessions", |s| *s = fixtures::workspace_scene()),
             ("sessions-colors", |s| {
                 *s = fixtures::workspace_scene();
-                let keys: Vec<u64> = s.workspace.iter().map(|e| e.key).collect();
+                let keys: Vec<u64> = s.workspace.reviews.iter().map(|e| e.key).collect();
                 for (index, key) in keys.into_iter().enumerate() {
                     let color = match index % 3 {
                         0 => session_style::SessionColor::Blue,
@@ -233,7 +233,7 @@ fn spec() -> AppSpec<State> {
                 s.prepare();
                 s.start_review();
                 s.clear_review_error();
-                let keys: Vec<u64> = s.workspace.iter().map(|e| e.key).collect();
+                let keys: Vec<u64> = s.workspace.reviews.iter().map(|e| e.key).collect();
                 for (index, key) in keys.into_iter().enumerate() {
                     let color = match index % 3 {
                         0 => session_style::SessionColor::Blue,
@@ -245,11 +245,11 @@ fn spec() -> AppSpec<State> {
             }),
             ("sessions-drag", |s| {
                 *s = fixtures::workspace_scene();
-                let first = s.workspace[0].key;
-                let second = s.workspace[1].key;
+                let first = s.workspace.reviews[0].key;
+                let second = s.workspace.reviews[1].key;
                 fixtures::file_session(s, first, session_style::SessionColor::Blue);
                 fixtures::file_session(s, second, session_style::SessionColor::Amber);
-                s.session_drag = Some(session_style::SessionDrag {
+                s.sessions.drag = Some(session_style::SessionDrag {
                     item: session_style::DragItem::Session(session_style::SessionKey::Review(
                         second,
                     )),
@@ -277,7 +277,7 @@ fn spec() -> AppSpec<State> {
                 let second = s.play.sessions[1].key;
                 fixtures::file_play_session(s, first, session_style::SessionColor::Blue);
                 fixtures::file_play_session(s, second, session_style::SessionColor::Amber);
-                s.session_drag = Some(session_style::SessionDrag {
+                s.sessions.drag = Some(session_style::SessionDrag {
                     item: session_style::DragItem::Session(session_style::SessionKey::Play(second)),
                     point: [100.0, 238.0],
                     target: Some(session_style::SessionDropTarget::Folder(
@@ -291,7 +291,7 @@ fn spec() -> AppSpec<State> {
             }),
             ("folder-menu", |s| {
                 *s = fixtures::workspace_scene();
-                let key = s.workspace[0].key;
+                let key = s.workspace.reviews[0].key;
                 fixtures::file_session(s, key, session_style::SessionColor::Blue);
                 s.open_folder_menu(
                     "fixture-blue".into(),
@@ -300,7 +300,7 @@ fn spec() -> AppSpec<State> {
             }),
             ("sessions-menu", |s| {
                 *s = fixtures::workspace_scene();
-                let key = s.workspace[0].key;
+                let key = s.workspace.reviews[0].key;
                 fixtures::file_session(s, key, session_style::SessionColor::Blue);
                 s.open_session_menu(
                     session_style::SessionKey::Review(key),
@@ -310,7 +310,7 @@ fn spec() -> AppSpec<State> {
             ("sessions-grouped-light", |s| {
                 *s = fixtures::workspace_scene();
                 s.preferences.appearance = Appearance::Light;
-                let keys: Vec<u64> = s.workspace.iter().map(|e| e.key).collect();
+                let keys: Vec<u64> = s.workspace.reviews.iter().map(|e| e.key).collect();
                 for (index, key) in keys.into_iter().enumerate() {
                     let color = if index == 0 {
                         session_style::SessionColor::Violet
@@ -666,15 +666,15 @@ fn spec() -> AppSpec<State> {
                 s.history.focus_after_delete = false;
                 tx.focus("history-search", true);
             }
-            if s.review_blur_focus_after_enter {
-                s.review_blur_focus_after_enter = false;
+            if s.review.blur_focus_after_enter {
+                s.review.blur_focus_after_enter = false;
                 tx.blur();
             }
             let after = cursor(s);
             if before != after {
                 reveal_move(s, tx);
             }
-            if s.playing {
+            if s.review.playing {
                 tx.wake_after(std::time::Duration::from_millis(50));
             }
             changed
@@ -697,8 +697,8 @@ fn spec() -> AppSpec<State> {
                     || matches!(&key.key, rune::Key::Text(text) if text.eq_ignore_ascii_case("b"))
                     || tx.key_base() == Some('b'))
             {
-                if !s.analysis_settings_open
-                    && s.folder_editor.is_none()
+                if !s.review.settings_open
+                    && s.sessions.folder_editor.is_none()
                     && s.promotion_pending().is_none()
                     && !tx.key_repeat()
                 {
@@ -709,7 +709,7 @@ fn spec() -> AppSpec<State> {
             if (key.is_command('b') && !key.mods.shift && !key.mods.alt)
                 || rune_kit::shell::is_sidebar_toggle(key)
             {
-                s.session_drag = None;
+                s.sessions.drag = None;
                 s.sidebar.toggle();
                 return true;
             }

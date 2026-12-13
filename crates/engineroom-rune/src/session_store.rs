@@ -583,9 +583,9 @@ mod tests {
                 crate::session_style::InsertSide::Before,
             ),
         );
-        let order = state.session_order.clone();
+        let order = state.sessions.order.clone();
         let restored = roundtrip(&mut state);
-        assert_eq!(restored.session_order, order);
+        assert_eq!(restored.sessions.order, order);
         let filed = |key: u64| {
             restored
                 .play
@@ -653,7 +653,7 @@ mod tests {
     #[test]
     fn restores_fifteen_games_review_variations_selection_and_draft() {
         let mut s = State::fixture();
-        let key = s.active_workspace.expect("review");
+        let key = s.workspace.active.expect("review");
         s.activate_review(key);
         s.go_to(4);
         s.explore_candidate();
@@ -747,7 +747,7 @@ mod tests {
     #[test]
     fn restores_incomplete_analysis_as_resumable_not_completed() {
         let mut s = State::fixture();
-        s.activate_review(s.active_workspace.expect("review"));
+        s.activate_review(s.workspace.active.expect("review"));
         *s.real_result_mut() = None;
         *s.real_progress_mut() = Some((4, 17));
         s.bridge_error = None;
@@ -770,7 +770,7 @@ mod tests {
     #[test]
     fn closing_a_session_keeps_it_closed_after_reopening() {
         let mut s = State::fixture();
-        let review = s.active_workspace.expect("review");
+        let review = s.workspace.active.expect("review");
         s.open_play_setup();
         s.start_play();
         s.open_play_setup();
@@ -778,7 +778,7 @@ mod tests {
         s.close_play(1);
         s.close_review(review);
         let restored = roundtrip(&mut s);
-        assert!(restored.workspace.is_empty());
+        assert!(restored.workspace.reviews.is_empty());
         assert_eq!(restored.play.sessions.len(), 1);
         assert_eq!(restored.play.sessions[0].key, 2);
     }

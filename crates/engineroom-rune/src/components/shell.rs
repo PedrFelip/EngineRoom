@@ -48,7 +48,8 @@ fn sidebar_logo(dark: bool, wake: Option<&rune::Waker>) -> &'static rune::Image 
 /// clears the transient menu state; the kit restores focus to the trigger on close.
 fn session_menu(key: SessionKey, trigger: El, s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     let point = s
-        .session_menu
+        .sessions
+        .menu
         .filter(|(target, _)| *target == key)
         .map(|(_, press)| press);
     let menu_id = match key {
@@ -97,11 +98,12 @@ fn session_menu(key: SessionKey, trigger: El, s: &State, k: &Kit, layers: &mut V
 fn drag_session(s: &mut State, item: DragItem, drag: &mut Drag, tx: &mut rune::Tx) {
     match drag.phase {
         Phase::Move | Phase::Up
-            if !drag.cancelled() && (s.session_drag.is_some() || drag.dx.hypot(drag.dy) >= 6.0) =>
+            if !drag.cancelled()
+                && (s.sessions.drag.is_some() || drag.dx.hypot(drag.dy) >= 6.0) =>
         {
-            s.session_menu = None;
-            s.folder_menu = None;
-            let active = s.session_drag.get_or_insert(SessionDrag {
+            s.sessions.menu = None;
+            s.sessions.folder_menu = None;
+            let active = s.sessions.drag.get_or_insert(SessionDrag {
                 item: item.clone(),
                 point: drag.window_point(),
                 target: None,
@@ -111,7 +113,8 @@ fn drag_session(s: &mut State, item: DragItem, drag: &mut Drag, tx: &mut rune::T
             let [x, y] = drag.window_point();
             tx.element_at_in("sidebar-list", x, y, move |s: &mut State, picked, _| {
                 if !s
-                    .session_drag
+                    .sessions
+                    .drag
                     .as_ref()
                     .is_some_and(|drag| drag.item == item)
                 {
@@ -119,22 +122,22 @@ fn drag_session(s: &mut State, item: DragItem, drag: &mut Drag, tx: &mut rune::T
                 }
                 let target = picked.and_then(|picked| s.session_drop_target(&item, picked.path()));
                 if drop {
-                    s.session_drag = None;
+                    s.sessions.drag = None;
                     if let Some(target) = target {
                         s.apply_session_drop(item, target);
                     }
-                } else if let Some(drag) = &mut s.session_drag {
+                } else if let Some(drag) = &mut s.sessions.drag {
                     drag.target = target;
                 }
             });
         }
-        Phase::Down | Phase::Up => s.session_drag = None,
+        Phase::Down | Phase::Up => s.sessions.drag = None,
         Phase::Move => {}
     }
 }
 
 fn reorder_indicator(s: &State, item: &DragItem, k: &Kit) -> Option<El> {
-    let Some(SessionDropTarget::Reorder(target, side)) = s.session_drag.as_ref()?.target.as_ref()
+    let Some(SessionDropTarget::Reorder(target, side)) = s.sessions.drag.as_ref()?.target.as_ref()
     else {
         return None;
     };
@@ -165,7 +168,7 @@ fn review_row(
 ) -> El {
     debug_assert_eq!(status, s.render_status_for(entry));
     let key = entry.key;
-    let active = s.active_workspace == Some(key);
+    let active = s.workspace.active == Some(key);
     let (status, detail) = if active {
         if let Some((done, total)) = entry.data.real_progress {
             ("Analisando", format!("Analisando {done} de {total}"))
@@ -221,7 +224,8 @@ fn review_row(
     let session_key = SessionKey::Review(key);
     let drag_item = DragItem::Session(session_key);
     let dragging = s
-        .session_drag
+        .sessions
+        .drag
         .as_ref()
         .is_some_and(|drag| drag.item == drag_item);
     let row = item
@@ -282,7 +286,8 @@ fn play_row(
     let session_key = SessionKey::Play(key);
     let drag_item = DragItem::Session(session_key);
     let dragging = s
-        .session_drag
+        .sessions
+        .drag
         .as_ref()
         .is_some_and(|drag| drag.item == drag_item);
     let row = SidebarRow::new(&title)
@@ -338,7 +343,7 @@ fn group_rows(
         .map(|slot| match slot {
             SessionEntry::Review(slot) => {
                 let entry = slot
-                    .get(&s.workspace)
+                    .get(&s.workspace.reviews)
                     .expect("group slot index comes from this workspace");
                 review_row(s, entry, slot.status(), folder, k, layers)
             }
@@ -415,7 +420,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     };
     shell = shell.section(
         SidebarSection::new(SESSIONS_TITLE)
-            .count(s.workspace.len() + s.play.sessions.len())
+            .count(s.workspace.reviews.len() + s.play.sessions.len())
             .action(
                 row().focus_group().child(
                     IconButton::new(&icons::PLUS)
@@ -440,7 +445,8 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
             let menu_id = id.clone();
             let drag_item = DragItem::Folder(id.clone());
             let is_source = s
-                .session_drag
+                .sessions
+                .drag
                 .as_ref()
                 .is_some_and(|drag| drag.item == drag_item);
             let drag_source = drag_item.clone();
@@ -513,6 +519,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 })
                 .role("button");
             let point = s
+                .sessions
                 .folder_menu
                 .as_ref()
                 .filter(|(id, _)| id == &folder.id)
@@ -534,12 +541,12 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                                 .description("Mantém as sessões abertas")
                                 .on_select(move |s: &mut State| s.delete_folder(&delete_id)),
                         )
-                        .on_close(|s: &mut State| s.folder_menu = None)
+                        .on_close(|s: &mut State| s.sessions.folder_menu = None)
                 } else {
                     menu
                 };
             let header = menu.build(k, layers).focus_group();
-            let hovered = s.session_drag.as_ref().is_some_and(|drag| {
+            let hovered = s.sessions.drag.as_ref().is_some_and(|drag| {
                 matches!(&drag.target, Some(SessionDropTarget::Folder(id)) if id == &folder.id)
             });
             let mut section = col()
@@ -579,14 +586,16 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
             shell = shell.child(section.children(reorder_indicator(s, &drag_item, k)));
         } else {
             let dragging = s
-                .session_drag
+                .sessions
+                .drag
                 .as_ref()
                 .is_some_and(|drag| matches!(drag.item, DragItem::Session(_)));
             if group.entries.is_empty() && !s.preferences.sessions.folders.is_empty() && !dragging {
                 continue;
             }
             let hovered = s
-                .session_drag
+                .sessions
+                .drag
                 .as_ref()
                 .is_some_and(|drag| drag.target == Some(SessionDropTarget::Unfiled));
             let mut rows = col()
@@ -720,10 +729,11 @@ pub fn view(
     k: &Kit,
     layers: &mut Vec<El>,
 ) -> El {
-    if let Some(drag) = &s.session_drag
+    if let Some(drag) = &s.sessions.drag
         && let Some((title, glyph)) = match &drag.item {
             DragItem::Session(SessionKey::Review(key)) => s
                 .workspace
+                .reviews
                 .iter()
                 .find(|entry| entry.key == *key)
                 .map(|entry| (entry.title.clone(), &icons::SESSION)),
@@ -931,21 +941,21 @@ pub fn view(
 }
 
 fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
-    let Some(editor) = &s.folder_editor else {
+    let Some(editor) = &s.sessions.folder_editor else {
         return;
     };
-    let trimmed = s.folder_name.text.trim();
+    let trimmed = s.sessions.folder_name.text.trim();
     let valid = !trimmed.is_empty() && trimmed.chars().count() <= 80;
     let mut content = col()
         .gap(16.0)
         .padding(20.0)
         .child(ui::label("Nome", 12.0, k.c.text_muted))
         .child(
-            TextInput::new(&s.folder_name)
+            TextInput::new(&s.sessions.folder_name)
                 .label("Nome da pasta")
                 .placeholder("Ex.: Aberturas")
                 .width(None)
-                .on_edit(|s: &mut State| &mut s.folder_name)
+                .on_edit(|s: &mut State| &mut s.sessions.folder_name)
                 .build(k)
                 .key("folder-name"),
         );
@@ -984,7 +994,7 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
             .help(color.label())
             .focusable(true)
             .on_press(move |s: &mut State| {
-                if let Some(editor) = &mut s.folder_editor {
+                if let Some(editor) = &mut s.sessions.folder_editor {
                     editor.color = color;
                 }
             })
@@ -1013,7 +1023,7 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
             .child(
                 Button::new("Cancelar")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut State| s.folder_editor = None)
+                    .on_press(|s: &mut State| s.sessions.folder_editor = None)
                     .build(k),
             )
             .child(
@@ -1036,7 +1046,7 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
     .open(true)
     .width(400.0)
     .fit()
-    .on_close(|s: &mut State| s.folder_editor = None)
+    .on_close(|s: &mut State| s.sessions.folder_editor = None)
     .child(content)
     .build(k, layers);
 }
@@ -1083,7 +1093,7 @@ mod tests {
         let kit = crate::theme::kit(crate::state::Appearance::Dark);
         for (sessions, folders) in [(12, 4), (128, 16), (512, 64)] {
             let mut state = State::fixture();
-            let config = state.workspace[0].config.clone();
+            let config = state.workspace.reviews[0].config.clone();
             state.preferences.sessions.folders = (0..folders)
                 .map(|i| SessionFolder {
                     id: format!("bench-{i}"),
@@ -1091,22 +1101,23 @@ mod tests {
                     color: SessionColor::Blue,
                 })
                 .collect();
-            while state.workspace.len() < sessions {
+            while state.workspace.reviews.len() < sessions {
                 state.register_review(config.clone());
             }
-            for (i, entry) in state.workspace.iter_mut().enumerate() {
+            for (i, entry) in state.workspace.reviews.iter_mut().enumerate() {
                 entry.folder_id = Some(format!("bench-{}", i % folders));
             }
-            state.session_order = state
+            state.sessions.order = state
                 .workspace
+                .reviews
                 .iter()
                 .rev()
                 .map(|entry| SessionKey::Review(entry.key))
                 .collect();
-            let source = DragItem::Session(SessionKey::Review(state.workspace[0].key));
+            let source = DragItem::Session(SessionKey::Review(state.workspace.reviews[0].key));
             let target = format!(
                 "session-folder-bench-0/session-{}",
-                state.workspace[folders].key
+                state.workspace.reviews[folders].key
             );
             assert!(state.session_drop_target(&source, &target).is_some());
             let grouping = nanos_per_call(200, || {
@@ -1207,9 +1218,9 @@ mod tests {
             },
         );
         rt.state = State::fixture();
-        let key = rt.state.workspace[0].key;
+        let key = rt.state.workspace.reviews[0].key;
         rt.state.edit_folder(None, None);
-        rt.state.folder_name.replace_text("Aberturas");
+        rt.state.sessions.folder_name.replace_text("Aberturas");
         rt.state.save_folder();
         settle(&mut rt);
         let (x, y) = rt.find(&format!("session-{key}")).expect("session row");
@@ -1217,7 +1228,7 @@ mod tests {
         rt.secondary_up(x, y);
         settle(&mut rt);
         assert_eq!(
-            rt.state.session_menu.map(|(target, _)| target),
+            rt.state.sessions.menu.map(|(target, _)| target),
             Some(SessionKey::Review(key))
         );
         assert!(
@@ -1258,7 +1269,7 @@ mod tests {
             "the folder is named on the session row"
         );
         assert_eq!(
-            rt.state.session_menu, None,
+            rt.state.sessions.menu, None,
             "moving to a folder closes the menu"
         );
     }
@@ -1297,17 +1308,20 @@ mod tests {
 
         key(&mut rt, Key::Function(10), true);
         assert_eq!(
-            rt.state.session_menu.map(|(target, _)| target),
+            rt.state.sessions.menu.map(|(target, _)| target),
             Some(SessionKey::Review(1))
         );
         key(&mut rt, Key::Escape, false);
-        assert_eq!(rt.state.session_menu, None);
+        assert_eq!(rt.state.sessions.menu, None);
         assert_eq!(focused(&rt).as_deref(), Some("session-1"), "focus returns");
 
         key(&mut rt, Key::ContextMenu, false);
-        assert!(rt.state.session_menu.is_some(), "the Menu key opens it too");
+        assert!(
+            rt.state.sessions.menu.is_some(),
+            "the Menu key opens it too"
+        );
         key(&mut rt, Key::Escape, false);
-        assert_eq!(rt.state.session_menu, None);
+        assert_eq!(rt.state.sessions.menu, None);
     }
     #[test]
     fn folder_editor_creates_renames_collapses_and_deletes_without_closing_sessions() {
@@ -1323,14 +1337,14 @@ mod tests {
         tap(&mut rt, "new-folder");
         settle(&mut rt);
         assert!(rt.find("folder-name").is_some());
-        rt.state.folder_name.replace_text("Aberturas");
+        rt.state.sessions.folder_name.replace_text("Aberturas");
         rt.invalidate();
         settle(&mut rt);
         tap(&mut rt, "folder-color-green");
         tap(&mut rt, "save-folder");
         settle(&mut rt);
         let id = rt.state.preferences.sessions.folders[0].id.clone();
-        let key = rt.state.workspace[0].key;
+        let key = rt.state.workspace.reviews[0].key;
         rt.state
             .move_session(SessionKey::Review(key), Some(id.clone()));
         rt.state.toggle_folder(id.clone());
@@ -1339,7 +1353,7 @@ mod tests {
         assert!(rt.find(&format!("session-{key}")).is_none());
         choose_folder_action(&mut rt, &id, "Editar pasta…");
         settle(&mut rt);
-        rt.state.folder_name.replace_text("Estudos");
+        rt.state.sessions.folder_name.replace_text("Estudos");
         rt.invalidate();
         settle(&mut rt);
         tap(&mut rt, "save-folder");
@@ -1374,7 +1388,7 @@ mod tests {
         );
         rt.state = State::fixture();
         rt.set_tab_visits_controls(true);
-        let session = rt.state.workspace[0].key;
+        let session = rt.state.workspace.reviews[0].key;
         crate::fixtures::file_session(
             &mut rt.state,
             session,
@@ -1397,11 +1411,15 @@ mod tests {
         );
         key(&mut rt, Key::Function(10), true);
         assert_eq!(
-            rt.state.folder_menu.as_ref().map(|(id, _)| id.as_str()),
+            rt.state
+                .sessions
+                .folder_menu
+                .as_ref()
+                .map(|(id, _)| id.as_str()),
             Some("fixture-blue")
         );
         key(&mut rt, Key::Escape, false);
-        assert!(rt.state.folder_menu.is_none());
+        assert!(rt.state.sessions.folder_menu.is_none());
         assert_eq!(focused(&rt).as_deref(), Some("folder-toggle-fixture-blue"));
         key(&mut rt, Key::Enter, false);
         assert!(
@@ -1420,17 +1438,17 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_move(x + 10.0, y);
         settle(rt);
-        assert!(rt.state.session_drag.is_some());
+        assert!(rt.state.sessions.drag.is_some());
     }
 
     fn drop_on(rt: &mut Runtime<State>, target: &str) {
         let (x, y) = rt.find(target).expect("drop target");
         rt.pointer_move(x, y);
         settle(rt);
-        assert!(rt.state.session_drag.as_ref().unwrap().target.is_some());
+        assert!(rt.state.sessions.drag.as_ref().unwrap().target.is_some());
         rt.pointer_up(x, y);
         settle(rt);
-        assert!(rt.state.session_drag.is_none());
+        assert!(rt.state.sessions.drag.is_none());
     }
 
     #[test]
@@ -1443,14 +1461,14 @@ mod tests {
             },
         );
         rt.state = crate::fixtures::workspace_scene();
-        let first = rt.state.workspace[0].key;
-        let second = rt.state.workspace[1].key;
+        let first = rt.state.workspace.reviews[0].key;
+        let second = rt.state.workspace.reviews[1].key;
         crate::fixtures::file_session(&mut rt.state, first, SessionColor::Blue);
         crate::fixtures::file_session(&mut rt.state, second, SessionColor::Amber);
         rt.state
             .move_session(SessionKey::Review(second), Some("fixture-blue".into()));
         rt.state.toggle_folder("fixture-amber".into());
-        let active = rt.state.active_workspace;
+        let active = rt.state.workspace.active;
         let blue = "folder-toggle-fixture-blue";
         let amber = "folder-toggle-fixture-amber";
         let first_row = format!("session-{first}");
@@ -1488,14 +1506,14 @@ mod tests {
         begin_drag(&mut rt, &first_row);
         drop_on(&mut rt, &second_row);
         assert!(rt.find(&second_row).unwrap().1 < rt.find(&first_row).unwrap().1);
-        assert_eq!(rt.state.active_workspace, active);
-        assert_eq!(rt.state.workspace[0].key, first);
-        assert_eq!(rt.state.workspace[1].key, second);
+        assert_eq!(rt.state.workspace.active, active);
+        assert_eq!(rt.state.workspace.reviews[0].key, first);
+        assert_eq!(rt.state.workspace.reviews[1].key, second);
 
         begin_drag(&mut rt, &first_row);
         drop_on(&mut rt, &second_row);
         assert!(rt.find(&first_row).unwrap().1 < rt.find(&second_row).unwrap().1);
-        assert_eq!(rt.state.active_workspace, active);
+        assert_eq!(rt.state.workspace.active, active);
     }
 
     #[test]
@@ -1508,8 +1526,8 @@ mod tests {
             },
         );
         rt.state = crate::fixtures::workspace_scene();
-        let first = rt.state.workspace[0].key;
-        let second = rt.state.workspace[1].key;
+        let first = rt.state.workspace.reviews[0].key;
+        let second = rt.state.workspace.reviews[1].key;
         crate::fixtures::file_session(
             &mut rt.state,
             first,
@@ -1521,8 +1539,14 @@ mod tests {
             crate::session_style::SessionColor::Amber,
         );
         rt.state.toggle_folder("fixture-blue".into());
-        let original: Vec<_> = rt.state.workspace.iter().map(|entry| entry.key).collect();
-        let active = rt.state.active_workspace;
+        let original: Vec<_> = rt
+            .state
+            .workspace
+            .reviews
+            .iter()
+            .map(|entry| entry.key)
+            .collect();
+        let active = rt.state.workspace.active;
         settle(&mut rt);
         begin_drag(&mut rt, &format!("session-{second}"));
         drop_on(&mut rt, "folder-toggle-fixture-blue");
@@ -1541,7 +1565,7 @@ mod tests {
                 .contains("fixture-blue")
         );
         assert_eq!(
-            rt.state.active_workspace, active,
+            rt.state.workspace.active, active,
             "dragging must not navigate or restart analysis"
         );
         begin_drag(&mut rt, &format!("session-{second}"));
@@ -1563,6 +1587,7 @@ mod tests {
         assert_eq!(
             rt.state
                 .workspace
+                .reviews
                 .iter()
                 .map(|entry| entry.key)
                 .collect::<Vec<_>>(),
@@ -1580,7 +1605,7 @@ mod tests {
             },
         );
         rt.state = crate::fixtures::workspace_scene();
-        let session = rt.state.workspace[1].key;
+        let session = rt.state.workspace.reviews[1].key;
         crate::fixtures::file_session(
             &mut rt.state,
             session,
@@ -1589,7 +1614,7 @@ mod tests {
         settle(&mut rt);
         begin_drag(&mut rt, &format!("session-{session}"));
         key(&mut rt, Key::Escape, false);
-        assert!(rt.state.session_drag.is_none());
+        assert!(rt.state.sessions.drag.is_none());
         assert_eq!(
             rt.state
                 .session_folder(SessionKey::Review(session))
@@ -1601,7 +1626,7 @@ mod tests {
         rt.pointer_move(1100.0, 100.0);
         rt.pointer_up(1100.0, 100.0);
         settle(&mut rt);
-        assert!(rt.state.session_drag.is_none());
+        assert!(rt.state.sessions.drag.is_none());
         assert_eq!(
             rt.state
                 .session_folder(SessionKey::Review(session))
@@ -1611,8 +1636,8 @@ mod tests {
         );
         tap(&mut rt, &format!("session-{session}"));
         settle(&mut rt);
-        assert_eq!(rt.state.active_workspace, Some(session));
-        assert!(rt.state.session_drag.is_none());
+        assert_eq!(rt.state.workspace.active, Some(session));
+        assert!(rt.state.sessions.drag.is_none());
     }
 
     #[test]
@@ -1625,8 +1650,8 @@ mod tests {
             },
         );
         rt.state = crate::fixtures::workspace_scene();
-        let first = rt.state.workspace[0].key;
-        let second = rt.state.workspace[1].key;
+        let first = rt.state.workspace.reviews[0].key;
+        let second = rt.state.workspace.reviews[1].key;
         crate::fixtures::file_session(&mut rt.state, first, SessionColor::Blue);
         crate::fixtures::file_session(&mut rt.state, second, SessionColor::Amber);
         settle(&mut rt);
@@ -1639,18 +1664,23 @@ mod tests {
         rt.pointer_down(sx, sy);
         rt.pointer_move(tx, ty);
         settle(&mut rt);
-        assert!(rt.state.session_drag.as_ref().unwrap().target.is_some());
+        assert!(rt.state.sessions.drag.as_ref().unwrap().target.is_some());
 
         // Returning within the 6px start hysteresis must still update the active drag.
         rt.pointer_move(sx + 2.0, sy + 1.0);
         settle(&mut rt);
-        let active = rt.state.session_drag.as_ref().expect("drag remains active");
+        let active = rt
+            .state
+            .sessions
+            .drag
+            .as_ref()
+            .expect("drag remains active");
         assert_eq!(active.point, [sx + 2.0, sy + 1.0]);
         assert_eq!(active.target, None);
 
         rt.pointer_up(sx + 2.0, sy + 1.0);
         settle(&mut rt);
-        assert!(rt.state.session_drag.is_none());
+        assert!(rt.state.sessions.drag.is_none());
         assert_eq!(
             rt.state
                 .session_folder(SessionKey::Review(second))
@@ -1690,7 +1720,7 @@ mod tests {
         rt.secondary_up(x, y);
         settle(&mut rt);
         assert_eq!(
-            rt.state.session_menu.map(|(target, _)| target),
+            rt.state.sessions.menu.map(|(target, _)| target),
             Some(SessionKey::Play(key))
         );
         let (x, y) = rt
@@ -1708,7 +1738,7 @@ mod tests {
         rt.pointer_up(x, y);
         settle(&mut rt);
         assert!(rt.state.session_folder(SessionKey::Play(key)).is_none());
-        assert_eq!(rt.state.session_menu, None);
+        assert_eq!(rt.state.sessions.menu, None);
         assert!(rt.find(&row).is_some(), "moving a game keeps it open");
 
         let (x, y) = rt.find(&row).expect("game row");

@@ -39,7 +39,7 @@ pub fn current(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
             "Feedback indisponível para esta posição."
         } else if s.active_variation().is_some() && !s.preferences.live_engine {
             "Ative Linhas para analisar este lance."
-        } else if s.active_variation().is_some() && s.playing {
+        } else if s.active_variation().is_some() && s.review.playing {
             "Feedback disponível ao pausar e selecionar o lance."
         } else if s.active_variation().is_some() && s.live_running() {
             "Analisando o lance…"

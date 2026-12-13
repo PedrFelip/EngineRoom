@@ -504,7 +504,7 @@ fn candidates_play_legal_variations_without_changing_the_mainline() {
         rt.state.variations()[i].cursor,
         rt.state.variations()[i].len()
     );
-    assert!(!rt.state.playing);
+    assert!(!rt.state.review.playing);
     assert_eq!(rt.state.game().board(8), original);
     tap(&mut rt, "return-mainline");
     assert!(rt.state.active_variation().is_none());
@@ -543,7 +543,7 @@ fn variation_moves_navigate_directly_and_restore_their_origin() {
     assert_eq!(rt.state.active_variation(), Some(index));
     assert_eq!(rt.state.variations()[index].cursor, 1);
     assert_eq!(rt.state.ply(), 8);
-    assert!(!rt.state.playing);
+    assert!(!rt.state.review.playing);
     tap(&mut rt, "return-mainline");
     assert_eq!(rt.state.ply(), 8);
     assert_eq!(rt.state.active_variation(), None);
@@ -592,15 +592,15 @@ fn playback_waits_for_feedback_but_manual_navigation_remains_available() {
     state.click_square(36);
     let i = state.active_variation().unwrap();
     state.first();
-    state.playing = true;
-    state.next_step = 0.0;
+    state.review.playing = true;
+    state.review.next_step = 0.0;
     *state.live_running_mut() = true;
     state.preferences.live_engine = true;
     assert!(!state.tick(1.0));
     assert_eq!(state.variations()[i].cursor, 0);
     state.next();
     assert_eq!(state.variations()[i].cursor, 1);
-    assert!(!state.playing);
+    assert!(!state.review.playing);
 }
 #[test]
 fn board_squares_accept_keyboard_activation() {
@@ -878,7 +878,7 @@ fn toggling_review_panels_keeps_the_active_variation() {
     tap(&mut rt, "move-8");
     tap(&mut rt, "review-tabs/segment1");
     rt.state.explore_candidate();
-    rt.state.playing = false;
+    rt.state.review.playing = false;
     let active = rt
         .state
         .active_variation()
@@ -1090,24 +1090,24 @@ fn production_starts_without_sample_or_synthetic_analysis() {
     let state = State::default();
     assert!(state.game().moves.is_empty());
     assert!(state.real_result().is_none());
-    assert!(state.workspace.is_empty());
+    assert!(state.workspace.reviews.is_empty());
     assert!(state.candidates().is_empty());
 }
 
 #[test]
 fn workspace_switch_restores_board_variations_and_result_without_losing_other_reviews() {
     let mut state = State::fixture();
-    let first = state.workspace[0].key;
+    let first = state.workspace.reviews[0].key;
     state.go_to(8);
     state.explore_candidate();
-    state.playing = false;
+    state.review.playing = false;
     let variations = state.variations().len();
     state.page = Page::Review;
     state.navigate(Page::Home);
     state.import.pgn.replace_text("1. d4 d5 2. c4 e6 *");
     state.prepare();
     state.start_review();
-    let second = state.active_workspace.unwrap();
+    let second = state.workspace.active.unwrap();
     assert_ne!(first, second);
     state.go_to(3);
     *state.flipped_mut() = true;
@@ -1121,9 +1121,9 @@ fn workspace_switch_restores_board_variations_and_result_without_losing_other_re
     assert!(state.flipped());
     assert_eq!(state.game().moves.len(), 4);
     state.close_review(first);
-    assert_eq!(state.active_workspace, Some(second));
+    assert_eq!(state.workspace.active, Some(second));
     state.close_review(second);
-    assert!(state.workspace.is_empty());
+    assert!(state.workspace.reviews.is_empty());
     assert!(state.real_result().is_none());
     assert_eq!(state.page, Page::Home);
 }
@@ -1140,7 +1140,7 @@ fn production_ui_has_no_demo_controls_and_session_close_is_keyboard_accessible()
     }
     assert!(rt.presented("close-session-1").is_some());
     tap(&mut rt, "close-session-1");
-    assert!(rt.state.workspace.is_empty());
+    assert!(rt.state.workspace.reviews.is_empty());
     assert_eq!(rt.state.page, Page::Home);
 }
 
@@ -1155,7 +1155,7 @@ fn session_close_requires_explicit_keyboard_activation() {
         });
         rt.frame(1.0 / 60.0);
         assert_eq!(
-            rt.state.workspace.len(),
+            rt.state.workspace.reviews.len(),
             1,
             "focusing an action must not close the review"
         );
@@ -1169,7 +1169,7 @@ fn session_close_requires_explicit_keyboard_activation() {
                 mods: Default::default(),
             });
             rt.frame(1.0 / 60.0);
-            assert!(rt.state.workspace.is_empty());
+            assert!(rt.state.workspace.reviews.is_empty());
             return;
         }
     }
@@ -1276,7 +1276,7 @@ fn review_shortcuts_work_from_inspector_and_respect_dialogs() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.ply(), rt.state.game().moves.len());
     tap(&mut rt, "review-settings");
-    assert!(rt.state.analysis_settings_open);
+    assert!(rt.state.review.settings_open);
     let ply = rt.state.ply();
     rt.key(key(rune::Key::Left));
     rt.frame(1.0 / 60.0);

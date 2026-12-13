@@ -97,7 +97,7 @@ pub fn view(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
                 })
                 .on_press(move |s: &mut State| {
                     *s.selected_candidate_mut() = i;
-                    s.playing = false;
+                    s.review.playing = false;
                 }),
         );
     }
@@ -283,10 +283,10 @@ pub fn dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
             k,
         ));
     Dialog::new("review-settings", "Análise na revisão")
-        .open(s.analysis_settings_open)
+        .open(s.review.settings_open)
         .width(560.0)
         .fit()
-        .on_close(|s: &mut State| s.analysis_settings_open = false)
+        .on_close(|s: &mut State| s.review.settings_open = false)
         .child(
             col()
                 .key("review-settings-scroll")

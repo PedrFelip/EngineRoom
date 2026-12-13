@@ -50,14 +50,19 @@ impl State {
     pub(crate) fn workspace_document(&self) -> Document {
         Document {
             version: 1,
-            reviews: self.workspace.iter().map(|v| v.persisted()).collect(),
+            reviews: self
+                .workspace
+                .reviews
+                .iter()
+                .map(|v| v.persisted())
+                .collect(),
             plays: self.play.sessions.iter().map(SavedPlay::capture).collect(),
-            active_review: self.active_workspace,
+            active_review: self.workspace.active,
             active_play: self.play.active,
             page: self.page,
             previous_page: self.previous_page,
             section: self.section,
-            session_order: self.session_order.clone(),
+            session_order: self.sessions.order.clone(),
             pgn: self.import.pgn.text.clone(),
             import_source: self.import.source,
             profile: self.profile(),
@@ -82,13 +87,19 @@ impl State {
             plays,
             draft,
         } = restored;
-        self.workspace = reviews;
+        self.workspace.reviews = reviews;
         self.play.sessions = plays;
-        self.session_order = d.session_order.clone();
+        self.sessions.order = d.session_order.clone();
         self.normalize_session_order();
-        self.next_workspace_key = self.workspace.iter().map(|v| v.key).max().unwrap_or(0);
+        self.workspace.next_key = self
+            .workspace
+            .reviews
+            .iter()
+            .map(|v| v.key)
+            .max()
+            .unwrap_or(0);
         self.play.next_key = self.play.sessions.iter().map(|v| v.key).max().unwrap_or(0);
-        self.active_workspace = None;
+        self.workspace.active = None;
         self.play.active = None;
         self.page = Page::Home;
         if let Some(key) = d.active_play {
@@ -115,9 +126,9 @@ impl State {
             .clamp(crate::play::MIN_ELO, crate::play::MAX_ELO);
         self.play.side = d.play_side;
         self.import.source = d.import_source;
-        self.default_profile = d.profile;
-        self.default_depth = d.depth.clamp(1, 128);
-        self.default_manual_time = d.manual_time;
+        self.workspace.default_profile = d.profile;
+        self.workspace.default_depth = d.depth.clamp(1, 128);
+        self.workspace.default_manual_time = d.manual_time;
         self.sidebar.set_open(d.sidebar.0);
         self.sidebar.set_width(d.sidebar.1);
         self.review_sidebar.set_open(d.inspector.0);
@@ -125,25 +136,25 @@ impl State {
         self.section = d.section;
         self.previous_page = d.previous_page;
         if let Some(game) = draft {
-            let flipped = self.draft.flipped;
-            self.draft = crate::state::ReviewData {
+            let flipped = self.workspace.draft.flipped;
+            self.workspace.draft = crate::state::ReviewData {
                 game,
                 flipped,
                 ..crate::state::ReviewData::default()
             };
         }
-        if self.previous_page == Page::Review && self.active_workspace.is_none() {
+        if self.previous_page == Page::Review && self.workspace.active.is_none() {
             self.previous_page = Page::Home;
         }
         self.page = match d.page {
-            Page::Review if self.active_workspace.is_none() => Page::Home,
+            Page::Review if self.workspace.active.is_none() => Page::Home,
             page => page,
         };
         if self.page != Page::Review && self.page != Page::Play {
             // The draft was just replaced above (or is empty); review
             // selections stay in their entries for when Review reopens.
-            self.draft.promotion_pending = None;
-            self.draft.selected_square = None;
+            self.workspace.draft.promotion_pending = None;
+            self.workspace.draft.selected_square = None;
         }
     }
     pub fn poll_startup(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
@@ -249,7 +260,7 @@ impl State {
             value.hash(&mut hash);
         }
         self.import.pgn.signature_hash().hash(&mut hash);
-        self.session_order.hash(&mut hash);
+        self.sessions.order.hash(&mut hash);
         (
             &self.history.filter.text,
             &self.import.chess.username.text,
@@ -260,16 +271,16 @@ impl State {
         )
             .hash(&mut hash);
         (
-            self.active_workspace,
+            self.workspace.active,
             self.play.active,
             self.data().ply,
             self.flipped(),
             self.compact_panel(),
             self.depth(),
             self.manual_time(),
-            self.default_profile as u8,
-            self.default_depth,
-            self.default_manual_time,
+            self.workspace.default_profile as u8,
+            self.workspace.default_depth,
+            self.workspace.default_manual_time,
             self.data().real_result.is_some(),
             self.data().real_progress,
         )
@@ -292,12 +303,12 @@ impl State {
         // Every entry hashes its own data, active or not, so background
         // progress/cursor changes dirty the checkpoint exactly like
         // visible ones when they are selected.
-        for entry in &self.workspace {
+        for entry in &self.workspace.reviews {
             entry.folder_id.hash(&mut hash);
             entry.checkpoint_hash(&mut hash);
         }
-        if self.active_workspace.is_none() {
-            self.draft.checkpoint_hash(&mut hash);
+        if self.workspace.active.is_none() {
+            self.workspace.draft.checkpoint_hash(&mut hash);
         }
         for entry in &self.play.sessions {
             (
@@ -405,22 +416,26 @@ mod revision_tests {
     #[test]
     fn signature_observes_session_order_and_folder_changes() {
         let mut state = crate::fixtures::workspace_scene();
-        assert!(state.workspace.len() >= 2, "scene needs two reviews");
+        assert!(
+            state.workspace.reviews.len() >= 2,
+            "scene needs two reviews"
+        );
         let before = state.workspace_signature();
-        state.session_order.reverse();
+        state.sessions.order.reverse();
         assert_ne!(before, state.workspace_signature());
-        state.session_order.reverse();
+        state.sessions.order.reverse();
         assert_eq!(before, state.workspace_signature());
 
-        let active = state.active_workspace;
+        let active = state.workspace.active;
         let inactive = state
             .workspace
+            .reviews
             .iter()
             .position(|entry| Some(entry.key) != active)
             .expect("an inactive review");
-        state.workspace[inactive].folder_id = Some("folder-1".into());
+        state.workspace.reviews[inactive].folder_id = Some("folder-1".into());
         assert_ne!(before, state.workspace_signature());
-        state.workspace[inactive].folder_id = None;
+        state.workspace.reviews[inactive].folder_id = None;
         assert_eq!(before, state.workspace_signature());
     }
 

@@ -1,0 +1,49 @@
+//! Sidebar organization shared by reviews and matches: order, folders,
+//! drag and context menus. Session data itself stays with its owner.
+use crate::session_style::{FolderEditor, SessionDrag, SessionKey};
+use rune::{PointerPress, TextEdit};
+
+pub struct SessionSidebar {
+    /// Global visual order of reviews and games across every folder.
+    /// Folder membership lives on each session; moves and closes prune this list.
+    pub order: Vec<SessionKey>,
+    pub drag: Option<SessionDrag>,
+    /// Secondary-press target for the sidebar's context menu: session key and anchor point.
+    pub menu: Option<(SessionKey, PointerPress)>,
+    pub folder_menu: Option<(String, PointerPress)>,
+    pub folder_editor: Option<FolderEditor>,
+    pub folder_name: TextEdit,
+}
+
+impl Default for SessionSidebar {
+    fn default() -> Self {
+        Self {
+            order: Vec::new(),
+            drag: None,
+            menu: None,
+            folder_menu: None,
+            folder_editor: None,
+            folder_name: TextEdit::new(""),
+        }
+    }
+}
+
+impl SessionSidebar {
+    /// Closes every transient sidebar overlay (navigation, selection).
+    pub(crate) fn dismiss(&mut self) {
+        self.drag = None;
+        self.menu = None;
+        self.folder_editor = None;
+        self.folder_menu = None;
+    }
+    /// Ends a drag of `key`, if one is in progress.
+    pub(crate) fn cancel_drag_of(&mut self, key: SessionKey) {
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.item == crate::session_style::DragItem::Session(key))
+        {
+            self.drag = None;
+        }
+    }
+}

@@ -25,19 +25,19 @@ fn progress_envelope(session: &str, sequence: u64, completed: usize) -> Envelope
 #[test]
 fn background_sessions_receive_events_without_changing_visible_workspace() {
     let mut state = crate::fixtures::workspace_scene();
-    let first = state.active_workspace.expect("fixture has a workspace");
+    let first = state.workspace.active.expect("fixture has a workspace");
     state.session_mut().open("first".into());
     *state.real_progress_mut() = Some((0, 10));
     state.navigate(Page::Home);
-    let config = state.workspace[0].config.clone();
+    let config = state.workspace.reviews[0].config.clone();
     state.data_mut().session = Default::default();
     state.register_review(config);
-    let second = state.active_workspace.expect("second workspace exists");
+    let second = state.workspace.active.expect("second workspace exists");
     state.session_mut().open("second".into());
     *state.real_progress_mut() = Some((1, 10));
     state.page = Page::Review;
     assert!(state.apply_review_envelope(progress_envelope("first", 1, 4)));
-    assert_eq!(state.active_workspace, Some(second));
+    assert_eq!(state.workspace.active, Some(second));
     assert_eq!(state.real_progress(), Some((1, 10)));
     state.activate_review(first);
     assert_eq!(state.session().id(), Some("first"));
@@ -50,13 +50,13 @@ fn background_sessions_receive_events_without_changing_visible_workspace() {
 #[test]
 fn events_on_home_update_snapshot_and_keep_sequence_order() {
     let mut state = crate::fixtures::workspace_scene();
-    let key = state.active_workspace.expect("fixture has a workspace");
+    let key = state.workspace.active.expect("fixture has a workspace");
     state.session_mut().open("background".into());
     state.navigate(Page::Home);
     assert!(state.apply_review_envelope(progress_envelope("background", 2, 6)));
     assert!(state.apply_review_envelope(progress_envelope("background", 1, 2)));
     assert_eq!(state.page, Page::Home);
-    assert!(state.active_workspace.is_none());
+    assert!(state.workspace.active.is_none());
     state.activate_review(key);
     assert_eq!(state.real_progress(), Some((6, 10)));
 }
@@ -64,7 +64,7 @@ fn events_on_home_update_snapshot_and_keep_sequence_order() {
 #[test]
 fn review_promotion_survives_switching_sessions_and_settings() {
     let mut state = crate::fixtures::workspace_scene();
-    let first = state.active_workspace.expect("review");
+    let first = state.workspace.active.expect("review");
     *state.promotion_pending_mut() = Some((8, 0));
     *state.selected_square_mut() = Some(8);
     state.navigate(Page::Settings);

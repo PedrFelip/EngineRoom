@@ -108,7 +108,7 @@ impl State {
         }
         let flipped = self.flipped();
         self.clear_active_review();
-        self.draft = super::ReviewData {
+        self.workspace.draft = super::ReviewData {
             game,
             flipped,
             ..Default::default()

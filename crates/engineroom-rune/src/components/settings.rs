@@ -175,12 +175,12 @@ fn analysis(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
         .label("Linhas candidatas")
         .width(140.0)
         .current(Some(&line))
-        .open(s.select_open)
-        .on_toggle(|s: &mut State| s.select_open = !s.select_open)
-        .on_close(|s: &mut State| s.select_open = false)
+        .open(s.review.select_open)
+        .on_toggle(|s: &mut State| s.review.select_open = !s.review.select_open)
+        .on_close(|s: &mut State| s.review.select_open = false)
         .on_choose(|s: &mut State, v, _| {
             s.preferences.lines = v.parse().unwrap_or(1);
-            s.select_open = false;
+            s.review.select_open = false;
         })
         .build(k, layers);
     col()
@@ -582,7 +582,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
             2 => SettingsSection::Storage,
             _ => SettingsSection::About,
         };
-        s.select_open = false;
+        s.review.select_open = false;
         if index == 2 {
             s.refresh_storage();
         }

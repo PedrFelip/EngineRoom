@@ -7,7 +7,7 @@
 use super::{Page, State};
 use crate::{
     play::{Match, PlaySession, Side},
-    session_style::{DragItem, SessionKey},
+    session_style::SessionKey,
 };
 use shakmaty::Color;
 impl State {
@@ -53,7 +53,7 @@ impl State {
             self.play.show_feedback
         };
         self.play.sessions.push(PlaySession::new(key, game));
-        self.session_order.push(SessionKey::Play(key));
+        self.sessions.order.push(SessionKey::Play(key));
         self.play.active = Some(key);
         self.review_sidebar.set_open(true);
         self.page = Page::Play;
@@ -245,19 +245,13 @@ impl State {
         if let Some(entry) = self.play.current_mut() {
             entry.enter_view();
         }
-        self.playing = false;
+        self.review.playing = false;
         self.page = Page::Play;
         self.sync_play();
     }
     pub fn close_play(&mut self, key: u64) {
-        if self
-            .session_drag
-            .as_ref()
-            .is_some_and(|drag| drag.item == DragItem::Session(SessionKey::Play(key)))
-        {
-            self.session_drag = None;
-        }
-        self.session_menu = None;
+        self.sessions.cancel_drag_of(SessionKey::Play(key));
+        self.sessions.menu = None;
         let visible = self.page == Page::Play && self.play.active == Some(key);
         if let Some(entry) = self.play.session(key)
             && let Some(bridge) = &self.bridge
@@ -408,7 +402,7 @@ mod workspace_tests {
     #[test]
     fn review_and_play_switch_without_overwriting_either_game() {
         let mut s = State::fixture();
-        let review = s.active_workspace.expect("fixture review");
+        let review = s.workspace.active.expect("fixture review");
         s.open_play_setup();
         s.start_play();
         let key = s.play.active.expect("play session");
@@ -424,7 +418,7 @@ mod workspace_tests {
         s.analyze_play();
         assert_eq!(s.page, Page::Configure);
         s.start_review();
-        assert_eq!(s.workspace.len(), 2);
+        assert_eq!(s.workspace.reviews.len(), 2);
         assert_eq!(s.play.sessions.len(), 1);
         s.activate_play(key);
         assert!(s.play.game().expect("game").result.is_some());

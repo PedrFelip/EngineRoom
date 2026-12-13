@@ -57,7 +57,7 @@ fn closing_review_while_settings_is_open_returns_home_with_draft() {
     tap(&mut rt, "settings-close");
     assert_eq!(rt.state.page, Page::Home);
     assert_eq!(rt.state.import.pgn.text, draft);
-    assert!(rt.state.workspace.is_empty());
+    assert!(rt.state.workspace.reviews.is_empty());
 }
 
 #[test]

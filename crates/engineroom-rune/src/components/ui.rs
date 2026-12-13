@@ -21,7 +21,7 @@ pub fn analysis_label(
     }
     let (width, height) = rune::text::measure(value, &[], font, None);
     let period = 2.6;
-    let delay = (-s.clock).rem_euclid(period);
+    let delay = (-s.review.clock).rem_euclid(period);
     let delay = if delay > period - 0.001 { 0.0 } else { delay };
     let band = 32.0;
     for strip in 0..(height / 2.0).ceil() as usize {

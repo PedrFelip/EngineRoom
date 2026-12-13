@@ -145,7 +145,7 @@ pub fn candidates(position: &Chess, ply: usize) -> Vec<Candidate> {
 
 pub fn workspace_scene() -> State {
     let mut state = State::fixture();
-    let first = state.workspace[0].key;
+    let first = state.workspace.reviews[0].key;
     state.page = crate::state::Page::Review;
     state.navigate(crate::state::Page::Home);
     state.import.pgn.replace_text(

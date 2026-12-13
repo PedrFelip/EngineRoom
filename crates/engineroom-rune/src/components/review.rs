@@ -287,15 +287,23 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
         }))
         .children(s.active_variation().map(|_| {
             ui::icon_feedback(
-                IconButton::new(if s.playing {
+                IconButton::new(if s.review.playing {
                     &super::icons::PAUSE
                 } else {
                     &super::icons::PLAY
                 })
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Large)
-                .label(if s.playing { "Pausar" } else { "Reproduzir" })
-                .help(if s.playing { "Pausar" } else { "Reproduzir" })
+                .label(if s.review.playing {
+                    "Pausar"
+                } else {
+                    "Reproduzir"
+                })
+                .help(if s.review.playing {
+                    "Pausar"
+                } else {
+                    "Reproduzir"
+                })
                 .on_press(|s: &mut State, tx: &mut rune::Tx| {
                     s.toggle_playback();
                     tx.wake_after(std::time::Duration::from_millis(50));
@@ -380,7 +388,7 @@ pub(super) fn workspace(
         .child(playback(s, k))
 }
 fn learning(s: &State, k: &Kit) -> El {
-    let selected = match s.learning_side {
+    let selected = match s.review.learning_side {
         LearningSide::All => 0,
         LearningSide::White => 1,
         LearningSide::Black => 2,
@@ -389,7 +397,7 @@ fn learning(s: &State, k: &Kit) -> El {
         .label("Filtrar momentos críticos")
         .width(None)
         .on_pick(|s: &mut State, i, _| {
-            s.learning_side = match i {
+            s.review.learning_side = match i {
                 0 => LearningSide::All,
                 1 => LearningSide::White,
                 _ => LearningSide::Black,
@@ -750,7 +758,7 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
                 1 => ReviewTab::Analysis,
                 _ => ReviewTab::Summary,
             };
-            s.playing = false;
+            s.review.playing = false;
             if i == 0 {
                 crate::reveal_move(s, tx);
             }
@@ -839,7 +847,7 @@ fn toolbar(s: &State, k: &Kit, compact: bool) -> El {
                 _ => ReviewTab::Summary,
             };
         }
-        s.playing = false;
+        s.review.playing = false;
         if i == 1 {
             crate::reveal_move(s, tx);
         }
@@ -976,7 +984,7 @@ pub fn view(
                 k,
             )
             .key("review-settings")
-            .on_press(|s: &mut State| s.analysis_settings_open = true),
+            .on_press(|s: &mut State| s.review.settings_open = true),
         );
     let size = if s.review_sidebar.is_open() {
         layout.board_size()

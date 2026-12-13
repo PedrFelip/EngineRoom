@@ -33,7 +33,7 @@ fn returning_to_play_from_home_preserves_pending_promotion() {
 #[test]
 fn closing_parked_play_does_not_clear_review_promotion() {
     let mut state = State::fixture();
-    let review = state.active_workspace.expect("review");
+    let review = state.workspace.active.expect("review");
     state.open_play_setup();
     state.start_play();
     let key = state.play.active.expect("match");
@@ -95,7 +95,7 @@ fn resign_from_history_analyzes_complete_game() {
 #[test]
 fn fifteen_background_moves_route_to_their_sessions_without_touching_review_state() {
     let mut state = State::fixture();
-    let review = state.active_workspace.expect("review");
+    let review = state.workspace.active.expect("review");
     let mut requests = Vec::new();
     for _ in 0..15 {
         state.open_play_setup();
@@ -185,7 +185,7 @@ fn background_engine_failure_is_local_and_retry_gets_a_new_request() {
 #[test]
 fn reviewing_a_short_played_game_resets_the_previous_review_cursor() {
     let mut state = State::fixture();
-    state.activate_review(state.active_workspace.expect("review"));
+    state.activate_review(state.workspace.active.expect("review"));
     state.last();
     state.open_play_setup();
     state.start_play();
@@ -218,7 +218,7 @@ fn activating_play_invalidates_a_pending_history_open() {
     let key = s.play.active.expect("match");
     s.navigate(Page::History);
     let request = s.history.load_id;
-    let config = s.workspace[0].config.clone();
+    let config = s.workspace.reviews[0].config.clone();
     s.activate_play(key);
     s.apply_history_load(request, Ok(Some(Box::new(config))), false);
     assert_eq!(s.page, Page::Play);

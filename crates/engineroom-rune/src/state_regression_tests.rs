@@ -11,11 +11,11 @@ fn activating_missing_workspace_keeps_current_session_and_history_request() {
     state.session_mut().open("active".into());
     *state.real_progress_mut() = Some((2, 10));
     let history_load_id = state.history.load_id;
-    let active = state.active_workspace;
+    let active = state.workspace.active;
 
     state.activate_review(u64::MAX);
 
-    assert_eq!(state.active_workspace, active);
+    assert_eq!(state.workspace.active, active);
     assert_eq!(state.session().id(), Some("active"));
     assert_eq!(state.session().phase, crate::review_session::Phase::Opening);
     assert_eq!(state.real_progress(), Some((2, 10)));
@@ -42,20 +42,20 @@ fn playback_intent_restarts_finished_variation_and_clears_selection() {
     let mut state = State::fixture();
     state.explore_candidate();
     let index = state.active_variation().expect("fixture has a candidate");
-    state.playing = false;
+    state.review.playing = false;
     let len = state.variations()[index].len();
     state.variations_mut()[index].cursor = len;
     *state.selected_square_mut() = Some(1);
     *state.selected_candidate_mut() = 1;
-    state.clock = 4.0;
+    state.review.clock = 4.0;
     state.toggle_playback();
-    assert!(state.playing);
+    assert!(state.review.playing);
     assert_eq!(state.variations()[index].cursor, 0);
     assert_eq!(state.selected_square(), None);
     assert_eq!(state.selected_candidate(), 0);
-    assert_eq!(state.next_step, 4.65);
+    assert_eq!(state.review.next_step, 4.65);
     state.toggle_playback();
-    assert!(!state.playing);
+    assert!(!state.review.playing);
     state.set_appearance(Appearance::Light);
     state.toggle_live_engine();
     assert_eq!(state.preferences.appearance, Appearance::Light);
@@ -111,7 +111,7 @@ fn recoverable_live_error_keeps_session_banner_and_results() {
     state.bridge = Some(bridge);
     // The fixture carries a completed result, so resuming its workspace opens a
     // session that immediately completes and stays Running for live requests.
-    let key = state.active_workspace.expect("fixture workspace");
+    let key = state.workspace.active.expect("fixture workspace");
     state.activate_review(key);
 
     let settle = |state: &mut State| {
@@ -335,8 +335,8 @@ fn reverting_preferences_while_a_save_is_pending_persists_the_latest_value() {
 fn new_and_history_reviews_start_unfiled_without_changing_existing_sessions() {
     use crate::{session_style::SessionColor, state::Page};
     let mut state = State::fixture();
-    let first = state.workspace[0].key;
-    let config = state.workspace[0].config.clone();
+    let first = state.workspace.reviews[0].key;
+    let config = state.workspace.reviews[0].config.clone();
     crate::fixtures::file_session(&mut state, first, SessionColor::Blue);
     state.navigate(Page::Home);
     state.import.pgn.replace_text(&config.pgn);
@@ -344,7 +344,7 @@ fn new_and_history_reviews_start_unfiled_without_changing_existing_sessions() {
     state.start_review();
     assert!(
         state
-            .session_folder(SessionKey::Review(state.active_workspace.unwrap()))
+            .session_folder(SessionKey::Review(state.workspace.active.unwrap()))
             .is_none()
     );
     assert_eq!(
@@ -361,7 +361,7 @@ fn new_and_history_reviews_start_unfiled_without_changing_existing_sessions() {
         );
         assert!(
             state
-                .session_folder(SessionKey::Review(state.active_workspace.unwrap()))
+                .session_folder(SessionKey::Review(state.workspace.active.unwrap()))
                 .is_none()
         );
         assert_eq!(
@@ -374,17 +374,17 @@ fn new_and_history_reviews_start_unfiled_without_changing_existing_sessions() {
 #[test]
 fn starting_a_prepared_review_moves_the_imported_game_and_keeps_its_avatar() {
     let mut state = State::fixture();
-    let previous = state.active_workspace.unwrap();
+    let previous = state.workspace.active.unwrap();
     state.navigate(crate::state::Page::Home);
     state.import.pgn.replace_text("1. d4 d5 2. c4 e6 *");
     state.prepare();
     state.game_mut().avatar_key = Some("imported".into());
     let moves = state.game().moves.as_ptr();
     state.start_review();
-    let current = state.active_workspace.unwrap();
+    let current = state.workspace.active.unwrap();
     assert_ne!(current, previous);
     state.close_review(previous);
-    assert_eq!(state.active_workspace, Some(current));
+    assert_eq!(state.workspace.active, Some(current));
     assert_eq!(state.game().moves.as_ptr(), moves);
     assert_eq!(state.game().avatar_key.as_deref(), Some("imported"));
 }
@@ -396,7 +396,7 @@ fn closing_last_review_keeps_analysis_settings_for_checkpoint_and_next_game() {
     *state.profile_mut() = super::Profile::Manual;
     *state.depth_mut() = 27;
     *state.manual_time_mut() = true;
-    state.close_review(state.active_workspace.unwrap());
+    state.close_review(state.workspace.active.unwrap());
     let saved = state.workspace_document();
     assert_eq!(saved.active_review, None);
     assert_eq!(saved.profile, super::Profile::Manual);

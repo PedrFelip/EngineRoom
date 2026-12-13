@@ -1030,7 +1030,7 @@ fn real_stockfish_workspace_switch_during_analysis_preserves_completed_review() 
         wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("first review completion");
     }
-    let first = state.active_workspace.unwrap();
+    let first = state.workspace.active.unwrap();
     state.go_to(2);
     *state.flipped_mut() = true;
     state.navigate(Page::Home);
@@ -1038,7 +1038,7 @@ fn real_stockfish_workspace_switch_during_analysis_preserves_completed_review() 
     state.prepare();
     *state.depth_mut() = 30;
     state.start_review();
-    let second = state.active_workspace.unwrap();
+    let second = state.workspace.active.unwrap();
     assert_ne!(first, second);
     state.activate_review(first);
     assert_eq!(state.game().moves.len(), 2);
