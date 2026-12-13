@@ -39,6 +39,7 @@ impl Variation {
 
 #[derive(Clone, Default)]
 pub struct Variations {
+    revision: u64,
     nodes: Arc<Vec<Node>>,
     lines: Arc<Vec<Variation>>,
 }
@@ -50,11 +51,24 @@ impl Deref for Variations {
 }
 impl DerefMut for Variations {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        self.changed();
         Arc::make_mut(&mut self.lines).as_mut_slice()
     }
 }
 
 impl Variations {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    // Distinct descendants of a cloned arena must never share a revision
+    // after editing, even if the two branches have the same length.
+    fn changed(&mut self) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.revision = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }
@@ -66,6 +80,7 @@ impl Variations {
         san: String,
     ) -> NodeId {
         let id = NodeId(u32::try_from(self.nodes.len()).expect("review exceeds u32 nodes"));
+        self.changed();
         Arc::make_mut(&mut self.nodes).push(Node {
             parent,
             fen: core::fen(&position),
@@ -109,6 +124,7 @@ impl Variations {
     }
     pub fn set_class(&mut self, line: usize, ply: usize, class: Option<Classification>) {
         let id = self.id(line, ply);
+        self.changed();
         Arc::make_mut(&mut self.nodes)[id.0 as usize].class = class;
     }
     pub fn branch(&mut self, parent: usize, split: usize) -> usize {
@@ -118,6 +134,7 @@ impl Variations {
             cursor: split,
             suffix: vec![self.id(parent, split)],
         };
+        self.changed();
         Arc::make_mut(&mut self.lines).push(v);
         self.len() - 1
     }

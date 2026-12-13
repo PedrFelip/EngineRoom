@@ -163,8 +163,7 @@ fn review_row(
     k: &Kit,
     layers: &mut Vec<El>,
 ) -> El {
-    debug_assert_eq!(status.label(), entry.status());
-    debug_assert_eq!(status.detail(), entry.status_detail());
+    debug_assert_eq!(status, s.render_status_for(entry));
     let key = entry.key;
     let active = s.active_workspace == Some(key);
     let (status, detail) = if active {

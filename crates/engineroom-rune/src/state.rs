@@ -124,6 +124,28 @@ mod play_state;
 #[path = "session_state.rs"]
 mod session_state;
 
+/// Rune edits through &mut TextEdit, including paste, undo and replacement.
+/// Selection-only changes can cause an extra checkpoint, but idle frames
+/// never need to read the draft's bytes.
+pub struct DraftPgn {
+    edit: TextEdit,
+    revision: u64,
+}
+
+impl std::ops::Deref for DraftPgn {
+    type Target = TextEdit;
+    fn deref(&self) -> &TextEdit {
+        &self.edit
+    }
+}
+
+impl std::ops::DerefMut for DraftPgn {
+    fn deref_mut(&mut self) -> &mut TextEdit {
+        self.revision = self.revision.wrapping_add(1);
+        &mut self.edit
+    }
+}
+
 pub struct State {
     pub updater: crate::updater::Updater,
     pub startup: crate::startup::Startup,
@@ -163,7 +185,7 @@ pub struct State {
     pub section: SettingsSection,
     pub preferences: Preferences,
     pub sidebar: PaneState,
-    pub pgn: TextEdit,
+    pub pgn: DraftPgn,
     pub import_source: ImportSource,
     pub import_error: Option<String>,
     pub file_loading: bool,
@@ -259,7 +281,10 @@ impl Default for State {
             section: SettingsSection::Preferences,
             preferences: Preferences::default(),
             sidebar: PaneState::new(218.0).range(190.0, 290.0),
-            pgn: TextEdit::new(""),
+            pgn: DraftPgn {
+                edit: TextEdit::new(""),
+                revision: 0,
+            },
             import_source: ImportSource::Paste,
             import_error: None,
             file_loading: false,
@@ -1657,20 +1682,33 @@ impl State {
         if let Some(i) = self.active_variation {
             let v = &self.variations[i];
             if let Some(j) = v.cursor.checked_sub(1) {
-                return Some(review_data::squares(self.variations.node(i, j + 1).played?));
+                return self
+                    .variations
+                    .node(i, j + 1)
+                    .played
+                    .map(review_data::squares);
             }
         }
-        self.ply
-            .checked_sub(1)
-            .and_then(|i| {
-                self.game.moves[i]
-                    .parse::<shakmaty::san::SanPlus>()
-                    .ok()?
-                    .san
-                    .to_move(&self.game.positions()[i])
-                    .ok()
+        let index = self.ply.checked_sub(1)?;
+        // Packed moves were decoded at parse time; no SAN re-parse per frame.
+        // The SAN fallback only covers games assembled outside the parser
+        // (incremental builders that push strings without recording packed).
+        self.game
+            .packed_move(index)
+            .map(review_data::packed_squares)
+            .or_else(|| {
+                self.game
+                    .moves
+                    .get(index)
+                    .and_then(|san| {
+                        san.parse::<shakmaty::san::SanPlus>()
+                            .ok()?
+                            .san
+                            .to_move(&self.game.positions()[index])
+                            .ok()
+                    })
+                    .map(review_data::squares)
             })
-            .map(review_data::squares)
     }
     fn variation_node_id(&self) -> Option<String> {
         let i = self.active_variation?;
@@ -1723,25 +1761,20 @@ impl State {
         &self,
         fen: &str,
     ) -> Option<&engineroom_backend::review::types::PositionAnalysis> {
-        let original = self.original_analysis(fen, None);
-        let live = self.live_positions.get(fen);
-        match (original, live) {
-            (Some(a), Some(b)) => Some(if prefer_incoming(a, b) { b } else { a }),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        pick_position(
+            self.original_analysis(fen, None),
+            self.live_positions.get(fen),
+        )
     }
+    #[cfg(test)]
     pub fn position_analysis(
         &self,
     ) -> Option<&engineroom_backend::review::types::PositionAnalysis> {
         let fen = self.current_fen();
-        let original = self.original_analysis(fen, self.current_mainline_ply());
-        match (original, self.live_positions.get(fen)) {
-            (Some(a), Some(b)) => Some(if prefer_incoming(a, b) { b } else { a }),
-            (Some(a), None) => Some(a),
-            (None, live) => live,
-        }
+        pick_position(
+            self.original_analysis(fen, self.current_mainline_ply()),
+            self.live_positions.get(fen),
+        )
     }
     pub fn displayed_classification(&self) -> Option<review_data::Classification> {
         if let Some((i, cursor)) = self.visible_variation_cursor() {
@@ -1758,24 +1791,34 @@ impl State {
     }
     fn candidate_analysis(&self) -> Option<&engineroom_backend::review::types::PositionAnalysis> {
         let fen = self.current_fen();
-        let original = self.original_analysis(fen, self.current_mainline_ply());
-        let live = self.live_positions.get(fen);
-        match (original, live) {
-            (Some(a), Some(b)) if (b.lines.len(), b.depth) > (a.lines.len(), a.depth) => Some(b),
-            (Some(a), _) => Some(a),
-            (None, b) => b,
-        }
+        pick_candidate(
+            self.original_analysis(fen, self.current_mainline_ply()),
+            self.live_positions.get(fen),
+        )
+    }
+
+    fn candidate_roots_from(
+        &self,
+        analysis: Option<&engineroom_backend::review::types::PositionAnalysis>,
+        board: &Chess,
+        lines: usize,
+    ) -> Vec<Option<shakmaty::Move>> {
+        analysis
+            .into_iter()
+            .flat_map(|analysis| &analysis.lines)
+            .take(lines)
+            .map(|line| line.pv.first()?.uci().to_move(board).ok())
+            .collect()
     }
 
     /// Resolves only candidate roots for board overlays, without replaying their continuations.
+    #[cfg(test)]
     pub fn candidate_roots(&self) -> Vec<Option<shakmaty::Move>> {
-        let board = self.position();
-        self.candidate_analysis()
-            .into_iter()
-            .flat_map(|analysis| &analysis.lines)
-            .take(self.preferences.lines)
-            .map(|line| line.pv.first()?.uci().to_move(board).ok())
-            .collect()
+        self.candidate_roots_from(
+            self.candidate_analysis(),
+            self.position(),
+            self.preferences.lines,
+        )
     }
 
     pub fn candidates(&self) -> Vec<review_data::Candidate> {
@@ -1783,13 +1826,22 @@ impl State {
     }
 
     /// Only the selected line needs a continuation in the analysis panel.
+    #[cfg(test)]
     pub fn candidate_previews(&self) -> Vec<review_data::Candidate> {
         self.build_candidates(true)
     }
 
     fn build_candidates(&self, preview: bool) -> Vec<review_data::Candidate> {
+        self.build_candidates_from(self.candidate_analysis(), preview)
+    }
+
+    fn build_candidates_from(
+        &self,
+        candidate: Option<&engineroom_backend::review::types::PositionAnalysis>,
+        preview: bool,
+    ) -> Vec<review_data::Candidate> {
         use shakmaty::san::SanPlus;
-        self.candidate_analysis()
+        candidate
             .map(|position| {
                 position
                     .lines
@@ -1976,6 +2028,92 @@ impl State {
         if let Some(ply) = (1..self.ply).rev().find(|&p| self.critical_matches(p)) {
             self.go_to(ply);
         }
+    }
+}
+
+type PositionAnalysisRef<'a> = &'a engineroom_backend::review::types::PositionAnalysis;
+
+fn pick_position<'a>(
+    original: Option<PositionAnalysisRef<'a>>,
+    live: Option<PositionAnalysisRef<'a>>,
+) -> Option<PositionAnalysisRef<'a>> {
+    match (original, live) {
+        (Some(a), Some(b)) => Some(if prefer_incoming(a, b) { b } else { a }),
+        (Some(a), None) => Some(a),
+        (None, b) => b,
+    }
+}
+
+fn pick_candidate<'a>(
+    original: Option<PositionAnalysisRef<'a>>,
+    live: Option<PositionAnalysisRef<'a>>,
+) -> Option<PositionAnalysisRef<'a>> {
+    match (original, live) {
+        (Some(a), Some(b)) if (b.lines.len(), b.depth) > (a.lines.len(), a.depth) => Some(b),
+        (Some(a), _) => Some(a),
+        (None, b) => b,
+    }
+}
+
+/// Per-frame shared analysis lookup: the expensive FEN resolution (original
+/// scan + live map) happens once in [`FrameAnalysis::new`], and every
+/// component in the frame borrows the result instead of resolving again.
+/// Candidate previews still replay PVs lazily, only when the panel asks.
+pub struct FrameAnalysis<'a> {
+    position: Option<PositionAnalysisRef<'a>>,
+    candidate: Option<PositionAnalysisRef<'a>>,
+    last_move: Option<(usize, usize)>,
+    classification: Option<review_data::Classification>,
+}
+
+impl<'a> FrameAnalysis<'a> {
+    pub fn new(state: &'a State) -> Self {
+        let in_review = state.page == Page::Review;
+        let (position, candidate) = if in_review {
+            let fen = state.current_fen();
+            let original = state.original_analysis(fen, state.current_mainline_ply());
+            let live = state.live_positions.get(fen);
+            (
+                pick_position(original, live),
+                pick_candidate(original, live),
+            )
+        } else {
+            (None, None)
+        };
+        Self {
+            position,
+            candidate,
+            last_move: state.last_move(),
+            // Badges render only with feedback enabled; skip the lookup otherwise.
+            classification: (in_review && state.preferences.feedback)
+                .then(|| state.displayed_classification())
+                .flatten(),
+        }
+    }
+
+    pub fn position(&self) -> Option<PositionAnalysisRef<'a>> {
+        self.position
+    }
+
+    #[cfg(test)]
+    pub fn candidate(&self) -> Option<PositionAnalysisRef<'a>> {
+        self.candidate
+    }
+
+    pub fn last_move(&self) -> Option<(usize, usize)> {
+        self.last_move
+    }
+
+    pub fn classification(&self) -> Option<review_data::Classification> {
+        self.classification
+    }
+
+    pub fn candidate_roots(&self, state: &State) -> Vec<Option<shakmaty::Move>> {
+        state.candidate_roots_from(self.candidate, state.position(), state.preferences.lines)
+    }
+
+    pub fn candidate_previews(&self, state: &State) -> Vec<review_data::Candidate> {
+        state.build_candidates_from(self.candidate, true)
     }
 }
 
@@ -2244,6 +2382,82 @@ mod council_regressions {
         assert_eq!(state.page, Page::Settings);
         assert_eq!(state.workspace.len(), 2);
     }
+    #[test]
+    fn frame_analysis_shares_one_resolution_with_position_and_candidate_policies() {
+        let mut state = State::fixture();
+        state.page = Page::Review;
+        // Position policy prefers the deeper live result; candidate policy
+        // prefers more lines. A live entry that is deeper but has fewer
+        // lines splits the two views, and the frame must reflect both.
+        let original = state.real_result.as_ref().unwrap().positions[0].clone();
+        let mut live = original.clone();
+        live.lines.truncate(1);
+        live.depth += 10;
+        live.cp = 777;
+        state.live_positions.insert(live.fen.clone(), live.clone());
+        let frame = FrameAnalysis::new(&state);
+        assert_eq!(
+            frame.position().unwrap().cp,
+            777,
+            "position prefers deeper live"
+        );
+        assert_eq!(
+            frame.candidate().unwrap().cp,
+            original.cp,
+            "candidate prefers the fuller original lines"
+        );
+        assert_eq!(
+            frame.candidate_previews(&state).len(),
+            original.lines.len().min(state.preferences.lines)
+        );
+        assert_eq!(
+            frame.candidate_roots(&state),
+            state.candidate_roots(),
+            "frame roots match the standalone resolution"
+        );
+        // Borrowed results are the very entries in the state, not copies.
+        assert!(std::ptr::eq(
+            frame.position().unwrap(),
+            state.live_positions.get(&live.fen).unwrap()
+        ));
+    }
+
+    #[test]
+    fn frame_last_move_comes_from_packed_moves_without_san_reparse() {
+        let mut state = State::fixture();
+        state.page = Page::Review;
+        state.go_to(2);
+        let expected = state.last_move();
+        assert!(expected.is_some());
+        let frame = FrameAnalysis::new(&state);
+        assert_eq!(frame.last_move(), expected);
+        // Corrupting the SAN text after parse must not change the highlight:
+        // the packed move decoded at parse time is authoritative.
+        let corrupt_at = state.ply - 1;
+        state.game.moves[corrupt_at] = "not-a-move".into();
+        assert_eq!(state.last_move(), expected);
+        assert_eq!(FrameAnalysis::new(&state).last_move(), expected);
+        // Castling highlight uses the king destination from the packed move.
+        let mut castle = State::fixture();
+        castle.page = Page::Review;
+        castle.game = crate::game::parse(
+            "[Event \"x\"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. c3 Nf6 5. d4 exd4 6. cxd4 Bb4+ 7. Nc3 Nxe4 8. O-O Nxc3 *",
+        )
+        .expect("castle PGN is legal");
+        castle.go_to(15); // after 8. O-O
+        assert_eq!(
+            castle.last_move(),
+            Some((60, 62)),
+            "e1 king to g1 display squares"
+        );
+        assert_eq!(
+            castle.last_move(),
+            Some(crate::review_data::packed_squares(
+                castle.game.packed_move(14).unwrap()
+            ))
+        );
+    }
+
     #[test]
     fn cached_fen_matches_serialized_position_across_mainline_and_variations() {
         let mut state = State::fixture();

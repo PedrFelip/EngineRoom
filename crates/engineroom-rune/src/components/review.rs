@@ -2,7 +2,7 @@
 use super::{board, review_analysis, review_feedback, review_graph, review_summary, ui};
 use crate::{
     layout::Layout,
-    state::{LearningSide, Page, ReviewTab, State},
+    state::{FrameAnalysis, LearningSide, Page, ReviewTab, State},
 };
 use rune::{Color, Cursor, Drag, El, Icon, Phase, ScrollSpec, col, el, row};
 use rune_kit::{
@@ -59,7 +59,7 @@ pub(super) fn panel_toggle(s: &State, k: &Kit) -> El {
     .on_press(|s: &mut State| s.review_sidebar.toggle())
 }
 
-pub fn docked_sidebar(s: &State, k: &Kit, top_inset: f32) -> El {
+pub fn docked_sidebar(s: &State, k: &Kit, top_inset: f32, frame: &FrameAnalysis<'_>) -> El {
     row()
         .key("review-sidebar-pane")
         .w(s.review_sidebar.width() + 10.0)
@@ -69,7 +69,7 @@ pub fn docked_sidebar(s: &State, k: &Kit, top_inset: f32) -> El {
             (if s.page == Page::Play {
                 super::play::inspector(s, k)
             } else {
-                inspector(s, k, false)
+                inspector(s, k, false, frame)
             })
             .w(s.review_sidebar.width())
             .h_full()
@@ -306,7 +306,13 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
             .size(32.0, 32.0)
         }))
 }
-pub(super) fn workspace(s: &State, k: &Kit, size: f32, compact: bool) -> El {
+pub(super) fn workspace(
+    s: &State,
+    k: &Kit,
+    size: f32,
+    compact: bool,
+    frame: &FrameAnalysis<'_>,
+) -> El {
     let game = s.displayed_game();
     let playing = s.page == Page::Play;
     let show_eval = if playing {
@@ -348,13 +354,13 @@ pub(super) fn workspace(s: &State, k: &Kit, size: f32, compact: bool) -> El {
                 .key("position-evaluation")
                 .items_center()
                 .gap(0.0)
-                .children(show_eval.then(|| review_graph::readout(s, k, size)))
+                .children(show_eval.then(|| review_graph::readout(s, k, size, frame)))
                 .child(
                     row()
                         .gap(10.0)
                         .items_start()
-                        .children(show_eval.then(|| review_graph::meter(s, k, size)))
-                        .child(board::view(s, k, size)),
+                        .children(show_eval.then(|| review_graph::meter(s, k, size, frame)))
+                        .child(board::view(s, k, size, frame)),
                 ),
         )
         .child(board::player(
@@ -678,7 +684,7 @@ fn moves_panel(s: &State, k: &Kit) -> El {
     content = content.child(move_list(s, k));
     content
 }
-fn status(s: &State, k: &Kit) -> El {
+fn status(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
     if let Some(error) = &s.bridge_error {
         return Callout::danger()
             .title("Não foi possível concluir a análise.")
@@ -713,7 +719,7 @@ fn status(s: &State, k: &Kit) -> El {
         return if s.review_tab == ReviewTab::Summary {
             ui::label("Análise concluída", 13.0, k.c.text_base)
         } else {
-            review_feedback::current(s, k).w_full()
+            review_feedback::current(s, k, frame).w_full()
         };
     }
     col()
@@ -729,7 +735,7 @@ fn status(s: &State, k: &Kit) -> El {
         )
         .child(ui::button("resume-analysis", "Retomar análise", k).on_press(State::retry_review))
 }
-fn inspector(s: &State, k: &Kit, stacked: bool) -> El {
+fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El {
     let selected = match s.review_tab {
         ReviewTab::Moves => 0,
         ReviewTab::Analysis => 1,
@@ -753,7 +759,7 @@ fn inspector(s: &State, k: &Kit, stacked: bool) -> El {
         .key("review-tabs");
     let content = match s.review_tab {
         ReviewTab::Moves => moves_panel(s, k),
-        ReviewTab::Analysis => review_analysis::view(s, k),
+        ReviewTab::Analysis => review_analysis::view(s, k, frame),
         ReviewTab::Summary => review_summary::view(s, k),
     };
     col()
@@ -775,7 +781,7 @@ fn inspector(s: &State, k: &Kit, stacked: bool) -> El {
                 .child(panel_toggle(s, k))
         }))
         .children((!stacked).then_some(tabs))
-        .child(status(s, k))
+        .child(status(s, k, frame))
         .child(ui::rule(k))
         .child(
             col()
@@ -914,7 +920,13 @@ pub(super) fn promotion_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
         .build(k, layers);
 }
 
-pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
+pub fn view(
+    s: &State,
+    k: &Kit,
+    layout: Layout,
+    layers: &mut Vec<El>,
+    frame: &FrameAnalysis<'_>,
+) -> El {
     review_analysis::dialog(s, k, layers);
     promotion_dialog(s, k, layers);
     let subtitle = if s.export_in_progress() {
@@ -971,7 +983,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
     } else {
         layout.focus_board_size()
     };
-    let board = workspace(s, k, size, layout.compact_height());
+    let board = workspace(s, k, size, layout.compact_height(), frame);
     let body = if !s.review_sidebar.is_open() {
         col()
             .grow(1.0)
@@ -987,7 +999,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
                 .key("compact-panel")
                 .grow(1.0)
                 .min_h(0.0)
-                .child(inspector(s, k, true).grow(1.0).min_h(0.0))
+                .child(inspector(s, k, true, frame).grow(1.0).min_h(0.0))
                 .child(row().h(40.0).center().child(playback(s, k)))
         } else {
             col()
