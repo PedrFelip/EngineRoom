@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.2.1](https://github.com/PedrFelip/EngineRoom/compare/v3.2.0...v3.2.1) (2026-12-13)
+
+
+### Desempenho
+
+* promove otimizações da revisão para main ([526f39a](https://github.com/PedrFelip/EngineRoom/commit/526f39a5589d754fa89f3a7e4dbc9407e352e151))
+* **review:** compartilha variações e compacta lances e avaliações ([#114](https://github.com/PedrFelip/EngineRoom/issues/114)) ([3aac35e](https://github.com/PedrFelip/EngineRoom/commit/3aac35e6fc6235533d71fe44a5cada0b8ee9a244))
+
 ## [3.2.0](https://github.com/PedrFelip/EngineRoom/compare/v3.1.1...v3.2.0) (2026-12-09)
 
 
