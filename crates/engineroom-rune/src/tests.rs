@@ -1763,3 +1763,63 @@ fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
     assert_eq!(state.variations().san(0), ["d4", "d5"]);
     assert_eq!(state.variations()[0].cursor, 0);
 }
+
+#[test]
+fn pages_and_switchable_panels_have_stable_identities() {
+    // Pages share one scroll container and panels share one slot, so each
+    // root is keyed: switching never reuses another page's unkeyed children.
+    let mut rt = runtime();
+    let present = |rt: &Runtime<State>, key: &str| {
+        assert!(
+            rt.presented(key).is_some(),
+            "{key} must be keyed and presented"
+        );
+    };
+    present(&rt, "import-page");
+    tap(&mut rt, "history-nav");
+    present(&rt, "history-page");
+    assert!(rt.presented("import-page").is_none());
+    tap(&mut rt, "settings-nav");
+    present(&rt, "settings-page");
+    present(&rt, "settings-preferences");
+    for (tab, key) in [
+        ("settings-tabs/segment1", "settings-analysis"),
+        ("settings-tabs/segment2", "settings-storage"),
+        ("settings-tabs/segment3", "settings-about"),
+    ] {
+        tap(&mut rt, tab);
+        present(&rt, key);
+    }
+    tap(&mut rt, "play-nav");
+    present(&rt, "play-setup-page");
+    tap(&mut rt, "history-nav");
+    tap(&mut rt, "session-1");
+    present(&rt, "review-inspector-header");
+    present(&rt, "review-moves");
+    tap(&mut rt, "review-tabs/segment1");
+    present(&rt, "review-analysis");
+    assert!(rt.presented("review-moves").is_none());
+    tap(&mut rt, "review-tabs/segment2");
+    present(&rt, "review-summary");
+}
+
+#[test]
+fn rune_pin_and_patches_stay_consistent_and_used() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("root manifest");
+    let lock = std::fs::read_to_string(root.join("Cargo.lock")).expect("lockfile");
+    let revs: std::collections::BTreeSet<&str> = manifest
+        .lines()
+        .filter(|line| line.contains("github.com/anomalyco/rune"))
+        .filter_map(|line| line.split("rev = \"").nth(1)?.split('"').next())
+        .collect();
+    assert_eq!(
+        revs.len(),
+        1,
+        "every Rune dependency and patch shares one rev: {revs:?}"
+    );
+    assert!(
+        !lock.contains("[[patch.unused]]"),
+        "a [patch.crates-io] entry is not in the crate graph; drop it or enable its feature"
+    );
+}

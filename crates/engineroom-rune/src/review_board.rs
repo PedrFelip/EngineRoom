@@ -26,7 +26,8 @@ impl State {
             None
         };
         if let Some(sound) = sound {
-            crate::audio::play(sound, self.preferences.volume);
+            let volume = self.preferences.volume;
+            self.audio.play(sound, volume);
         }
         self.review.playing = false;
         let data = self.data_mut();

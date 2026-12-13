@@ -766,8 +766,8 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
         .build(k)
         .key("review-tabs");
     let content = match s.review_tab() {
-        ReviewTab::Moves => moves_panel(s, k),
-        ReviewTab::Analysis => review_analysis::view(s, k, frame),
+        ReviewTab::Moves => moves_panel(s, k).key("review-moves"),
+        ReviewTab::Analysis => review_analysis::view(s, k, frame).key("review-analysis"),
         ReviewTab::Summary => review_summary::view(s, k),
     };
     col()
@@ -781,6 +781,7 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
         .fill(k.c.bg_deep)
         .children((!stacked).then(|| {
             row()
+                .key("review-inspector-header")
                 .center_y()
                 .gap(8.0)
                 .min_h(36.0)
