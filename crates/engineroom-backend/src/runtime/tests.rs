@@ -689,6 +689,10 @@ fn intents_waiting_on_a_stuck_close_stay_bounded_and_every_open_is_acknowledged(
                 settings,
             }
         });
+        submit(&|| Command::CancelLive {
+            id: "a".into(),
+            request_id,
+        });
         submit(&|| close("a"));
     }
     // Let the actor move everything into the waiting queue first, so all of
@@ -761,13 +765,14 @@ fn session_mailbox_keeps_latest_navigation_and_prioritizes_cancellation() {
     // An older request than the pending one is absorbed.
     mailbox.push(analyze("a", 2)).expect("stale a");
     assert_eq!(mailbox.len(), 2);
-    mailbox.push(analyze("c", 1)).expect("c1");
+    mailbox.push(analyze("c", 2)).expect("c2");
     assert!(matches!(
         mailbox.push(analyze("d", 1)),
         Err(BackendError::Busy(Queue::Sessions))
     ));
     // Cancellations and closes are admitted at capacity and served ahead
-    // of other sessions, but never ahead of their own session's work.
+    // of other sessions, but never ahead of their own session's work (a
+    // cancellation of an older request leaves C's newer request in place).
     mailbox
         .push(SessionIntent::Cancel {
             id: "c".into(),
@@ -796,8 +801,38 @@ fn session_mailbox_keeps_latest_navigation_and_prioritizes_cancellation() {
             "close d",
             "close b",
             "analyze a 3",
-            "analyze c 1",
+            "analyze c 2",
             "cancel c"
+        ]
+    );
+}
+
+#[test]
+fn alternating_navigation_and_cancellation_stays_bounded() {
+    let cancel = |request_id| SessionIntent::Cancel {
+        id: "a".into(),
+        request_id,
+    };
+    let mailbox = Mailbox::new(Queue::Sessions, 4);
+    for request_id in 1..=(SESSION_CAPACITY as u64 * 2) {
+        mailbox.push(analyze("a", request_id)).expect("analyze");
+        mailbox.push(cancel(request_id)).expect("cancel");
+    }
+    mailbox.push(analyze("a", 1_000)).expect("latest analyze");
+    // Each cancellation drops the request it covers and replaces the
+    // previous cancellation; only the latest of each remains, in order.
+    let order: Vec<_> = std::iter::from_fn(|| mailbox.try_pop())
+        .map(|intent| match intent {
+            SessionIntent::Analyze { request_id, .. } => format!("analyze {request_id}"),
+            SessionIntent::Cancel { request_id, .. } => format!("cancel {request_id}"),
+            _ => "other".into(),
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            format!("cancel {}", SESSION_CAPACITY * 2),
+            "analyze 1000".into()
         ]
     );
 }

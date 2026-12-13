@@ -181,6 +181,16 @@ impl Intent for SessionIntent {
                     Merge::Absorb
                 }
             }
+            // A pending request already covered by a newer cancellation
+            // would only start to be cancelled: drop it.
+            (
+                Self::Analyze {
+                    request_id: old, ..
+                },
+                Self::Cancel {
+                    request_id: new, ..
+                },
+            ) if old <= new => Merge::Drop,
             // Closing makes pending live work of the same session moot.
             (Self::Analyze { .. } | Self::Cancel { .. }, Self::Close { .. }) => Merge::Drop,
             // A repeated close adds nothing: one `Closed` acknowledges both.
@@ -790,8 +800,9 @@ impl SessionActor {
         if let Some(waiting) = self.deferred.get_mut(intent.id()) {
             // Waiting intents follow the mailbox policy, and opens already
             // superseded by a later close are dropped (that close's `Closed`
-            // acknowledges them), so a stuck teardown cannot grow this queue
-            // beyond a handful of intents per ID.
+            // acknowledges them). Per ID this leaves at most a close, the
+            // current open, and one cancel followed by one analysis, so a
+            // stuck teardown cannot grow this queue.
             let inner = &self.inner;
             let stale = |queued: &SessionIntent| match queued {
                 SessionIntent::Open { id, generation, .. } => {
