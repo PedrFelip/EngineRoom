@@ -195,3 +195,117 @@ impl HistoryState {
         self.total = 0;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(id: i64) -> GameSummary {
+        GameSummary {
+            id,
+            white: "White".into(),
+            black: "Black".into(),
+            result: "1-0".into(),
+            plies: 40,
+            engine_tier: "custom".into(),
+            mode: engineroom_backend::db::mode::Mode::Depth,
+            analysis_kind: "manual".into(),
+            depth: 20,
+            multipv: 2,
+            accuracy_white: 80.0,
+            accuracy_black: 70.0,
+            created_at: format!("2026-11-0{}T00:00:00Z", id + 1),
+        }
+    }
+
+    #[test]
+    fn one_operation_at_a_time_and_failures_keep_a_retryable_operation() {
+        let mut history = HistoryState::default();
+        assert_eq!(
+            history.begin(HistoryOperation::List),
+            Some(HistoryOperation::List)
+        );
+        history.submitted(Ok(()));
+        assert!(history.loading);
+        assert_eq!(history.begin(HistoryOperation::List), None);
+        history.apply_page_error("offline".into(), false);
+        assert!(!history.loading);
+        assert_eq!(history.operation, Some(HistoryOperation::List));
+
+        history.cursor = Some(GameCursor {
+            created_at: "2026-11-01".into(),
+            id: 9,
+        });
+        history.operation = Some(HistoryOperation::Open {
+            id: 1,
+            reanalyze: false,
+        });
+        history.apply_page_error("offline".into(), true);
+        assert_eq!(
+            history.operation,
+            Some(HistoryOperation::Page {
+                created_at: "2026-11-01".into(),
+                id: 9
+            }),
+            "a failed append retries the same page"
+        );
+        assert_eq!(
+            history.error_context(),
+            "Não foi possível carregar mais partidas"
+        );
+    }
+
+    #[test]
+    fn invalidating_a_load_bumps_the_token_and_stops_loading() {
+        let mut history = HistoryState {
+            loading: true,
+            ..HistoryState::default()
+        };
+        let before = history.load_id;
+        history.invalidate_load();
+        assert_eq!(history.load_id, before + 1);
+        assert!(!history.loading);
+    }
+
+    #[test]
+    fn delete_is_confirmed_once_and_locks_the_dialog_until_settled() {
+        let mut history = HistoryState::default();
+        history.apply_page(
+            GamePage {
+                games: vec![summary(1), summary(2)],
+                total: 2,
+                next_cursor: None,
+            },
+            false,
+        );
+        assert_eq!(history.delete_target(), None);
+        history.request_delete(1);
+        assert_eq!(history.delete_target(), Some(1));
+        history.delete_submitted(Ok(()));
+        assert_eq!(
+            history.delete_target(),
+            None,
+            "no second submit while pending"
+        );
+        history.request_delete(2);
+        history.cancel_delete();
+        assert_eq!(
+            history.confirm_delete,
+            Some(1),
+            "pending delete keeps its dialog"
+        );
+        history.apply_deleted(1, Ok(()));
+        assert_eq!(history.items.iter().map(|g| g.id).collect::<Vec<_>>(), [2]);
+        assert_eq!(history.total, 1);
+        assert!(history.focus_after_delete);
+        assert!(history.confirm_delete.is_none());
+
+        history.request_delete(2);
+        history.delete_submitted(Ok(()));
+        history.apply_deleted(2, Err("locked".into()));
+        assert_eq!(history.items.len(), 1);
+        assert_eq!(history.delete_error.as_deref(), Some("locked"));
+        history.cleared();
+        assert!(history.items.is_empty() && history.cursor.is_none() && history.total == 0);
+    }
+}

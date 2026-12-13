@@ -241,3 +241,106 @@ impl ImportState {
         (page, self.source, self.pgn.text.clone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engineroom_backend::imports::{Player, StopReason};
+
+    fn game(index: usize, class: &str) -> RemoteGame {
+        RemoteGame {
+            url: format!("https://example.invalid/game/{index}"),
+            end_time: index as u64,
+            time_class: Some(class.into()),
+            white: Player {
+                username: format!("white{index}"),
+                rating: None,
+            },
+            black: Player {
+                username: "black".into(),
+                rating: None,
+            },
+            result: "1-0".into(),
+            pgn: format!("[Event \"{index}\"]\n\n1. e4 *"),
+        }
+    }
+
+    fn page(range: std::ops::Range<usize>, skipped: usize) -> SearchResult {
+        SearchResult {
+            items: range.map(|i| game(i, "blitz")).collect(),
+            next_cursor: None,
+            archives_read: 1,
+            skipped_invalid: skipped,
+            skipped_unsupported: 0,
+            stop_reason: StopReason::Page,
+            warning: None,
+        }
+    }
+
+    #[test]
+    fn invalidate_supersedes_the_pending_request() {
+        let mut chess = ChessComImport {
+            loading: true,
+            ..ChessComImport::default()
+        };
+        let cancelled = chess.invalidate();
+        assert_eq!(cancelled, "0");
+        assert_eq!(chess.request_id(), "1");
+        assert!(!chess.loading);
+        assert_eq!(chess.search_request(None).request_id, "1");
+    }
+
+    #[test]
+    fn a_page_retry_keeps_feedback_while_a_fresh_search_clears_it() {
+        let mut chess = ChessComImport::default();
+        chess.username.replace_text("  someone ");
+        chess.append_page(page(0..3, 2));
+        assert!(chess.skipped.is_some());
+        chess.warning = Some("partial".into());
+        let request = chess.search_request(chess.cursor.clone().or(Some(Cursor {
+            username: "someone".into(),
+            year: 2026,
+            month: 1,
+            before: None,
+        })));
+        assert_eq!(request.username, "someone");
+        assert!(chess.warning.is_some() && chess.skipped.is_some());
+        chess.search_request(None);
+        assert!(chess.warning.is_none() && chess.skipped.is_none());
+    }
+
+    #[test]
+    fn the_window_stays_bounded_and_the_selection_follows_its_game() {
+        let mut chess = ChessComImport::default();
+        chess.append_page(page(0..60, 0));
+        chess.select(50);
+        chess.append_page(page(60..130, 0));
+        assert_eq!(chess.games.len(), WINDOW);
+        assert_eq!(chess.offset, 30);
+        assert_eq!(chess.selected, Some(20), "index shifts with the window");
+        chess.sync_selection(2, "WHITE50");
+        assert_eq!(chess.selected, Some(20), "filter keeps the selected game");
+        chess.sync_selection(1, "");
+        assert_eq!(chess.selected, None, "a hidden game is not selected");
+        chess.sync_selection(0, "");
+        assert_eq!(chess.selected, Some(20), "showing it again restores it");
+        chess.append_page(page(130..200, 0));
+        assert_eq!(chess.offset, 100);
+        assert!(chess.selected_key.is_none(), "an evicted game is forgotten");
+        chess.clear_results();
+        assert!(chess.games.is_empty() && chess.offset == 0 && !chess.searched);
+    }
+
+    #[test]
+    fn stale_file_reads_are_rejected_by_context() {
+        let mut file = FileImport {
+            loading: true,
+            context: Some((Page::Home, ImportSource::File, String::new())),
+            ..FileImport::default()
+        };
+        assert!(!file.finish_read(&(Page::Home, ImportSource::Paste, String::new())));
+        assert!(!file.loading && file.context.is_none());
+        file.context = Some((Page::Home, ImportSource::File, "x".into()));
+        assert!(file.finish_read(&(Page::Home, ImportSource::File, "x".into())));
+    }
+}

@@ -1078,4 +1078,70 @@ mod tests {
         assert_ne!(before, state.workspace_signature());
         assert_eq!(state.page, Page::Review);
     }
+
+    #[test]
+    fn fatal_errors_halt_playback_only_for_the_active_review() {
+        use engineroom_backend::review::types::{Envelope, Event, ReviewError, ReviewErrorCode};
+        let mut state = crate::fixtures::workspace_scene();
+        let first = state.workspace.reviews[0].key;
+        let second = state.workspace.reviews[1].key;
+        state
+            .workspace
+            .review_mut_by_key(first)
+            .unwrap()
+            .data
+            .session
+            .open("a".into());
+        state
+            .workspace
+            .review_mut_by_key(second)
+            .unwrap()
+            .data
+            .session
+            .open("b".into());
+        state.activate_review(first);
+        let fatal = |id: &str| Envelope {
+            session_id: id.into(),
+            sequence: 1,
+            request_id: None,
+            event: Event::Error {
+                error: ReviewError::new(ReviewErrorCode::Persistence, "test", "x"),
+                fen: None,
+            },
+        };
+        assert_eq!(state.workspace.route_envelope(fatal("b")), Some(false));
+        assert!(
+            state
+                .workspace
+                .review_by_key(second)
+                .unwrap()
+                .data
+                .bridge_error
+                .is_some()
+        );
+        assert_eq!(state.workspace.route_envelope(fatal("a")), Some(true));
+        assert_eq!(state.workspace.route_envelope(fatal("zzz")), None);
+    }
+
+    #[test]
+    fn deselecting_keeps_entries_and_carries_configure_defaults() {
+        let mut state = crate::fixtures::workspace_scene();
+        let keys: Vec<u64> = state.workspace.reviews.iter().map(|e| e.key).collect();
+        state.activate_review(keys[1]);
+        *state.depth_mut() = 31;
+        state.clear_active_review();
+        assert_eq!(state.workspace.active, None);
+        assert_eq!(state.depth(), 31, "configure inherits the outgoing review");
+        assert_eq!(
+            state.workspace.review_by_key(keys[1]).unwrap().data.depth,
+            31
+        );
+        state.activate_review(keys[1]);
+        state.workspace.remove(0);
+        assert_eq!(
+            state.active_review().map(|entry| entry.key),
+            Some(keys[1]),
+            "removing an earlier entry keeps the cached slot on the same key"
+        );
+    }
 }

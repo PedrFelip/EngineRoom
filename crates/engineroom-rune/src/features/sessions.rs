@@ -47,3 +47,25 @@ impl SessionSidebar {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_style::DragItem;
+
+    #[test]
+    fn closing_a_session_only_cancels_its_own_drag() {
+        let mut sidebar = SessionSidebar {
+            drag: Some(SessionDrag {
+                item: DragItem::Session(SessionKey::Play(2)),
+                point: [0.0, 0.0],
+                target: None,
+            }),
+            ..SessionSidebar::default()
+        };
+        sidebar.cancel_drag_of(SessionKey::Review(2));
+        assert!(sidebar.drag.is_some());
+        sidebar.cancel_drag_of(SessionKey::Play(2));
+        assert!(sidebar.drag.is_none());
+    }
+}

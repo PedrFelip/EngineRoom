@@ -109,3 +109,39 @@ impl StorageState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_clear_confirmation_and_outcomes() {
+        let mut storage = StorageState {
+            loading: true,
+            ..StorageState::default()
+        };
+        storage.request_clear_history();
+        assert!(
+            !storage.confirm_clear_history,
+            "busy storage cannot confirm"
+        );
+        storage.loading = false;
+        storage.message = Some("old".into());
+        storage.request_clear_history();
+        assert!(storage.confirm_clear_history);
+        assert!(storage.message.is_none());
+        storage.submitted(Ok(()));
+        assert!(storage.loading);
+        assert!(storage.apply_cleared(Ok(()), true));
+        assert_eq!(storage.message.as_deref(), Some("Histórico apagado."));
+        assert!(!storage.apply_cleared(Err("disk".into()), false));
+        assert_eq!(storage.error.as_deref(), Some("disk"));
+    }
+
+    #[test]
+    fn preference_sync_without_a_store_is_inert() {
+        let mut sync = PreferenceSync::default();
+        assert!(!sync.poll(&Preferences::default()));
+        assert!(sync.queued.is_none());
+    }
+}
