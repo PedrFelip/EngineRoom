@@ -1,6 +1,7 @@
 //! Review session intents: start, cancel, retry export, and the live
 //! engine search that follows the visible position.
 use super::*;
+use crate::bridge::{BackendError, Bridge, Command};
 
 impl State {
     pub(crate) fn live_ready(&self) -> bool {
@@ -132,6 +133,10 @@ impl State {
         bridge.export_pgn(entry.config.pgn.clone(), review);
     }
     pub(super) fn sync_live(&mut self) {
+        self.sync_live_with(Bridge::send);
+    }
+
+    fn sync_live_with(&mut self, send: impl FnOnce(&Bridge, Command) -> Result<(), BackendError>) {
         use engineroom_backend::review::types::{LiveRequest, LiveSettings};
         if self.page != Page::Review || self.workspace.active.is_none() {
             return;
@@ -199,13 +204,22 @@ impl State {
                     source_fen,
                     source_analysis,
                 };
-                if let Err(error) = bridge.send(crate::bridge::Command::AnalyzePosition {
-                    id,
-                    request_id,
-                    request,
-                    settings,
-                }) {
-                    self.stop_live_with_error(error.to_string());
+                match send(
+                    bridge,
+                    Command::AnalyzePosition {
+                        id,
+                        request_id,
+                        request,
+                        settings,
+                    },
+                ) {
+                    Ok(()) => {}
+                    Err(BackendError::Busy(_)) => {
+                        // The request never entered the queue. Recompute it for
+                        // the current position on the next live synchronization.
+                        self.data_mut().live_key = None;
+                    }
+                    Err(error) => self.stop_live_with_error(error.to_string()),
                 }
             } else if self.data().real_result.is_some() {
                 // A live search is only ever submitted once the initial review
@@ -221,5 +235,54 @@ impl State {
     pub(super) fn stop_live_with_error(&mut self, error: String) {
         self.data_mut().stop_live_with_error(error);
         self.review.playing = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engineroom_backend::runtime::Queue;
+    use std::sync::Arc;
+
+    #[test]
+    fn busy_live_request_is_retried_without_duplicating_accepted_request() {
+        let (bridge, _) = crate::bridge::tests::bridge(
+            Arc::new(crate::bridge::tests::NoEngine),
+            Arc::new(crate::bridge::tests::MemoryRepo::default()),
+        );
+        let mut state = State::fixture();
+        state.bridge = Some(bridge);
+        state.page = Page::Review;
+        state.session_mut().open("live".into());
+        state.preferences.live_engine = true;
+        state.review.playing = true;
+
+        let mut rejected_id = None;
+        state.sync_live_with(|_, command| {
+            let Command::AnalyzePosition { request_id, .. } = command else {
+                panic!("expected live analysis");
+            };
+            rejected_id = Some(request_id);
+            Err(BackendError::Busy(Queue::Sessions))
+        });
+        assert!(state.data().live_running);
+        assert!(state.live_error().is_none());
+        assert!(state.review.playing);
+
+        let mut accepted_id = None;
+        state.sync_live_with(|_, command| {
+            let Command::AnalyzePosition { request_id, .. } = command else {
+                panic!("expected live analysis");
+            };
+            accepted_id = Some(request_id);
+            Ok(())
+        });
+        let rejected_id = rejected_id.expect("rejected request");
+        let accepted_id = accepted_id.expect("retried request");
+        assert!(accepted_id > rejected_id);
+        assert!(!state.session_mut().accepts("live", 1, Some(rejected_id)));
+        assert!(state.session_mut().accepts("live", 2, Some(accepted_id)));
+
+        state.sync_live_with(|_, _| panic!("accepted request must not be duplicated"));
     }
 }
