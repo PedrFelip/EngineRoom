@@ -689,7 +689,18 @@ mod tests {
         let first = state.workspace[0].key;
         let second = state.workspace[1].key;
         assert_eq!(state.active_workspace, Some(first));
+        // Dirty every field the hollowing must reset, so the assertions
+        // below fail if a field is ever left holding the previous review.
         state.ply = 3;
+        state.flipped = true;
+        state.review_tab = crate::state::ReviewTab::Analysis;
+        state.compact_panel = true;
+        state.active_variation = Some(0);
+        state.selected_candidate = 2;
+        state.live_running = true;
+        state.live_error = Some("boom".into());
+        state.depth = 42;
+        state.variations.root(0, shakmaty::Chess::default());
         state.real_progress = Some((2, 9));
         let first_white = state.game.white.clone();
         assert!(state.real_result.is_some());
@@ -705,9 +716,24 @@ mod tests {
             .expect("second entry");
         assert!(!hollow.parked);
         assert_eq!(hollow.ply, 0);
+        assert!(!hollow.flipped);
+        assert_eq!(hollow.tab, crate::state::ReviewTab::default());
+        assert!(!hollow.compact_panel);
+        assert!(hollow.active_variation.is_none());
+        assert_eq!(hollow.selected_candidate, 0);
+        assert!(hollow.result.is_none());
+        assert!(hollow.error.is_none());
+        assert!(hollow.session.id().is_none());
+        assert!(hollow.progress.is_none());
+        assert!(hollow.live_positions.is_empty());
+        assert!(hollow.variations.is_empty());
         assert!(hollow.live_error.is_none());
         assert!(hollow.live_key.is_none());
         assert!(!hollow.live_running);
+        assert!(!hollow.live_during_review);
+        assert_eq!(hollow.profile, state.profile);
+        assert_eq!(hollow.depth, state.depth);
+        assert_eq!(hollow.manual_time, state.manual_time);
         assert!(hollow.game.moves.is_empty());
         let parked_first = state
             .workspace
@@ -719,6 +745,13 @@ mod tests {
 
         state.activate_review(first);
         assert_eq!(state.ply, 3);
+        assert!(state.flipped);
+        assert_eq!(state.review_tab, crate::state::ReviewTab::Analysis);
+        assert_eq!(state.active_variation, Some(0));
+        assert_eq!(state.selected_candidate, 2);
+        assert_eq!(state.live_error.as_deref(), Some("boom"));
+        assert_eq!(state.depth, 42);
+        assert_eq!(state.variations.len(), 1);
         assert_eq!(state.game.white, first_white);
         assert_eq!(state.real_progress, Some((2, 9)));
         assert!(state.real_result.is_some());

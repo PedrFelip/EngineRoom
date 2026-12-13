@@ -212,6 +212,18 @@ mod tests {
         assert!(arena.is_empty());
         assert_ne!(arena.revision(), 0);
         assert_ne!(arena.revision(), edited);
+        let first_clear = arena.revision();
+        let root = arena.root(0, Chess::default());
+        let m = "d2d4"
+            .parse::<shakmaty::uci::UciMove>()
+            .unwrap()
+            .to_move(&arena.current(root).position)
+            .unwrap();
+        arena.append(root, m);
+        arena.clear();
+        assert_ne!(arena.revision(), 0);
+        assert_ne!(arena.revision(), edited);
+        assert_ne!(arena.revision(), first_clear);
     }
 
     #[test]
