@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.2.2](https://github.com/PedrFelip/EngineRoom/compare/v3.2.1...v3.2.2) (2026-12-13)
+
+
+### Desempenho
+
+* promove otimizações de revisão e renderização para main ([f5b3987](https://github.com/PedrFelip/EngineRoom/commit/f5b3987ce55df1439498462b686665349eb68b61))
+* **review:** reduz alocações da montagem da revisão ao mover lotes e reutilizar rankings ([893c1a8](https://github.com/PedrFelip/EngineRoom/commit/893c1a81d6c7bf3580fd696e93e735d375e38175))
+* **rune:** reduz a resolução de análise por quadro e os clones na troca de sessão ([17e8c2f](https://github.com/PedrFelip/EngineRoom/commit/17e8c2f9d1ee649861e67cacd7861a9ee1aa5cd9))
+
 ## [3.2.1](https://github.com/PedrFelip/EngineRoom/compare/v3.2.0...v3.2.1) (2026-12-13)
 
 
