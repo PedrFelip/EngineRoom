@@ -12,7 +12,7 @@ use super::{
 };
 use crate::db::mode::Mode;
 use shakmaty::Position;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::JoinSet,
@@ -623,7 +623,7 @@ async fn execute(
     // Keep the latest complete checkpoint scoped to its active dispatch.
     // A future continuation policy can sample it here. Scheduling and cache
     // coverage in this phase use the completed result from bestmove.
-    let mut active_searches = HashMap::new();
+    let mut active_searches = Vec::new();
     let mut refining = BitSet::default();
     let mut cache_misses = CacheMisses::default();
     loop {
@@ -633,9 +633,22 @@ async fn execute(
             native.resolve_live();
         }
         if state.complete() && state.final_targets.is_none() {
-            let raw: Vec<_> = state.baseline.iter().flatten().cloned().collect();
+            // discover() already ranked each pair as its second score arrived.
+            // Keep the original rankings for verification before tactical expansion.
+            let chances: Vec<_> = state
+                .baseline
+                .iter()
+                .flatten()
+                .map(|r| scoring::win_pct(r.cp))
+                .collect();
+            let ranked = state
+                .critical
+                .iter()
+                .cloned()
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| queue_error("Classificação de triagem incompleta."))?;
             state.final_targets = Some(
-                adaptive::review_targets(game, &raw, profile)
+                adaptive::ranked_targets(game, &chances, ranked, state.book, profile)
                     .into_iter()
                     .filter(|t| state.terminals[t.position_index].is_none())
                     .collect(),
@@ -718,8 +731,9 @@ async fn execute(
             *pool = Some(Pool::acquire(factory, state.sizing, count, cancel).await?);
         }
         if let Some(pool) = pool.as_ref() {
-            for worker in 0..pool.len() {
-                if active_searches.contains_key(&worker) {
+            active_searches.resize_with(pool.len(), || None);
+            for (worker, slot) in active_searches.iter_mut().enumerate() {
+                if slot.is_some() {
                     continue;
                 }
                 let prefer_refinement =
@@ -792,14 +806,11 @@ async fn execute(
                     if let Purpose::Refinement(index) = job.purpose {
                         refining.insert(index);
                     }
-                    active_searches.insert(
-                        worker,
-                        ActiveSearch {
-                            job,
-                            fen_id,
-                            checkpoint: evaluation.checkpoint,
-                        },
-                    );
+                    *slot = Some(ActiveSearch {
+                        job,
+                        fen_id,
+                        checkpoint: evaluation.checkpoint,
+                    });
                     waiters.spawn(async move { (worker, evaluation.completed.await) });
                 }
             }
@@ -851,7 +862,8 @@ async fn execute(
             fen_id,
             checkpoint,
         } = active_searches
-            .remove(&worker)
+            .get_mut(worker)
+            .and_then(Option::take)
             .ok_or_else(|| queue_error("Resultado sem busca ativa."))?;
         drop(checkpoint);
         let pool = pool
@@ -969,29 +981,37 @@ async fn execute(
             update: None,
         },
     });
-    let raw: Vec<_> = (0..count)
-        .map(|i| state.evaluation(i).cloned())
-        .collect::<Result<_>>()?;
-    let mut result = core::build(game, &raw)?;
+    let mut raw = Vec::with_capacity(count);
+    let mut screening = Vec::with_capacity(count);
+    for i in 0..count {
+        screening.push(state.baseline(i)?.cp);
+        if state.context.is_some() && state.terminals[i].is_some() {
+            state.baseline_evidence[i] = Some(PositionEvidence::from_raw(
+                state.evaluation(i)?,
+                Some(i),
+                EvidenceOrigin::Terminal,
+                None,
+                None,
+            ));
+        }
+        let source = if state.refinement(i)?.is_some() {
+            &mut state.refined
+        } else {
+            &mut state.baseline
+        };
+        raw.push(source[i].take().expect("validated evaluation"));
+    }
+    let mut result = core::build_owned(game, raw)?;
     for (i, position) in result.positions.iter_mut().enumerate() {
         if state.context.is_some() {
-            position.evidence = if state.terminals[i].is_some() {
-                Some(PositionEvidence::from_raw(
-                    &raw[i],
-                    Some(i),
-                    EvidenceOrigin::Terminal,
-                    None,
-                    None,
-                ))
-            } else if state.refinement(i)?.is_some() {
-                state.refined_evidence[i].clone()
+            position.evidence = if state.terminals[i].is_some() || state.baseline[i].is_none() {
+                state.baseline_evidence[i].take()
             } else {
-                state.baseline_evidence[i].clone()
+                state.refined_evidence[i].take()
             };
         }
-        if let (Some(budget), Some(_)) = (state.budgets[i], state.refinement(i)?) {
-            position.triage_lines =
-                Some(core::position_analysis(state.baseline(i)?, i, state.phases[i]).lines);
+        if let (Some(budget), Some(baseline)) = (state.budgets[i], state.baseline[i].take()) {
+            position.triage_lines = Some(core::owned_analysis(baseline, i, state.phases[i]).lines);
             position.search = Some(Search {
                 purpose: "refinement".into(),
                 movetime_ms: budget.ms,
@@ -1010,8 +1030,8 @@ async fn execute(
                             && !state.budgets[ply].is_some_and(|actual| covers(actual, requested))
                     })
                     .collect();
-                let before = state.baseline(i)?.cp;
-                let after = state.baseline(i + 1)?.cp;
+                let before = screening[i];
+                let after = screening[i + 1];
                 let screening_loss =
                     (scoring::win_pct(before) + scoring::win_pct(after) - 100.0).max(0.0);
                 decision.critical_verification = Some(CriticalVerification {
