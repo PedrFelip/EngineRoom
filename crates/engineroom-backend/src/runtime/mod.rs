@@ -564,7 +564,7 @@ impl BackendHandle {
     pub fn spawn_play_move<F, Fut>(&self, request: u64, job: F)
     where
         F: FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<String, String>> + Send + 'static,
+        Fut: Future<Output = Result<String, BackendError>> + Send + 'static,
     {
         self.spawn_play(request, job, move |result| {
             DataEvent::PlayMove(request, result)
@@ -578,7 +578,7 @@ impl BackendHandle {
     pub fn spawn_play_aid<F, Fut>(&self, request: u64, job: F)
     where
         F: FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<Vec<(usize, i32)>, String>> + Send + 'static,
+        Fut: Future<Output = Result<Vec<(usize, i32)>, BackendError>> + Send + 'static,
     {
         self.spawn_play(request, job, move |result| {
             DataEvent::PlayAid(request, result)

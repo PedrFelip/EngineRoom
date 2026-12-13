@@ -544,8 +544,12 @@ impl State {
                     Err(error) => crate::engine_probe::Status::Error(error.to_string()),
                 };
             }
-            DataEvent::PlayAid(request, result) => self.receive_play_aid(request, result),
-            DataEvent::PlayMove(request, result) => self.receive_play_move(request, result),
+            DataEvent::PlayAid(request, result) => {
+                self.receive_play_aid(request, result.map_err(message))
+            }
+            DataEvent::PlayMove(request, result) => {
+                self.receive_play_move(request, result.map_err(message))
+            }
             DataEvent::Deleted(id, result) => {
                 self.history.apply_deleted(id, result.map_err(message));
             }

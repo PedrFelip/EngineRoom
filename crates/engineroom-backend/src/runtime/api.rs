@@ -97,8 +97,8 @@ pub enum Lifecycle {
 /// Results of queries, history mutations, play jobs, probes and host jobs.
 #[derive(Debug)]
 pub enum DataEvent {
-    PlayAid(u64, Result<Vec<(usize, i32)>, String>),
-    PlayMove(u64, Result<String, String>),
+    PlayAid(u64, Result<Vec<(usize, i32)>, BackendError>),
+    PlayMove(u64, Result<String, BackendError>),
     /// A [`Query::ListGames`] page; `true` when it continues a cursor.
     Games(Result<GamePage, BackendError>, bool),
     Deleted(i64, Result<(), BackendError>),

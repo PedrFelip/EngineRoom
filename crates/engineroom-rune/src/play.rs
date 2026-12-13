@@ -1,5 +1,6 @@
 //! Local games against Stockfish, independent of review and variation state.
 use crate::game::Game;
+use engineroom_backend::runtime::BackendError;
 use shakmaty::{Chess, Color, EnPassantMode, Move, Position, fen::Fen, san::SanPlus, uci::UciMove};
 
 pub const MIN_ELO: u32 = 1320;
@@ -432,8 +433,8 @@ pub async fn best_move(
     cancel: &engineroom_backend::review::engine::Cancellation,
     rating: u32,
     position: &str,
-) -> Result<String, String> {
-    let mut port = factory.acquire(cancel).await.map_err(|e| e.to_string())?;
+) -> Result<String, BackendError> {
+    let mut port = factory.acquire(cancel).await?;
     let result = search(port.as_mut(), cancel, rating, position).await;
     port.shutdown().await;
     result
@@ -445,11 +446,11 @@ pub async fn opponent_move(
     cancel: &engineroom_backend::review::engine::Cancellation,
     opponent: Opponent,
     position: &str,
-) -> Result<String, String> {
+) -> Result<String, BackendError> {
     match opponent {
         Opponent::Rated(rating) => best_move(factory, cancel, rating, position).await,
         Opponent::Draw => {
-            let mut port = factory.acquire(cancel).await.map_err(|e| e.to_string())?;
+            let mut port = factory.acquire(cancel).await?;
             let result = draw_search(port.as_mut(), cancel, position).await;
             port.shutdown().await;
             result
@@ -479,49 +480,39 @@ async fn draw_search(
     port: &mut dyn engineroom_backend::review::engine::EnginePort,
     cancel: &engineroom_backend::review::engine::Cancellation,
     position: &str,
-) -> Result<String, String> {
+) -> Result<String, BackendError> {
     use engineroom_backend::review::engine;
 
     let mut board = Chess::default();
     let tail = position
         .strip_prefix("position startpos")
-        .ok_or("Posição de partida inválida.")?;
+        .ok_or_else(|| BackendError::Job("Posição de partida inválida.".into()))?;
     if !tail.is_empty() {
         let moves = tail
             .strip_prefix(" moves ")
-            .ok_or("Lista de lances inválida.")?;
+            .ok_or_else(|| BackendError::Job("Lista de lances inválida.".into()))?;
         for text in moves.split_whitespace() {
             let m = text
                 .parse::<UciMove>()
-                .map_err(|e| e.to_string())?
+                .map_err(|e| BackendError::Job(e.to_string()))?
                 .to_move(&board)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| BackendError::Job(e.to_string()))?;
             board.play_unchecked(m);
         }
     }
     let count = board.legal_moves().len();
     if count == 0 {
-        return Err("A posição não tem lances legais.".into());
+        return Err(BackendError::Job("A posição não tem lances legais.".into()));
     }
-    engine::configure(port, Some(1), Some(32), count as u32, cancel)
-        .await
-        .map_err(|e| e.to_string())?;
-    engine::send(port, "setoption name UCI_LimitStrength value false", cancel)
-        .await
-        .map_err(|e| e.to_string())?;
-    engine::ask(port, "isready", "readyok", 10_000, cancel)
-        .await
-        .map_err(|e| e.to_string())?;
-    engine::send(port, position, cancel)
-        .await
-        .map_err(|e| e.to_string())?;
+    engine::configure(port, Some(1), Some(32), count as u32, cancel).await?;
+    engine::send(port, "setoption name UCI_LimitStrength value false", cancel).await?;
+    engine::ask(port, "isready", "readyok", 10_000, cancel).await?;
+    engine::send(port, position, cancel).await?;
     let read = async {
-        engine::send(port, "go movetime 1500", cancel)
-            .await
-            .map_err(|e| e.to_string())?;
+        engine::send(port, "go movetime 1500", cancel).await?;
         let mut depths = std::collections::BTreeMap::new();
         loop {
-            let line = port.next().await.map_err(|e| e.to_string())?;
+            let line = port.next().await?;
             if let Some(info) = engine::parse_info(&line)
                 && let (Some(depth), Some(text)) = (info.depth, info.pv.first())
                 && text.uci().to_move(&board).is_ok()
@@ -539,11 +530,13 @@ async fn draw_search(
             .into_values()
             .rev()
             .find_map(draw_candidate)
-            .ok_or_else(|| "Stockfish não completou a avaliação dos candidatos.".into())
+            .ok_or_else(|| {
+                BackendError::Job("Stockfish não completou a avaliação dos candidatos.".into())
+            })
     };
     tokio::select! {
-        _ = cancel.cancelled() => Err("Partida interrompida.".into()),
-        result = tokio::time::timeout(std::time::Duration::from_secs(15), read) => result.unwrap_or_else(|_| Err("Stockfish excedeu o tempo de resposta.".into())),
+        _ = cancel.cancelled() => Err(BackendError::Job("Partida interrompida.".into())),
+        result = tokio::time::timeout(std::time::Duration::from_secs(15), read) => result.unwrap_or_else(|_| Err(BackendError::Job("Stockfish excedeu o tempo de resposta.".into()))),
     }
 }
 
@@ -552,21 +545,21 @@ async fn search(
     cancel: &engineroom_backend::review::engine::Cancellation,
     rating: u32,
     position: &str,
-) -> Result<String, String> {
+) -> Result<String, BackendError> {
     use engineroom_backend::review::engine;
-    let options = engine::ask(port, "uci", "uciok", 10_000, cancel)
-        .await
-        .map_err(|e| e.to_string())?;
+    let options = engine::ask(port, "uci", "uciok", 10_000, cancel).await?;
     if !options
         .iter()
         .any(|line| line.starts_with("option name UCI_LimitStrength type check "))
     {
-        return Err("Este motor não oferece limitação de força por Elo.".into());
+        return Err(BackendError::Job(
+            "Este motor não oferece limitação de força por Elo.".into(),
+        ));
     }
     let elo = options
         .iter()
         .find(|line| line.starts_with("option name UCI_Elo type spin "))
-        .ok_or("Este motor não oferece UCI_Elo.")?;
+        .ok_or_else(|| BackendError::Job("Este motor não oferece UCI_Elo.".into()))?;
     let words: Vec<_> = elo.split_whitespace().collect();
     let bound = |name| {
         words
@@ -574,12 +567,12 @@ async fn search(
             .find(|pair| pair[0] == name)
             .and_then(|pair| pair[1].parse::<u32>().ok())
     };
-    let min = bound("min").ok_or("Limite Elo inválido.")?;
-    let max = bound("max").ok_or("Limite Elo inválido.")?;
+    let min = bound("min").ok_or_else(|| BackendError::Job("Limite Elo inválido.".into()))?;
+    let max = bound("max").ok_or_else(|| BackendError::Job("Limite Elo inválido.".into()))?;
     if !(MIN_ELO..=MAX_ELO).contains(&rating) || !(min..=max).contains(&rating) {
-        return Err(format!(
+        return Err(BackendError::Job(format!(
             "Escolha um Elo entre {MIN_ELO} e {MAX_ELO}, dentro dos limites do motor ({min}–{max})."
-        ));
+        )));
     }
     for command in [
         "setoption name Threads value 1".to_string(),
@@ -589,34 +582,26 @@ async fn search(
         format!("setoption name UCI_Elo value {}", rating),
         "ucinewgame".into(),
     ] {
-        engine::send(port, &command, cancel)
-            .await
-            .map_err(|e| e.to_string())?;
+        engine::send(port, &command, cancel).await?;
     }
-    engine::ask(port, "isready", "readyok", 10_000, cancel)
-        .await
-        .map_err(|e| e.to_string())?;
-    engine::send(port, position, cancel)
-        .await
-        .map_err(|e| e.to_string())?;
+    engine::ask(port, "isready", "readyok", 10_000, cancel).await?;
+    engine::send(port, position, cancel).await?;
     let read = async {
-        engine::send(port, "go movetime 1000", cancel)
-            .await
-            .map_err(|e| e.to_string())?;
+        engine::send(port, "go movetime 1000", cancel).await?;
         loop {
-            let line = port.next().await.map_err(|e| e.to_string())?;
+            let line = port.next().await?;
             if let Some(best) = line.strip_prefix("bestmove ") {
                 return best
                     .split_whitespace()
                     .next()
                     .map(str::to_owned)
-                    .ok_or_else(|| "Stockfish não retornou um lance.".into());
+                    .ok_or_else(|| BackendError::Job("Stockfish não retornou um lance.".into()));
             }
         }
     };
     tokio::select! {
-        _ = cancel.cancelled() => Err("Partida interrompida.".into()),
-        result = tokio::time::timeout(std::time::Duration::from_secs(15), read) => result.unwrap_or_else(|_| Err("Stockfish excedeu o tempo de resposta.".into())),
+        _ = cancel.cancelled() => Err(BackendError::Job("Partida interrompida.".into())),
+        result = tokio::time::timeout(std::time::Duration::from_secs(15), read) => result.unwrap_or_else(|_| Err(BackendError::Job("Stockfish excedeu o tempo de resposta.".into()))),
     }
 }
 
@@ -633,13 +618,11 @@ pub async fn evaluate_aids(
     factory: &dyn engineroom_backend::review::engine::EngineFactory,
     cancel: &engineroom_backend::review::engine::Cancellation,
     positions: Vec<(usize, AidPosition)>,
-) -> Result<Vec<(usize, i32)>, String> {
+) -> Result<Vec<(usize, i32)>, BackendError> {
     use engineroom_backend::{db::mode::Mode, review::engine};
-    let mut port = factory.acquire(cancel).await.map_err(|e| e.to_string())?;
+    let mut port = factory.acquire(cancel).await?;
     let result = async {
-        engine::configure(port.as_mut(), Some(1), Some(32), 1, cancel)
-            .await
-            .map_err(|e| e.to_string())?;
+        engine::configure(port.as_mut(), Some(1), Some(32), 1, cancel).await?;
         let mut scores = Vec::new();
         for (ply, position) in positions {
             let cp = match position {
@@ -647,18 +630,19 @@ pub async fn evaluate_aids(
                 // by the match adjudicator; a raw FEN cannot express that history.
                 AidPosition::DecidedDraw => 0,
                 AidPosition::Fen(fen) => {
-                    let parsed: Fen = fen.parse().map_err(|_| "FEN inválida.")?;
+                    let parsed: Fen = fen
+                        .parse()
+                        .map_err(|_| BackendError::Job("FEN inválida.".into()))?;
                     let board: Chess = parsed
                         .into_position(shakmaty::CastlingMode::Standard)
-                        .map_err(|_| "Posição inválida.")?;
+                        .map_err(|_| BackendError::Job("Posição inválida.".into()))?;
                     let cp = if board.is_checkmate() {
                         -100_000
                     } else if board.is_stalemate() || board.is_insufficient_material() {
                         0
                     } else {
                         engine::evaluate(port.as_mut(), &fen, Mode::Time, 250, 10_000, cancel)
-                            .await
-                            .map_err(|e| e.to_string())?
+                            .await?
                             .cp
                     };
                     if board.turn().is_white() {
@@ -875,7 +859,7 @@ mod tests {
         board
     }
 
-    fn run_draw_search(lines: VecDeque<String>, position: &str) -> Result<String, String> {
+    fn run_draw_search(lines: VecDeque<String>, position: &str) -> Result<String, BackendError> {
         let rt = tokio::runtime::Runtime::new().expect("runtime");
         let (_tx, closed) = tokio::sync::watch::channel(false);
         let mut port = Port {
