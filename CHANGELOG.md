@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.2.0](https://github.com/PedrFelip/EngineRoom/compare/v3.1.1...v3.2.0) (2026-12-09)
+
+
+### Funcionalidades
+
+* promote EngineRoom 3.2 changes to main ([492c204](https://github.com/PedrFelip/EngineRoom/commit/492c204ef7c21abcf388a33bafbcdf5acb710539))
+* **ui:** make every screen speak the same Rune language ([#111](https://github.com/PedrFelip/EngineRoom/issues/111)) ([9a97eb8](https://github.com/PedrFelip/EngineRoom/commit/9a97eb837c6fd9e8cc5cf9e719b66741f1c3dbc4))
+
 ## [3.1.1](https://github.com/PedrFelip/EngineRoom/compare/v3.1.0...v3.1.1) (2026-12-04)
 
 
