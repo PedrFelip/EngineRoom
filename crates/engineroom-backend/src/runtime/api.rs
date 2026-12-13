@@ -33,6 +33,9 @@ pub enum Command {
         settings: LiveSettings,
     },
     /// Cancels live work up to `request_id` without closing the session.
+    ///
+    /// Request IDs are expected to grow per session: a cancellation drops a
+    /// pending analysis it covers, and stale cancellations are not merged.
     CancelLive { id: String, request_id: u64 },
     /// Unregisters `id` (filtering its stale events, including any not yet
     /// drained) and closes its session; acknowledged by [`Lifecycle::Closed`].
