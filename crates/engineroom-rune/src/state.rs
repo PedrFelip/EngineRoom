@@ -125,11 +125,32 @@ mod play_state;
 mod session_state;
 
 /// Rune edits through &mut TextEdit, including paste, undo and replacement.
-/// Selection-only changes can cause an extra checkpoint, but idle frames
-/// never need to read the draft's bytes.
+/// Any `&mut` access bumps `revision` — selection-only changes included —
+/// so the checkpoint signature uses a cached hash of the text keyed by that
+/// revision: a bump with unchanged text rehashes once and yields the same
+/// signature (no spurious checkpoint), while idle polls never read the
+/// draft's bytes.
 pub struct DraftPgn {
     edit: TextEdit,
     revision: u64,
+    resolved: std::cell::Cell<Option<(u64, u64)>>,
+}
+
+impl DraftPgn {
+    /// Hash of the current text, recomputed only after a revision bump.
+    pub(crate) fn signature_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        if let Some((revision, hash)) = self.resolved.get()
+            && revision == self.revision
+        {
+            return hash;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.edit.text.hash(&mut hasher);
+        let hash = hasher.finish();
+        self.resolved.set(Some((self.revision, hash)));
+        hash
+    }
 }
 
 impl std::ops::Deref for DraftPgn {
@@ -284,6 +305,7 @@ impl Default for State {
             pgn: DraftPgn {
                 edit: TextEdit::new(""),
                 revision: 0,
+                resolved: std::cell::Cell::new(None),
             },
             import_source: ImportSource::Paste,
             import_error: None,
@@ -2060,9 +2082,11 @@ fn pick_candidate<'a>(
 /// component in the frame borrows the result instead of resolving again.
 /// Candidate previews still replay PVs lazily, only when the panel asks.
 pub struct FrameAnalysis<'a> {
+    state: &'a State,
     position: Option<PositionAnalysisRef<'a>>,
     candidate: Option<PositionAnalysisRef<'a>>,
-    last_move: Option<(usize, usize)>,
+    // Computed on first use: most pages never read the last-move highlight.
+    last_move: std::cell::OnceCell<Option<(usize, usize)>>,
     classification: Option<review_data::Classification>,
 }
 
@@ -2081,9 +2105,10 @@ impl<'a> FrameAnalysis<'a> {
             (None, None)
         };
         Self {
+            state,
             position,
             candidate,
-            last_move: state.last_move(),
+            last_move: std::cell::OnceCell::new(),
             // Badges render only with feedback enabled; skip the lookup otherwise.
             classification: (in_review && state.preferences.feedback)
                 .then(|| state.displayed_classification())
@@ -2101,7 +2126,7 @@ impl<'a> FrameAnalysis<'a> {
     }
 
     pub fn last_move(&self) -> Option<(usize, usize)> {
-        self.last_move
+        *self.last_move.get_or_init(|| self.state.last_move())
     }
 
     pub fn classification(&self) -> Option<review_data::Classification> {

@@ -306,14 +306,31 @@ impl State {
             self.swap_with_entry(index);
             let entry = &mut self.workspace[index];
             // The swap can leave an older snapshot of the outgoing review
-            // in this slot. Never expose that review's session or results.
+            // in this slot. Never expose that review's session or results:
+            // default every swapped field, not just the session-bearing
+            // ones, so the hollow slot carries no stale view scalars.
+            // Only the ephemeral selection mirrors the live review, matching
+            // the parked-selection convention in `park_review`.
             entry.game = Game::empty();
+            entry.ply = 0;
+            entry.flipped = false;
+            entry.tab = ReviewTab::default();
+            entry.compact_panel = false;
+            entry.variations.clear();
+            entry.active_variation = None;
+            entry.selected_candidate = 0;
             entry.result = None;
             entry.error = None;
-            entry.progress = None;
             entry.session = Default::default();
-            entry.variations.clear();
+            entry.progress = None;
             entry.live_positions = Default::default();
+            entry.live_running = false;
+            entry.live_during_review = false;
+            entry.live_error = None;
+            entry.live_key = None;
+            entry.profile = self.profile;
+            entry.depth = self.depth;
+            entry.manual_time = self.manual_time;
             entry.selected_square = self.selected_square;
             entry.promotion_pending = self.promotion_pending;
             entry.parked = false;
@@ -469,6 +486,7 @@ impl State {
 
 impl WorkspaceReview {
     pub(crate) fn checkpoint_hash(&self, hash: &mut impl std::hash::Hasher) {
+        debug_assert!(self.parked, "checkpoint_hash on a hollow active entry");
         use std::hash::Hash;
 
         (
@@ -494,6 +512,7 @@ impl WorkspaceReview {
         self.variations.revision().hash(hash);
     }
     pub(crate) fn persisted(&self) -> crate::session_store::SavedReview {
+        debug_assert!(self.parked, "persisted() on a hollow active entry");
         use crate::session_store::{ReviewView, SavedReview, SavedVariation};
         let mut config = self.config.clone();
         config.initial_result = self.result.clone();
@@ -626,10 +645,13 @@ impl State {
                         self.session.open(id);
                         self.bridge_error = None;
                         self.workspace[index].session = self.session.clone();
+                        self.workspace[index].progress = self.real_progress;
+                        self.workspace[index].error = None;
                     }
                     Err(error) => {
                         self.bridge_error = Some(error.clone());
                         self.workspace[index].error = Some(error);
+                        self.workspace[index].progress = self.real_progress;
                     }
                 }
                 continue;
@@ -656,5 +678,49 @@ impl State {
                 self.bridge_error = entry.error.clone();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn switching_reviews_swaps_ownership_and_hollows_the_active_entry() {
+        let mut state = crate::fixtures::workspace_scene();
+        let first = state.workspace[0].key;
+        let second = state.workspace[1].key;
+        assert_eq!(state.active_workspace, Some(first));
+        state.ply = 3;
+        state.real_progress = Some((2, 9));
+        let first_white = state.game.white.clone();
+        assert!(state.real_result.is_some());
+
+        state.activate_review(second);
+        assert_eq!(state.active_workspace, Some(second));
+        assert_ne!(state.game.white, first_white);
+        // The active slot is hollow: no stale scalars from the first review.
+        let hollow = state
+            .workspace
+            .iter()
+            .find(|entry| entry.key == second)
+            .expect("second entry");
+        assert!(!hollow.parked);
+        assert_eq!(hollow.ply, 0);
+        assert!(hollow.live_error.is_none());
+        assert!(hollow.live_key.is_none());
+        assert!(!hollow.live_running);
+        assert!(hollow.game.moves.is_empty());
+        let parked_first = state
+            .workspace
+            .iter()
+            .find(|entry| entry.key == first)
+            .expect("first entry");
+        assert!(parked_first.parked);
+        assert_eq!(parked_first.ply, 3);
+
+        state.activate_review(first);
+        assert_eq!(state.ply, 3);
+        assert_eq!(state.game.white, first_white);
+        assert_eq!(state.real_progress, Some((2, 9)));
+        assert!(state.real_result.is_some());
     }
 }

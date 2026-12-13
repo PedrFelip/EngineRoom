@@ -239,7 +239,7 @@ impl State {
         ] {
             value.hash(&mut hash);
         }
-        self.pgn.revision.hash(&mut hash);
+        self.pgn.signature_hash().hash(&mut hash);
         self.session_order.hash(&mut hash);
         (
             &self.history_filter.text,
@@ -351,6 +351,66 @@ mod revision_tests {
             state.variations = original.clone();
             assert_eq!(before, state.workspace_signature());
         }
+    }
+
+    #[test]
+    fn signature_ignores_draft_revision_bumps_without_text_change() {
+        let mut state = State::default();
+        state.pgn.replace_text("1. e4 *");
+        let first = state.workspace_signature();
+        // Replacing with identical text bumps the revision (selection-only
+        // edits bump it too) but must not change the signature.
+        state.pgn.replace_text("1. e4 *");
+        assert_eq!(first, state.workspace_signature());
+        let _ = std::ops::DerefMut::deref_mut(&mut state.pgn);
+        assert_eq!(first, state.workspace_signature());
+    }
+
+    #[test]
+    fn signature_observes_cursor_and_class_changes() {
+        let mut state = State::default();
+        let root = state.variations.root(0, shakmaty::Chess::default());
+        for token in ["e2e4", "e7e5"] {
+            let m = token
+                .parse::<shakmaty::uci::UciMove>()
+                .unwrap()
+                .to_move(&state.variations.current(root).position)
+                .unwrap();
+            state.variations.append(root, m);
+        }
+        let before = state.workspace_signature();
+        state.variations[root].cursor = 0;
+        assert_ne!(before, state.workspace_signature());
+        state.variations[root].cursor = 2;
+        let cursor_back = state.workspace_signature();
+        state.variations.set_class(
+            root,
+            1,
+            Some(engineroom_backend::review::types::Classification::Bom),
+        );
+        assert_ne!(cursor_back, state.workspace_signature());
+    }
+
+    #[test]
+    fn signature_observes_session_order_and_folder_changes() {
+        let mut state = crate::fixtures::workspace_scene();
+        assert!(state.workspace.len() >= 2, "scene needs two reviews");
+        let before = state.workspace_signature();
+        state.session_order.reverse();
+        assert_ne!(before, state.workspace_signature());
+        state.session_order.reverse();
+        assert_eq!(before, state.workspace_signature());
+
+        let active = state.active_workspace;
+        let parked = state
+            .workspace
+            .iter()
+            .position(|entry| Some(entry.key) != active)
+            .expect("a parked review");
+        state.workspace[parked].folder_id = Some("folder-1".into());
+        assert_ne!(before, state.workspace_signature());
+        state.workspace[parked].folder_id = None;
+        assert_eq!(before, state.workspace_signature());
     }
 
     #[test]

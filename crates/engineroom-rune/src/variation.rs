@@ -71,6 +71,9 @@ impl Variations {
 
     pub fn clear(&mut self) {
         *self = Self::default();
+        // A cleared arena must not reuse the empty-arena revision (0):
+        // that would alias a previously checkpointed empty signature.
+        self.changed();
     }
     fn insert(
         &mut self,
@@ -192,6 +195,23 @@ mod tests {
         assert!(snapshot.current(grandchild).class.is_none());
         arena.clear();
         assert_eq!(snapshot.san(child), ["e4", "e5"]);
+    }
+
+    #[test]
+    fn clear_gets_a_fresh_revision() {
+        let mut arena = Variations::default();
+        let root = arena.root(0, Chess::default());
+        let m = "e2e4"
+            .parse::<shakmaty::uci::UciMove>()
+            .unwrap()
+            .to_move(&arena.current(root).position)
+            .unwrap();
+        arena.append(root, m);
+        let edited = arena.revision();
+        arena.clear();
+        assert!(arena.is_empty());
+        assert_ne!(arena.revision(), 0);
+        assert_ne!(arena.revision(), edited);
     }
 
     #[test]
