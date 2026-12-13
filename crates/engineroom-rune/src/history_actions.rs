@@ -12,22 +12,23 @@ impl State {
         let Some(operation) = self.history.begin(operation) else {
             return;
         };
-        let result = match (&self.bridge, operation) {
-            (Some(bridge), HistoryOperation::List) => bridge.list_games(None),
-            (Some(bridge), HistoryOperation::Page { created_at, id }) => {
-                bridge.list_games(Some(engineroom_backend::db::games::GameCursor {
-                    created_at,
-                    id,
-                }))
-            }
-            (Some(bridge), HistoryOperation::Open { id, reanalyze }) => {
-                bridge.load_game(id, reanalyze, self.history.load_id)
-            }
-            (None, _) => {
-                self.history.error = None;
-                return;
-            }
+        use crate::bridge::Query;
+        let query = match operation {
+            HistoryOperation::List => Query::ListGames { cursor: None },
+            HistoryOperation::Page { created_at, id } => Query::ListGames {
+                cursor: Some(engineroom_backend::db::games::GameCursor { created_at, id }),
+            },
+            HistoryOperation::Open { id, reanalyze } => Query::LoadGame {
+                id,
+                reanalyze,
+                request_id: self.history.load_id,
+            },
         };
+        let Some(bridge) = &self.bridge else {
+            self.history.error = None;
+            return;
+        };
+        let result = bridge.query(query).map_err(|error| error.to_string());
         self.history.submitted(result);
     }
     pub fn refresh_history(&mut self) {
@@ -64,7 +65,11 @@ impl State {
             .bridge
             .as_ref()
             .ok_or_else(|| "Histórico indisponível".to_string())
-            .and_then(|bridge| bridge.delete_game(id));
+            .and_then(|bridge| {
+                bridge
+                    .send(crate::bridge::Command::DeleteGame(id))
+                    .map_err(|error| error.to_string())
+            });
         self.history.delete_submitted(result);
     }
     /// A game loaded from history. Only the latest open request may land:

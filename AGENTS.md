@@ -24,6 +24,11 @@ e `bun install --frozen-lockfile && bun run test` em `.github/scripts/`.
 - `crates/engineroom-uci` gerencia Stockfish e seu ciclo de vida.
   O lease é exclusivo e só é liberado após encerrar e aguardar os processos.
   A navegação mais recente invalida buscas ao vivo anteriores.
+- `crates/engineroom-backend` expõe o runtime por `BackendHandle`
+  (`Command`, `Query`, um único `drain` de `BackendEvent` e `BackendError`
+  estruturado). Cada ator tem fila própria e limitada (`runtime/queue.rs`):
+  filas cheias rejeitam com `Busy` sem bloquear, cancelamentos e fechamentos
+  sempre entram, e fechar uma sessão não bloqueia as outras.
 - `crates/engineroom-sqlite` mantém cache, histórico e migrações idempotentes.
   Preserve consultas de cobertura, tratamento de corrupção e erros de I/O.
 - O aplicativo Rune fica em `crates/engineroom-rune/src`, com manifesto na raiz.

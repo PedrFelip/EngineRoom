@@ -6,8 +6,10 @@
 //! converting the Rune [`rune::Waker`], resolving the engine/database
 //! paths and CLI/environment modes, wiring the SQLite history port, the
 //! PGN export file dialog, and adapting play jobs (which use Rune's
-//! match types) to the typed backend job interface. The public API is
-//! unchanged for the rest of the crate.
+//! match types) to the typed backend job interface. The rest of the crate
+//! talks to the backend through the typed [`Command`]/[`Query`]/
+//! [`BackendEvent`] API re-exported here, never through infrastructure
+//! types; errors stay [`BackendError`] until the UI presents them.
 use engineroom_backend::{
     imports,
     review::{
@@ -15,7 +17,7 @@ use engineroom_backend::{
         native_engine::NativeEngineFactory,
         repository::{BypassCacheRepository, CacheMode, Repository, SqliteRepository},
         session::{Resources, SchedulerMode},
-        types::{LiveRequest, LiveSettings, ReviewConfig},
+        types::LiveSettings,
     },
     runtime::{Backend, Config as BackendConfig, Library},
 };
@@ -26,15 +28,21 @@ use std::{
 };
 // Test modules in `bridge/` historically imported these through `super::*`.
 #[cfg(test)]
-use engineroom_backend::review::types::ReviewError;
+use engineroom_backend::review::types::{LiveRequest, ReviewConfig, ReviewError};
 #[cfg(test)]
 use std::sync::{atomic::Ordering, mpsc};
 
-pub use engineroom_backend::runtime::{DataEvent, Lifecycle as BridgeLifecycle, LifecycleOrigin};
+pub use engineroom_backend::runtime::{
+    BackendError, BackendEvent, Command, DataEvent, Lifecycle as BridgeLifecycle, LifecycleOrigin,
+    Query,
+};
 
 pub struct Bridge {
     scheduler: SchedulerMode,
     core: Backend,
+    /// Events drained by the per-category test helpers but not yet taken.
+    #[cfg(test)]
+    backlog: std::sync::Mutex<Vec<BackendEvent>>,
 }
 
 impl Bridge {
@@ -125,6 +133,8 @@ impl Bridge {
         Ok(Self {
             scheduler,
             core: Backend::new(config)?,
+            #[cfg(test)]
+            backlog: std::sync::Mutex::default(),
         })
     }
 
@@ -133,10 +143,6 @@ impl Bridge {
     #[cfg(test)]
     pub fn block_on<F: std::future::Future>(&self, future: F) -> F::Output {
         self.core.block_on(future)
-    }
-
-    pub fn cancel_play(&self, request: u64) {
-        self.core.cancel_play(request);
     }
 
     #[cfg(test)]
@@ -163,70 +169,48 @@ impl Bridge {
             });
     }
 
-    pub fn open(&self, id: &str, config: ReviewConfig) -> Result<(), String> {
-        self.core.open(id, config)
+    /// Submits a command; live analysis settings are clamped to this
+    /// machine's engine slots before they reach the backend.
+    ///
+    /// # Errors
+    /// Returns the backend's structured rejection (busy queue, duplicate
+    /// session, shutdown).
+    pub fn send(&self, command: Command) -> Result<(), BackendError> {
+        self.core.send(match command {
+            Command::AnalyzePosition {
+                id,
+                request_id,
+                request,
+                settings,
+            } => Command::AnalyzePosition {
+                id,
+                request_id,
+                request,
+                settings: clamp_live_settings(settings),
+            },
+            command => command,
+        })
     }
 
-    pub fn analyze(
-        &self,
-        id: &str,
-        request_id: u64,
-        request: LiveRequest,
-        mut settings: LiveSettings,
-    ) -> Result<(), String> {
-        let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        settings.threads = settings
-            .threads
-            .min((threads / engine_slots()).max(1) as u32);
-        settings.memory_mb = settings.memory_mb.min(512);
-        self.core.analyze(id, request_id, request, settings)
+    /// Submits a read whose result arrives as [`DataEvent`].
+    ///
+    /// # Errors
+    /// Returns the backend's structured rejection.
+    pub fn query(&self, query: Query) -> Result<(), BackendError> {
+        self.core.query(query)
     }
 
-    pub fn cancel_live(&self, id: String, request_id: u64) {
-        self.core.cancel_live(id, request_id);
-    }
-
-    pub fn close(&self, id: String) {
-        self.core.close(id);
-    }
-
-    pub fn search_chesscom(&self, request: imports::SearchRequest) -> Result<(), String> {
-        self.core.search_chesscom(request)
-    }
-
-    pub fn cancel_chesscom(&self, id: String) {
-        self.core.cancel_chesscom(id);
-    }
-
-    pub fn drain_imports(&self) -> Vec<imports::Event> {
-        self.core.drain_imports()
-    }
-
-    pub fn list_games(
-        &self,
-        cursor: Option<engineroom_backend::db::games::GameCursor>,
-    ) -> Result<(), String> {
-        self.core.list_games(cursor)
-    }
-
-    pub fn storage_stats(&self) -> Result<(), String> {
-        self.core.storage_stats()
-    }
-
-    pub fn clear_cache(&self) -> Result<(), String> {
-        self.core.clear_cache()
-    }
-
-    pub fn clear_history(&self) -> Result<(), String> {
-        self.core.clear_history()
-    }
-
-    pub fn load_game(&self, id: i64, reanalyze: bool, request_id: u64) -> Result<(), String> {
-        self.core.load_game(id, reanalyze, request_id)
-    }
-
-    pub fn delete_game(&self, id: i64) -> Result<(), String> {
-        self.core.delete_game(id)
+    /// Drains every pending backend event in processing order.
+    pub fn drain(&self) -> Vec<BackendEvent> {
+        #[cfg(test)]
+        {
+            let mut events =
+                std::mem::take(&mut *self.backlog.lock().expect("bridge test backlog"));
+            events.extend(self.core.drain());
+            events
+        }
+        #[cfg(not(test))]
+        self.core.drain()
     }
 
     pub fn export_pgn(&self, pgn: String, review: engineroom_backend::review::types::ReviewResult) {
@@ -252,33 +236,20 @@ impl Bridge {
                 .map_err(|error| error.to_string())?
             }
             .await;
-            publisher.publish(DataEvent::PgnExport(result));
+            publisher.publish(DataEvent::PgnExport(result.map_err(BackendError::Job)));
         });
     }
+}
 
-    pub fn start_probe(&self) {
-        self.core.start_probe();
-    }
-
-    pub fn drain_data(&self) -> Vec<DataEvent> {
-        self.core.drain_data()
-    }
-
-    pub fn read_file(&self, path: PathBuf) -> Result<(), String> {
-        self.core.read_file(path)
-    }
-
-    pub fn drain_files(&self) -> Vec<Result<String, String>> {
-        self.core.drain_files()
-    }
-
-    pub fn drain(&self) -> Vec<engineroom_backend::review::types::Envelope> {
-        self.core.drain()
-    }
-
-    pub fn drain_lifecycle(&self) -> Vec<BridgeLifecycle> {
-        self.core.drain_lifecycle()
-    }
+/// Limits live analysis to this machine's share of threads and a bounded
+/// hash size, so concurrent engine slots never oversubscribe the host.
+fn clamp_live_settings(mut settings: LiveSettings) -> LiveSettings {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    settings.threads = settings
+        .threads
+        .min((threads / engine_slots()).max(1) as u32);
+    settings.memory_mb = settings.memory_mb.min(512);
+    settings
 }
 
 /// Resolves the review scheduler mode from CLI arguments or `ENGINE_ROOM_SCHEDULER`.
@@ -558,3 +529,6 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "bridge/play_qa_tests.rs"]
 mod play_qa_tests;
+#[cfg(test)]
+#[path = "bridge/test_api.rs"]
+mod test_api;

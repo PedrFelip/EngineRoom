@@ -1,24 +1,44 @@
 //! Tokio runtime, actors and task coordination for the native session API.
 //!
-//! This module owns everything that used to live in the Rune bridge:
-//! the multi-threaded Tokio runtime, the session actor (open/analyze/
-//! cancel/close with per-generation registration), the Chess.com import
-//! actor, the isolated history and file queues, cancellable play/probe
-//! tasks, and ordered shutdown that awaits engine teardown before the
-//! lease is released.
+//! [`Backend`] owns the multi-threaded Tokio runtime and its actors: the
+//! session actor (open/analyze/cancel/close with per-generation
+//! registration), the Chess.com import actor, the isolated history and
+//! file queues, and cancellable play/probe tasks. Dropping it shuts down in
+//! order and awaits engine teardown before the lease is released.
 //!
-//! The interface is typed and UI-free: hosts inject a [`Wake`] callback
-//! and drain events through the `drain_*` methods, inject the engine
-//! factory/repository ports, and supply play jobs as closures that
-//! receive the factory and a [`Cancellation`](crate::review::engine::Cancellation).
-//! Replacing the history backend only requires passing a different
-//! [`Library`] port; session handling never observes it.
+//! Hosts talk to it through a cloneable [`BackendHandle`] with a typed API
+//! ([`Command`], [`Query`], [`BackendEvent`], [`BackendError`]): commands
+//! and queries are accepted or rejected without blocking, and every outcome
+//! comes back from a single [`BackendHandle::drain`]. Hosts inject a
+//! [`Wake`] callback, the engine factory/repository ports, and play jobs as
+//! closures that receive the factory and a
+//! [`Cancellation`](crate::review::engine::Cancellation). Replacing the
+//! history backend only requires passing a different [`Library`] port;
+//! session handling never observes it.
+//!
+//! # Queues
+//!
+//! Each actor reads its own bounded mailbox (see `queue`), so a slow
+//! history query, file read or engine teardown never delays another
+//! queue. Full mailboxes reject ordinary work with [`BackendError::Busy`]
+//! instead of blocking the UI; cancellations and closes are always
+//! admitted and served first, and a newer analysis or load replaces the
+//! queued one it supersedes. Closing a session runs as its own task: other
+//! sessions keep opening, analyzing and closing meanwhile, and intents for
+//! the closing ID wait, in order, until its teardown finished.
 
 pub mod probe;
 
+mod api;
 mod ports;
+mod queue;
 
+pub use api::{
+    BackendError, BackendEvent, Command, DataEvent, Lifecycle, LifecycleOrigin, Query, Queue,
+    Service,
+};
 pub use ports::{FileReader, Library, LocalFileReader, Wake};
+pub use queue::OutboxStats;
 
 use crate::{
     imports::{self, ImportTasks},
@@ -26,17 +46,19 @@ use crate::{
         engine::{Cancellation, EngineFactory},
         repository::Repository,
         session::{Resources, ReviewSessions, SchedulerMode},
-        types::{Envelope, LiveRequest, LiveSettings, ReviewConfig, ReviewError},
+        types::{LiveRequest, LiveSettings, ReviewConfig, ReviewError, ReviewErrorCode},
     },
 };
+use engineroom_application::db::history::GameCursor;
+use queue::{Intent, Mailbox, Merge, Outbox};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     future::Future,
+    ops::Deref,
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
-        mpsc,
     },
 };
 
@@ -47,67 +69,27 @@ const HISTORY_PAGE: usize = 100;
 /// Owner label used for every session/import owned by the single window.
 const OWNER: &str = "window";
 
-// Integration contract: drain() retains the existing analysis stream; drain_lifecycle()
-// reports asynchronous open/close acknowledgements and typed failures. Consumers should
-// associate these with session IDs and ignore superseded opens.
-/// The operation that produced a [`Lifecycle::Error`].
-///
-/// Failures of live requests are recoverable: the session itself may still be
-/// running. Keeping the origin explicit lets the UI avoid closing a healthy
-/// session while still honoring a genuine `SessionClosed` failure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LifecycleOrigin {
-    Open,
-    Analyze,
-    Cancel,
-    Close,
-}
-
-/// Asynchronous acknowledgement of a session operation.
-#[derive(Debug, Clone)]
-pub enum Lifecycle {
-    Opened {
-        id: String,
-    },
-    Closed {
-        id: String,
-    },
-    Error {
-        id: String,
-        error: ReviewError,
-        origin: LifecycleOrigin,
-    },
-}
-
-/// Side-channel results that are not part of the analysis stream.
-pub enum DataEvent {
-    PlayAid(u64, Result<Vec<(usize, i32)>, String>),
-    PlayMove(u64, Result<String, String>),
-    Games(
-        Result<engineroom_application::db::history::GamePage, String>,
-        bool,
-    ),
-    Deleted(i64, Result<(), String>),
-    Probe(Result<Option<String>, String>),
-    PgnExport(Result<Option<()>, String>),
-    Storage(Result<engineroom_application::db::history::StorageStats, String>),
-    Cleared(Result<(), String>, bool),
-    Game(Result<Option<Box<ReviewConfig>>, String>, bool, u64),
-}
+/// Pending session intents admitted before [`BackendError::Busy`].
+pub const SESSION_CAPACITY: usize = 256;
+/// Pending Chess.com intents admitted before [`BackendError::Busy`].
+pub const IMPORT_CAPACITY: usize = 8;
+/// Pending history/storage intents admitted before [`BackendError::Busy`].
+pub const HISTORY_CAPACITY: usize = 32;
+/// Pending file reads admitted before [`BackendError::Busy`].
+pub const FILE_CAPACITY: usize = 8;
 
 /// Cloneable publisher for detached jobs (for example, file-dialog exports
 /// owned by the host) that report through [`DataEvent`].
 #[derive(Clone)]
 pub struct DataPublisher {
-    sender: mpsc::Sender<DataEvent>,
-    wake: Wake,
+    inner: Arc<Inner>,
 }
 
 impl DataPublisher {
     /// Queues `event` and invokes the wake callback.
     pub fn publish(&self, event: DataEvent) {
-        let _ = self.sender.send(event);
-        (self.wake)();
+        self.inner.outbox.push_data(event);
+        (self.inner.wake)();
     }
 }
 
@@ -116,17 +98,39 @@ enum ImportIntent {
     Cancel(String),
 }
 
+impl Intent for ImportIntent {
+    fn merge(&self, newer: &Self) -> Merge {
+        match (self, newer) {
+            // A newer search replaces the owner's pending one.
+            (Self::Search(queued), Self::Search(newer)) if queued.owner == newer.owner => {
+                Merge::Replace
+            }
+            (Self::Search(queued), Self::Cancel(id)) if queued.request_id == *id => Merge::Drop,
+            (Self::Cancel(queued), Self::Cancel(id)) if queued == id => Merge::Absorb,
+            _ => Merge::Keep,
+        }
+    }
+    fn urgent(&self) -> bool {
+        matches!(self, Self::Cancel(_))
+    }
+    fn follows(&self, earlier: &Self) -> bool {
+        match (self, earlier) {
+            (Self::Cancel(id), Self::Search(search)) => search.request_id == *id,
+            _ => false,
+        }
+    }
+}
+
 enum SessionIntent {
     Open {
         id: String,
-        config: ReviewConfig,
+        config: Box<ReviewConfig>,
         generation: u64,
     },
     Analyze {
         id: String,
         request_id: u64,
-        request: LiveRequest,
-        settings: LiveSettings,
+        live: Box<(LiveRequest, LiveSettings)>,
     },
     Cancel {
         id: String,
@@ -137,14 +141,95 @@ enum SessionIntent {
     },
 }
 
+impl SessionIntent {
+    fn id(&self) -> &str {
+        match self {
+            Self::Open { id, .. }
+            | Self::Analyze { id, .. }
+            | Self::Cancel { id, .. }
+            | Self::Close { id } => id,
+        }
+    }
+}
+
+impl Intent for SessionIntent {
+    fn merge(&self, newer: &Self) -> Merge {
+        if self.id() != newer.id() {
+            return Merge::Keep;
+        }
+        match (self, newer) {
+            // Latest navigation wins: only the newest live request matters.
+            (
+                Self::Analyze {
+                    request_id: old, ..
+                },
+                Self::Analyze {
+                    request_id: new, ..
+                },
+            )
+            | (
+                Self::Cancel {
+                    request_id: old, ..
+                },
+                Self::Cancel {
+                    request_id: new, ..
+                },
+            ) => {
+                if new >= old {
+                    Merge::Replace
+                } else {
+                    Merge::Absorb
+                }
+            }
+            // Closing makes pending live work of the same session moot.
+            (Self::Analyze { .. } | Self::Cancel { .. }, Self::Close { .. }) => Merge::Drop,
+            _ => Merge::Stop,
+        }
+    }
+    fn urgent(&self) -> bool {
+        matches!(self, Self::Cancel { .. } | Self::Close { .. })
+    }
+    fn follows(&self, earlier: &Self) -> bool {
+        self.id() == earlier.id()
+    }
+}
+
 enum HistoryIntent {
-    ListGames(Option<engineroom_application::db::history::GameCursor>),
+    ListGames(Option<GameCursor>),
     StorageStats,
     ClearCache,
     ClearHistory,
     LoadGame(i64, bool, u64),
     DeleteGame(i64),
 }
+
+impl HistoryIntent {
+    fn mutates(&self) -> bool {
+        matches!(
+            self,
+            Self::ClearCache | Self::ClearHistory | Self::DeleteGame(_)
+        )
+    }
+}
+
+impl Intent for HistoryIntent {
+    fn merge(&self, newer: &Self) -> Merge {
+        match (self, newer) {
+            // A read never moves ahead of a pending mutation.
+            (queued, newer) if queued.mutates() && !newer.mutates() => Merge::Stop,
+            (Self::ListGames(None), Self::ListGames(None))
+            | (Self::StorageStats, Self::StorageStats)
+            | (Self::LoadGame(..), Self::LoadGame(..)) => Merge::Replace,
+            (Self::ClearCache, Self::ClearCache) | (Self::ClearHistory, Self::ClearHistory) => {
+                Merge::Absorb
+            }
+            (Self::DeleteGame(queued), Self::DeleteGame(id)) if queued == id => Merge::Absorb,
+            _ => Merge::Keep,
+        }
+    }
+}
+
+impl Intent for PathBuf {}
 
 struct PlayTask {
     cancel: tokio::sync::watch::Sender<bool>,
@@ -193,40 +278,87 @@ impl Config {
     }
 }
 
+/// State shared by the handle, the actors and the tracked tasks.
+struct Inner {
+    scheduler: SchedulerMode,
+    runtime: tokio::runtime::Handle,
+    factory: Arc<dyn EngineFactory>,
+    wake: Wake,
+    sessions: Mailbox<SessionIntent>,
+    imports: Mailbox<ImportIntent>,
+    history: Mailbox<HistoryIntent>,
+    files: Mailbox<PathBuf>,
+    generation: AtomicU64,
+    registrations: Mutex<HashMap<String, u64>>,
+    outbox: Outbox,
+    /// Play jobs by request ID; `None` once shutdown began.
+    play_tasks: Mutex<Option<HashMap<u64, PlayTask>>>,
+    probe_cancel: tokio::sync::watch::Sender<bool>,
+    /// The in-flight probe; `Err(())` once shutdown began.
+    probe_task: Mutex<Result<Option<tokio::task::JoinHandle<()>>, ()>>,
+}
+
+impl Inner {
+    fn notify(&self) {
+        (self.wake)();
+    }
+
+    fn lifecycle(&self, event: Lifecycle) {
+        self.outbox.push_lifecycle(event);
+        self.notify();
+    }
+
+    fn data(&self, event: DataEvent) {
+        self.outbox.push_data(event);
+        self.notify();
+    }
+
+    fn registered(&self, id: &str) -> Option<u64> {
+        lock(&self.registrations).get(id).copied()
+    }
+
+    fn unregister(&self, id: &str, generation: u64) {
+        let mut registrations = lock(&self.registrations);
+        if registrations.get(id) == Some(&generation) {
+            registrations.remove(id);
+        }
+    }
+}
+
+/// Cloneable, thread-safe host API of a running [`Backend`].
+///
+/// Every method returns without waiting for the actors. After the owning
+/// [`Backend`] is dropped, commands and queries fail with
+/// [`BackendError::Closed`] and new jobs are not started.
+#[derive(Clone)]
+pub struct BackendHandle {
+    inner: Arc<Inner>,
+}
+
 /// Owned Tokio runtime plus its actors and tracked tasks.
 ///
 /// Dropping the backend cancels probes and play tasks, drains the import,
 /// file, history and session actors in order, and only then releases the
 /// runtime: engine teardown is always awaited, never detached.
 pub struct Backend {
-    scheduler: SchedulerMode,
+    handle: BackendHandle,
     runtime: tokio::runtime::Runtime,
-    import_actor: Option<tokio::task::JoinHandle<()>>,
-    import_intents: Option<tokio::sync::mpsc::UnboundedSender<ImportIntent>>,
-    import_events: mpsc::Receiver<imports::Event>,
-    session_actor: Option<tokio::task::JoinHandle<()>>,
-    session_intents: Option<tokio::sync::mpsc::UnboundedSender<SessionIntent>>,
-    history_actor: Option<tokio::task::JoinHandle<()>>,
-    history_intents: Option<tokio::sync::mpsc::UnboundedSender<HistoryIntent>>,
-    file_actor: Option<tokio::task::JoinHandle<()>>,
-    file_intents: Option<tokio::sync::mpsc::UnboundedSender<PathBuf>>,
-    generation: Arc<AtomicU64>,
-    registrations: Arc<Mutex<HashMap<String, u64>>>,
-    events: mpsc::Receiver<(u64, Envelope)>,
-    lifecycle: mpsc::Receiver<Lifecycle>,
-    files: mpsc::Receiver<Result<String, String>>,
-    data: mpsc::Receiver<DataEvent>,
-    play_tasks: Mutex<HashMap<u64, PlayTask>>,
-    probe_cancel: tokio::sync::watch::Sender<bool>,
-    probe_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    factory: Arc<dyn EngineFactory>,
-    data_publisher: DataPublisher,
+    /// Actors in shutdown order: imports, files, history, sessions.
+    actors: Vec<tokio::task::JoinHandle<()>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Deref for Backend {
+    type Target = BackendHandle;
+
+    fn deref(&self) -> &BackendHandle {
+        &self.handle
+    }
 }
 
 impl Backend {
@@ -246,276 +378,42 @@ impl Backend {
             files,
         } = config;
         let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-
-        // Import actor: Chess.com searches run independently of engine leases.
-        let (import_tx, import_events) = mpsc::channel();
-        let (import_intents, mut import_rx) =
-            tokio::sync::mpsc::unbounded_channel::<ImportIntent>();
-        let import_wake = wake.clone();
-        let import_actor = runtime.spawn(async move {
-            let tasks = ImportTasks::new(http);
-            while let Some(intent) = import_rx.recv().await {
-                match intent {
-                    ImportIntent::Search(request) => {
-                        let id = request.request_id.clone();
-                        let tx = import_tx.clone();
-                        let publish_wake = import_wake.clone();
-                        if let Err(error) = tasks
-                            .replace(request, move |event| {
-                                let _ = tx.send(event);
-                                publish_wake();
-                            })
-                            .await
-                        {
-                            let _ = import_tx.send(imports::Event {
-                                request_id: id,
-                                body: imports::EventBody::Error { error },
-                            });
-                            import_wake();
-                        }
-                    }
-                    ImportIntent::Cancel(id) => {
-                        let _ = tasks.cancel(OWNER, &id).await;
-                    }
-                }
-            }
-            if let Some(shutdown) = tasks.begin_shutdown() {
-                shutdown.await;
-            }
-        });
-
-        // Session actor: serializes open/analyze/cancel/close intents and
-        // filters envelope delivery by the generation registered at open.
-        let sessions = Arc::new(
-            ReviewSessions::new(factory.clone(), repository, resources).with_scheduler(scheduler),
-        );
-        let (sender, events) = mpsc::channel();
-        let (lifecycle_tx, lifecycle) = mpsc::channel();
-        let (data_tx, data) = mpsc::channel();
-        let data_publisher = DataPublisher {
-            sender: data_tx.clone(),
-            wake: wake.clone(),
-        };
-        let (session_intents, mut session_rx) =
-            tokio::sync::mpsc::unbounded_channel::<SessionIntent>();
-        let generation = Arc::new(AtomicU64::new(0));
-        let registrations = Arc::new(Mutex::new(HashMap::<String, u64>::new()));
-        let session_registrations = registrations.clone();
-        let session_wake = wake.clone();
-        let session_actor = runtime.spawn(async move {
-            while let Some(intent) = session_rx.recv().await {
-                match intent {
-                    SessionIntent::Open {
-                        id,
-                        config,
-                        generation,
-                    } => {
-                        if lock(&session_registrations).get(&id) != Some(&generation) {
-                            continue;
-                        }
-                        let event_sender = sender.clone();
-                        let event_wake = session_wake.clone();
-                        let event_registrations = session_registrations.clone();
-                        match sessions.open(&id, OWNER, config, move |event| {
-                            if lock(&event_registrations).get(&event.session_id)
-                                != Some(&generation)
-                            {
-                                return true;
-                            }
-                            let sent = event_sender.send((generation, event)).is_ok();
-                            event_wake();
-                            sent
-                        }) {
-                            Ok(()) => {
-                                publish_lifecycle(
-                                    &lifecycle_tx,
-                                    &session_wake,
-                                    Lifecycle::Opened { id },
-                                );
-                            }
-                            Err(error) => {
-                                let mut registrations = lock(&session_registrations);
-                                if registrations.get(&id) == Some(&generation) {
-                                    registrations.remove(&id);
-                                }
-                                drop(registrations);
-                                publish_lifecycle(
-                                    &lifecycle_tx,
-                                    &session_wake,
-                                    Lifecycle::Error {
-                                        id,
-                                        error,
-                                        origin: LifecycleOrigin::Open,
-                                    },
-                                );
-                            }
-                        }
-                    }
-                    SessionIntent::Analyze {
-                        id,
-                        request_id,
-                        request,
-                        settings,
-                    } => {
-                        if let Err(error) =
-                            sessions.analyze_position(&id, OWNER, request_id, request, settings)
-                        {
-                            publish_lifecycle(
-                                &lifecycle_tx,
-                                &session_wake,
-                                Lifecycle::Error {
-                                    id,
-                                    error,
-                                    origin: LifecycleOrigin::Analyze,
-                                },
-                            );
-                        }
-                    }
-                    SessionIntent::Cancel { id, request_id } => {
-                        if let Err(error) = sessions.enqueue_live_cancel(&id, OWNER, request_id) {
-                            publish_lifecycle(
-                                &lifecycle_tx,
-                                &session_wake,
-                                Lifecycle::Error {
-                                    id,
-                                    error,
-                                    origin: LifecycleOrigin::Cancel,
-                                },
-                            );
-                        }
-                    }
-                    SessionIntent::Close { id } => {
-                        let result = sessions.close(&id, OWNER).await;
-                        publish_lifecycle(
-                            &lifecycle_tx,
-                            &session_wake,
-                            match result {
-                                Ok(()) => Lifecycle::Closed { id },
-                                Err(error) => Lifecycle::Error {
-                                    id,
-                                    error,
-                                    origin: LifecycleOrigin::Close,
-                                },
-                            },
-                        );
-                    }
-                }
-            }
-            sessions.shutdown().await;
-        });
-
-        // History actor: isolated queue over the injected Library port, so
-        // storage work never delays session intents handled above.
-        let (history_intents, mut history_rx) =
-            tokio::sync::mpsc::unbounded_channel::<HistoryIntent>();
-        let history_wake = wake.clone();
-        let history_actor = runtime.spawn(async move {
-            while let Some(intent) = history_rx.recv().await {
-                let event = match intent {
-                    HistoryIntent::ListGames(cursor) => {
-                        let append = cursor.is_some();
-                        let result = match &history {
-                            Some(library) => library
-                                .list_games(HISTORY_PAGE, cursor)
-                                .await
-                                .map_err(|e| e.to_string()),
-                            None => Err("Histórico indisponível".into()),
-                        };
-                        DataEvent::Games(result, append)
-                    }
-                    HistoryIntent::LoadGame(id, reanalyze, request_id) => {
-                        let result = match &history {
-                            Some(library) => library
-                                .review_config(id)
-                                .await
-                                .map(|config| config.map(Box::new))
-                                .map_err(|e| e.to_string()),
-                            None => Err("Histórico indisponível".into()),
-                        };
-                        DataEvent::Game(result, reanalyze, request_id)
-                    }
-                    HistoryIntent::DeleteGame(id) => {
-                        let result = match &history {
-                            Some(library) => library
-                                .delete_game(id)
-                                .await
-                                .map_err(|error| error.to_string()),
-                            None => Err("Histórico indisponível".into()),
-                        };
-                        DataEvent::Deleted(id, result)
-                    }
-                    HistoryIntent::StorageStats => {
-                        let result = match &history {
-                            Some(library) => {
-                                library.storage_stats().await.map_err(|e| e.to_string())
-                            }
-                            None => Err("Armazenamento indisponível".into()),
-                        };
-                        DataEvent::Storage(result)
-                    }
-                    HistoryIntent::ClearCache => {
-                        let result = match &history {
-                            Some(library) => library.clear_cache().await.map_err(|e| e.to_string()),
-                            None => Err("Armazenamento indisponível".into()),
-                        };
-                        DataEvent::Cleared(result, false)
-                    }
-                    HistoryIntent::ClearHistory => {
-                        let result = match &history {
-                            Some(library) => library.clear_games().await.map_err(|e| e.to_string()),
-                            None => Err("Armazenamento indisponível".into()),
-                        };
-                        DataEvent::Cleared(result, true)
-                    }
-                };
-                let _ = data_tx.send(event);
-                history_wake();
-            }
-        });
-
-        // File actor: isolated queue over the injected FileReader port.
-        let (files_tx, file_results) = mpsc::channel();
-        let (file_intents, mut file_rx) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
-        let file_wake = wake.clone();
-        let file_actor = runtime.spawn(async move {
-            while let Some(path) = file_rx.recv().await {
-                let result = files.read_to_string(&path).await;
-                let _ = files_tx.send(result);
-                file_wake();
-            }
-        });
-
         let (probe_cancel, _) = tokio::sync::watch::channel(false);
-        Ok(Self {
+        let inner = Arc::new(Inner {
             scheduler,
-            runtime,
-            import_actor: Some(import_actor),
-            import_intents: Some(import_intents),
-            import_events,
-            session_actor: Some(session_actor),
-            session_intents: Some(session_intents),
-            history_actor: Some(history_actor),
-            history_intents: Some(history_intents),
-            file_actor: Some(file_actor),
-            file_intents: Some(file_intents),
-            generation,
-            registrations,
-            events,
-            lifecycle,
-            files: file_results,
-            data,
-            play_tasks: Mutex::new(HashMap::new()),
+            runtime: runtime.handle().clone(),
+            factory: factory.clone(),
+            wake,
+            sessions: Mailbox::new(Queue::Sessions, SESSION_CAPACITY),
+            imports: Mailbox::new(Queue::Imports, IMPORT_CAPACITY),
+            history: Mailbox::new(Queue::History, HISTORY_CAPACITY),
+            files: Mailbox::new(Queue::Files, FILE_CAPACITY),
+            generation: AtomicU64::new(0),
+            registrations: Mutex::new(HashMap::new()),
+            outbox: Outbox::default(),
+            play_tasks: Mutex::new(Some(HashMap::new())),
             probe_cancel,
-            probe_task: Mutex::new(None),
-            factory,
-            data_publisher,
+            probe_task: Mutex::new(Ok(None)),
+        });
+        let sessions =
+            Arc::new(ReviewSessions::new(factory, repository, resources).with_scheduler(scheduler));
+        let actors = vec![
+            runtime.spawn(import_actor(inner.clone(), http)),
+            runtime.spawn(file_actor(inner.clone(), files)),
+            runtime.spawn(history_actor(inner.clone(), history)),
+            runtime.spawn(session_actor(inner.clone(), sessions)),
+        ];
+        Ok(Self {
+            handle: BackendHandle { inner },
+            runtime,
+            actors,
         })
     }
 
-    /// Returns the configured session execution strategy.
+    /// Returns a cloneable handle to this backend's API.
     #[must_use]
-    pub fn scheduler(&self) -> SchedulerMode {
-        self.scheduler
+    pub fn handle(&self) -> BackendHandle {
+        self.handle.clone()
     }
 
     /// Runs `future` on the owned runtime and returns its output.
@@ -525,11 +423,95 @@ impl Backend {
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
         self.runtime.block_on(future)
     }
+}
+
+impl BackendHandle {
+    /// Returns the configured session execution strategy.
+    #[must_use]
+    pub fn scheduler(&self) -> SchedulerMode {
+        self.inner.scheduler
+    }
+
+    /// Submits a command without blocking.
+    ///
+    /// # Errors
+    /// [`BackendError::SessionExists`] when opening an ID that is still
+    /// registered, [`BackendError::Busy`] when the target queue is full
+    /// (cancellations and closes are always admitted), and
+    /// [`BackendError::Closed`] after shutdown began.
+    pub fn send(&self, command: Command) -> Result<(), BackendError> {
+        let inner = &self.inner;
+        match command {
+            Command::OpenReview { id, config } => self.open(id, config),
+            Command::AnalyzePosition {
+                id,
+                request_id,
+                request,
+                settings,
+            } => inner.sessions.push(SessionIntent::Analyze {
+                id,
+                request_id,
+                live: Box::new((request, settings)),
+            }),
+            Command::CancelLive { id, request_id } => inner
+                .sessions
+                .push(SessionIntent::Cancel { id, request_id }),
+            Command::CloseReview { id } => {
+                lock(&inner.registrations).remove(&id);
+                inner.sessions.push(SessionIntent::Close { id })
+            }
+            Command::SearchChessCom(request) => inner.imports.push(ImportIntent::Search(request)),
+            Command::CancelChessCom { request_id } => {
+                inner.imports.push(ImportIntent::Cancel(request_id))
+            }
+            Command::ReadFile(path) => inner.files.push(path),
+            Command::DeleteGame(id) => inner.history.push(HistoryIntent::DeleteGame(id)),
+            Command::ClearCache => inner.history.push(HistoryIntent::ClearCache),
+            Command::ClearHistory => inner.history.push(HistoryIntent::ClearHistory),
+            Command::StartProbe => self.start_probe(),
+            Command::CancelPlay(request) => {
+                self.cancel_play(request);
+                Ok(())
+            }
+        }
+    }
+
+    /// Submits a read whose result arrives as [`BackendEvent::Data`].
+    ///
+    /// # Errors
+    /// [`BackendError::Busy`] when the history queue is full and
+    /// [`BackendError::Closed`] after shutdown began.
+    pub fn query(&self, query: Query) -> Result<(), BackendError> {
+        self.inner.history.push(match query {
+            Query::ListGames { cursor } => HistoryIntent::ListGames(cursor),
+            Query::LoadGame {
+                id,
+                reanalyze,
+                request_id,
+            } => HistoryIntent::LoadGame(id, reanalyze, request_id),
+            Query::StorageStats => HistoryIntent::StorageStats,
+        })
+    }
+
+    /// Drains every pending event: imports, data, files, lifecycle, then
+    /// the analysis envelopes of currently registered generations.
+    #[must_use]
+    pub fn drain(&self) -> Vec<BackendEvent> {
+        self.inner.outbox.drain(|id| self.inner.registered(id))
+    }
+
+    /// Consolidation counters of the event outbox.
+    #[must_use]
+    pub fn outbox_stats(&self) -> OutboxStats {
+        self.inner.outbox.stats()
+    }
 
     /// Returns a publisher for detached host jobs reporting [`DataEvent`]s.
     #[must_use]
     pub fn data_publisher(&self) -> DataPublisher {
-        self.data_publisher.clone()
+        DataPublisher {
+            inner: self.inner.clone(),
+        }
     }
 
     /// Spawns a detached job on the owned runtime.
@@ -540,198 +522,34 @@ impl Backend {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        self.runtime.spawn(future);
+        self.inner.runtime.spawn(future);
     }
 
-    fn send_session(&self, intent: SessionIntent) -> Result<(), String> {
-        self.session_intents
-            .as_ref()
-            .ok_or(CLOSED)?
-            .send(intent)
-            .map_err(|_| CLOSED.to_string())
-    }
-
-    fn send_history(&self, intent: HistoryIntent) -> Result<(), String> {
-        self.history_intents
-            .as_ref()
-            .ok_or(CLOSED)?
-            .send(intent)
-            .map_err(|_| CLOSED.to_string())
-    }
-
-    /// Registers and opens a review session.
-    ///
-    /// # Errors
-    /// Returns an error when a session with `id` is already registered or
-    /// the backend has begun shutdown.
-    pub fn open(&self, id: &str, config: ReviewConfig) -> Result<(), String> {
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    fn open(&self, id: String, config: ReviewConfig) -> Result<(), BackendError> {
+        let inner = &self.inner;
+        let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
         {
-            let mut registrations = lock(&self.registrations);
-            if registrations.contains_key(id) {
-                return Err("Uma sessão com este identificador já está aberta.".into());
+            let mut registrations = lock(&inner.registrations);
+            if registrations.contains_key(&id) {
+                return Err(BackendError::SessionExists);
             }
-            registrations.insert(id.to_owned(), generation);
+            registrations.insert(id.clone(), generation);
         }
-        self.send_session(SessionIntent::Open {
-            id: id.into(),
-            config,
-            generation,
-        })
-        .inspect_err(|_| {
-            let mut registrations = lock(&self.registrations);
-            if registrations.get(id) == Some(&generation) {
-                registrations.remove(id);
-            }
-        })
-    }
-
-    /// Enqueues a live analysis request for an open session.
-    ///
-    /// # Errors
-    /// Returns an error when the backend has begun shutdown.
-    pub fn analyze(
-        &self,
-        id: &str,
-        request_id: u64,
-        request: LiveRequest,
-        settings: LiveSettings,
-    ) -> Result<(), String> {
-        self.send_session(SessionIntent::Analyze {
-            id: id.into(),
-            request_id,
-            request,
-            settings,
-        })
-    }
-
-    /// Enqueues a live cancellation; failures surface as lifecycle errors.
-    pub fn cancel_live(&self, id: String, request_id: u64) {
-        let _ = self.send_session(SessionIntent::Cancel { id, request_id });
-    }
-
-    /// Unregisters `id` (filtering stale envelopes) and closes its session.
-    pub fn close(&self, id: String) {
-        lock(&self.registrations).remove(&id);
-        let _ = self.send_session(SessionIntent::Close { id });
-    }
-
-    /// Starts (replacing) a Chess.com search.
-    ///
-    /// # Errors
-    /// Returns an error when the backend has begun shutdown.
-    pub fn search_chesscom(&self, request: imports::SearchRequest) -> Result<(), String> {
-        self.import_intents
-            .as_ref()
-            .ok_or(CLOSED)?
-            .send(ImportIntent::Search(request))
-            .map_err(|_| CLOSED.to_string())
-    }
-
-    /// Cancels a Chess.com search by request ID.
-    pub fn cancel_chesscom(&self, id: String) {
-        if let Some(sender) = &self.import_intents {
-            let _ = sender.send(ImportIntent::Cancel(id));
-        }
-    }
-
-    /// Drains completed import events.
-    pub fn drain_imports(&self) -> Vec<imports::Event> {
-        self.import_events.try_iter().collect()
-    }
-
-    /// Lists one saved-games page through the history port.
-    ///
-    /// # Errors
-    /// Returns an error when the backend has begun shutdown.
-    pub fn list_games(
-        &self,
-        cursor: Option<engineroom_application::db::history::GameCursor>,
-    ) -> Result<(), String> {
-        self.send_history(HistoryIntent::ListGames(cursor))
-    }
-
-    /// Requests current storage sizes through the history port.
-    ///
-    /// # Errors
-    /// Returns an error when the backend has begun shutdown.
-    pub fn storage_stats(&self) -> Result<(), String> {
-        self.send_history(HistoryIntent::StorageStats)
-    }
-
-    /// Requests a cache clear through the history port.
-    ///
-    /// # Errors
-    /// Returns an error when the backend has begun shutdown.
-    pub fn clear_cache(&self) -> Result<(), String> {
-        self.send_history(HistoryIntent::ClearCache)
-    }
-
-    /// Requests a history clear through the history port.
-    ///
-    /// # Errors
-    /// Returns an error when the backend has begun shutdown.
-    pub fn clear_history(&self) -> Result<(), String> {
-        self.send_history(HistoryIntent::ClearHistory)
-    }
-
-    /// Loads a saved review configuration through the history port.
-    ///
-    /// # Errors
-    /// Returns an error when the backend has begun shutdown.
-    pub fn load_game(&self, id: i64, reanalyze: bool, request_id: u64) -> Result<(), String> {
-        self.send_history(HistoryIntent::LoadGame(id, reanalyze, request_id))
-    }
-
-    /// Deletes a saved game through the history port.
-    ///
-    /// # Errors
-    /// Returns an error when the backend has begun shutdown.
-    pub fn delete_game(&self, id: i64) -> Result<(), String> {
-        self.send_history(HistoryIntent::DeleteGame(id))
-    }
-
-    /// Enqueues a text-file read on the isolated file queue.
-    ///
-    /// # Errors
-    /// Returns an error when the backend has begun shutdown.
-    pub fn read_file(&self, path: PathBuf) -> Result<(), String> {
-        self.file_intents
-            .as_ref()
-            .ok_or(CLOSED)?
-            .send(path)
-            .map_err(|_| CLOSED.to_string())
-    }
-
-    /// Drains completed file reads, in queue order.
-    pub fn drain_files(&self) -> Vec<Result<String, String>> {
-        self.files.try_iter().collect()
-    }
-
-    /// Drains side-channel data events (play, probe, history, exports).
-    pub fn drain_data(&self) -> Vec<DataEvent> {
-        self.data.try_iter().collect()
-    }
-
-    /// Drains analysis envelopes belonging to currently registered generations.
-    pub fn drain(&self) -> Vec<Envelope> {
-        self.events
-            .try_iter()
-            .filter_map(|(generation, event)| {
-                let current = lock(&self.registrations).get(&event.session_id).copied();
-                (current == Some(generation)).then_some(event)
+        inner
+            .sessions
+            .push(SessionIntent::Open {
+                id: id.clone(),
+                config: Box::new(config),
+                generation,
             })
-            .collect()
+            .inspect_err(|_| inner.unregister(&id, generation))
     }
 
-    /// Drains asynchronous session lifecycle acknowledgements.
-    pub fn drain_lifecycle(&self) -> Vec<Lifecycle> {
-        self.lifecycle.try_iter().collect()
-    }
-
-    /// Cancels the play job registered under `request`, if any.
-    pub fn cancel_play(&self, request: u64) {
-        if let Some(job) = lock(&self.play_tasks).get(&request) {
+    fn cancel_play(&self, request: u64) {
+        if let Some(job) = lock(&self.inner.play_tasks)
+            .as_ref()
+            .and_then(|tasks| tasks.get(&request))
+        {
             job.cancel.send_replace(true);
         }
     }
@@ -741,8 +559,8 @@ impl Backend {
     ///
     /// `job` receives the shared engine factory and a cancellation token
     /// and returns the move future. The result is published unless the
-    /// job was cancelled, mirroring the previous bridge behaviour.
-    /// `job` must only construct the future; it must not block.
+    /// job was cancelled. `job` must only construct the future; it must
+    /// not block. Ignored after shutdown began.
     pub fn spawn_play_move<F, Fut>(&self, request: u64, job: F)
     where
         F: FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
@@ -756,7 +574,7 @@ impl Backend {
     /// Runs a training-aid evaluation job under `request`, deduplicating
     /// concurrent requests with the same ID.
     ///
-    /// See [`Backend::spawn_play_move`] for the job contract.
+    /// See [`BackendHandle::spawn_play_move`] for the job contract.
     pub fn spawn_play_aid<F, Fut>(&self, request: u64, job: F)
     where
         F: FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
@@ -777,7 +595,10 @@ impl Backend {
         Fut: Future<Output = E> + Send + 'static,
         E: Send + 'static,
     {
-        let mut tasks = lock(&self.play_tasks);
+        let mut guard = lock(&self.inner.play_tasks);
+        let Some(tasks) = guard.as_mut() else {
+            return;
+        };
         tasks.retain(|_, job| !job.task.is_finished());
         if tasks.contains_key(&request) {
             return;
@@ -788,12 +609,11 @@ impl Backend {
             revision: None,
         };
         let gate = cancel.clone();
-        let factory = self.factory.clone();
-        let publisher = self.data_publisher.clone();
-        let task = self.runtime.spawn(async move {
-            let result = job(factory, cancel).await;
+        let inner = self.inner.clone();
+        let task = self.inner.runtime.spawn(async move {
+            let result = job(inner.factory.clone(), cancel).await;
             if gate.check().is_ok() {
-                publisher.publish(publish(result));
+                inner.data(publish(result));
             }
         });
         tasks.insert(
@@ -809,61 +629,306 @@ impl Backend {
     ///
     /// The slot is claimed before spawning: a duplicate start must not
     /// detach the in-flight task that shutdown awaits.
-    pub fn start_probe(&self) {
-        let mut slot = lock(&self.probe_task);
+    fn start_probe(&self) -> Result<(), BackendError> {
+        let mut slot = lock(&self.inner.probe_task);
+        let Ok(slot) = slot.as_mut() else {
+            return Err(BackendError::Closed);
+        };
         if slot.as_ref().is_some_and(|task| !task.is_finished()) {
-            return;
+            return Ok(());
         }
-        let factory = self.factory.clone();
         let cancel = Cancellation {
-            closed: self.probe_cancel.subscribe(),
+            closed: self.inner.probe_cancel.subscribe(),
             revision: None,
         };
-        let publisher = self.data_publisher.clone();
-        let task = self.runtime.spawn(async move {
-            let result = probe::run(factory.as_ref(), &cancel).await;
-            publisher.publish(DataEvent::Probe(result));
-        });
-        *slot = Some(task);
+        let inner = self.inner.clone();
+        *slot = Some(self.inner.runtime.spawn(async move {
+            let result = probe::run(inner.factory.as_ref(), &cancel).await;
+            inner.data(DataEvent::Probe(result.map_err(BackendError::Review)));
+        }));
+        Ok(())
     }
 }
 
-fn publish_lifecycle(sender: &mpsc::Sender<Lifecycle>, wake: &Wake, event: Lifecycle) {
-    let _ = sender.send(event);
-    wake();
+async fn import_actor(inner: Arc<Inner>, http: Arc<dyn imports::Http>) {
+    let tasks = ImportTasks::new(http);
+    while let Some(intent) = inner.imports.recv().await {
+        match intent {
+            ImportIntent::Search(request) => {
+                let id = request.request_id.clone();
+                let publisher = inner.clone();
+                if let Err(error) = tasks
+                    .replace(request, move |event| {
+                        publisher.outbox.push_import(event);
+                        publisher.notify();
+                    })
+                    .await
+                {
+                    inner.outbox.push_import(imports::Event {
+                        request_id: id,
+                        body: imports::EventBody::Error { error },
+                    });
+                    inner.notify();
+                }
+            }
+            ImportIntent::Cancel(id) => {
+                let _ = tasks.cancel(OWNER, &id).await;
+            }
+        }
+    }
+    if let Some(shutdown) = tasks.begin_shutdown() {
+        shutdown.await;
+    }
+}
+
+async fn file_actor(inner: Arc<Inner>, files: Arc<dyn FileReader>) {
+    while let Some(path) = inner.files.recv().await {
+        let result = files
+            .read_to_string(&path)
+            .await
+            .map_err(BackendError::File);
+        inner.outbox.push_file(result);
+        inner.notify();
+    }
+}
+
+/// Runs one history-port call, or reports `service` as unavailable.
+async fn with_library<'a, T, F>(
+    library: Option<&'a Arc<dyn Library>>,
+    service: Service,
+    call: impl FnOnce(&'a dyn Library) -> F,
+) -> Result<T, BackendError>
+where
+    F: Future<Output = Result<T, ReviewError>> + 'a,
+{
+    match library {
+        Some(library) => call(library.as_ref()).await.map_err(BackendError::Review),
+        None => Err(BackendError::Unavailable(service)),
+    }
+}
+
+/// Isolated queue over the injected Library port, so storage work never
+/// delays session intents.
+async fn history_actor(inner: Arc<Inner>, history: Option<Arc<dyn Library>>) {
+    let library = history.as_ref();
+    while let Some(intent) = inner.history.recv().await {
+        let event = match intent {
+            HistoryIntent::ListGames(cursor) => {
+                let append = cursor.is_some();
+                let result = with_library(library, Service::History, |library| {
+                    library.list_games(HISTORY_PAGE, cursor)
+                })
+                .await;
+                DataEvent::Games(result, append)
+            }
+            HistoryIntent::LoadGame(id, reanalyze, request_id) => {
+                let result = with_library(library, Service::History, |library| {
+                    library.review_config(id)
+                })
+                .await
+                .map(|config| config.map(Box::new));
+                DataEvent::Game(result, reanalyze, request_id)
+            }
+            HistoryIntent::DeleteGame(id) => {
+                let result =
+                    with_library(library, Service::History, |library| library.delete_game(id))
+                        .await;
+                DataEvent::Deleted(id, result)
+            }
+            HistoryIntent::StorageStats => DataEvent::Storage(
+                with_library(library, Service::Storage, |library| library.storage_stats()).await,
+            ),
+            HistoryIntent::ClearCache => DataEvent::Cleared(
+                with_library(library, Service::Storage, |library| library.clear_cache()).await,
+                false,
+            ),
+            HistoryIntent::ClearHistory => DataEvent::Cleared(
+                with_library(library, Service::Storage, |library| library.clear_games()).await,
+                true,
+            ),
+        };
+        inner.data(event);
+    }
+}
+
+/// Session actor state: closes in flight and the intents waiting on them.
+struct SessionActor {
+    inner: Arc<Inner>,
+    sessions: Arc<ReviewSessions>,
+    closes: tokio::task::JoinSet<(String, crate::review::types::Result<()>)>,
+    closing: HashMap<tokio::task::Id, String>,
+    /// Intents for IDs whose close is in flight, replayed in order after it.
+    deferred: HashMap<String, VecDeque<SessionIntent>>,
+}
+
+/// Serializes intents per session ID and filters envelope delivery by the
+/// generation registered at open. Closes run concurrently, so one slow
+/// teardown never blocks other sessions.
+async fn session_actor(inner: Arc<Inner>, sessions: Arc<ReviewSessions>) {
+    let mut actor = SessionActor {
+        inner,
+        sessions,
+        closes: tokio::task::JoinSet::new(),
+        closing: HashMap::new(),
+        deferred: HashMap::new(),
+    };
+    loop {
+        tokio::select! {
+            biased;
+            Some(done) = actor.closes.join_next_with_id(), if !actor.closes.is_empty() => {
+                actor.finish_close(done);
+            }
+            intent = actor.inner.sessions.recv() => {
+                let Some(intent) = intent else { break };
+                actor.dispatch(intent);
+            }
+        }
+    }
+    // Shutdown: await in-flight teardowns; deferred intents are dropped.
+    actor.deferred.clear();
+    while let Some(done) = actor.closes.join_next_with_id().await {
+        actor.finish_close(done);
+    }
+    actor.sessions.shutdown().await;
+}
+
+impl SessionActor {
+    fn dispatch(&mut self, intent: SessionIntent) {
+        if let Some(waiting) = self.deferred.get_mut(intent.id()) {
+            waiting.push_back(intent);
+            return;
+        }
+        let inner = &self.inner;
+        match intent {
+            SessionIntent::Open {
+                id,
+                config,
+                generation,
+            } => {
+                if inner.registered(&id) != Some(generation) {
+                    return;
+                }
+                let publisher = inner.clone();
+                match self.sessions.open(&id, OWNER, *config, move |event| {
+                    if publisher.registered(&event.session_id) == Some(generation) {
+                        publisher.outbox.push_review(generation, event);
+                        publisher.notify();
+                    }
+                    // Never refuse: a full outbox consolidates instead.
+                    true
+                }) {
+                    Ok(()) => inner.lifecycle(Lifecycle::Opened { id }),
+                    Err(error) => {
+                        inner.unregister(&id, generation);
+                        inner.lifecycle(Lifecycle::Error {
+                            id,
+                            error,
+                            origin: LifecycleOrigin::Open,
+                        });
+                    }
+                }
+            }
+            SessionIntent::Analyze {
+                id,
+                request_id,
+                live,
+            } => {
+                let (request, settings) = *live;
+                if let Err(error) = self
+                    .sessions
+                    .analyze_position(&id, OWNER, request_id, request, settings)
+                {
+                    inner.lifecycle(Lifecycle::Error {
+                        id,
+                        error,
+                        origin: LifecycleOrigin::Analyze,
+                    });
+                }
+            }
+            SessionIntent::Cancel { id, request_id } => {
+                if let Err(error) = self.sessions.enqueue_live_cancel(&id, OWNER, request_id) {
+                    inner.lifecycle(Lifecycle::Error {
+                        id,
+                        error,
+                        origin: LifecycleOrigin::Cancel,
+                    });
+                }
+            }
+            SessionIntent::Close { id } => {
+                let sessions = self.sessions.clone();
+                let key = id.clone();
+                let task = self.closes.spawn(async move {
+                    let result = sessions.close(&key, OWNER).await;
+                    (key, result)
+                });
+                self.closing.insert(task.id(), id.clone());
+                self.deferred.insert(id, VecDeque::new());
+            }
+        }
+    }
+
+    fn finish_close(
+        &mut self,
+        done: Result<
+            (tokio::task::Id, (String, crate::review::types::Result<()>)),
+            tokio::task::JoinError,
+        >,
+    ) {
+        let (id, result) = match done {
+            Ok((task, (id, result))) => {
+                self.closing.remove(&task);
+                (id, result)
+            }
+            Err(error) => {
+                let Some(id) = self.closing.remove(&error.id()) else {
+                    return;
+                };
+                let failure =
+                    ReviewError::new(ReviewErrorCode::Session, "close", error.to_string());
+                (id, Err(failure))
+            }
+        };
+        self.inner.lifecycle(match result {
+            Ok(()) => Lifecycle::Closed { id: id.clone() },
+            Err(error) => Lifecycle::Error {
+                id: id.clone(),
+                error,
+                origin: LifecycleOrigin::Close,
+            },
+        });
+        for intent in self.deferred.remove(&id).unwrap_or_default() {
+            self.dispatch(intent);
+        }
+    }
 }
 
 impl Drop for Backend {
     fn drop(&mut self) {
-        let _ = self.probe_cancel.send(true);
-        let probe = lock(&self.probe_task).take();
-        if let Some(task) = probe {
+        let inner = &self.handle.inner;
+        let _ = inner.probe_cancel.send(true);
+        let probe = std::mem::replace(&mut *lock(&inner.probe_task), Err(()));
+        if let Ok(Some(task)) = probe {
             let _ = self.runtime.block_on(task);
         }
-        {
-            let tasks = self.play_tasks.get_mut().unwrap_or_else(|e| e.into_inner());
-            for job in tasks.values() {
-                job.cancel.send_replace(true);
+        let tasks = lock(&inner.play_tasks).take().unwrap_or_default();
+        for job in tasks.values() {
+            job.cancel.send_replace(true);
+        }
+        for (_, job) in tasks {
+            let _ = self.runtime.block_on(job.task);
+        }
+        let mut actors = std::mem::take(&mut self.actors).into_iter();
+        let mailboxes: [&dyn Fn(); 4] = [
+            &|| inner.imports.close(),
+            &|| inner.files.close(),
+            &|| inner.history.close(),
+            &|| inner.sessions.close(),
+        ];
+        for close in mailboxes {
+            close();
+            if let Some(actor) = actors.next() {
+                let _ = self.runtime.block_on(actor);
             }
-            for (_, job) in tasks.drain() {
-                let _ = self.runtime.block_on(job.task);
-            }
-        }
-        self.import_intents.take();
-        if let Some(actor) = self.import_actor.take() {
-            let _ = self.runtime.block_on(actor);
-        }
-        self.file_intents.take();
-        if let Some(actor) = self.file_actor.take() {
-            let _ = self.runtime.block_on(actor);
-        }
-        self.history_intents.take();
-        if let Some(actor) = self.history_actor.take() {
-            let _ = self.runtime.block_on(actor);
-        }
-        self.session_intents.take();
-        if let Some(actor) = self.session_actor.take() {
-            let _ = self.runtime.block_on(actor);
         }
     }
 }

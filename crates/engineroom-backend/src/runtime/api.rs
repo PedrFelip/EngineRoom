@@ -1,0 +1,197 @@
+//! Typed host API of the backend runtime: commands, queries, events and
+//! structured errors.
+//!
+//! Hosts talk to the runtime through a [`BackendHandle`](super::BackendHandle)
+//! only: [`Command`]s change state or start work, [`Query`]s read data, and
+//! every outcome comes back as a [`BackendEvent`] from a single drain.
+//! Failures stay structured ([`BackendError`], [`ReviewError`],
+//! [`ImportError`](crate::imports::ImportError)) until the host presents
+//! them; `Display` renders the user-facing Portuguese message.
+use crate::{
+    imports,
+    review::types::{Envelope, LiveRequest, LiveSettings, ReviewConfig, ReviewError},
+};
+use engineroom_application::db::history::{GameCursor, GamePage, StorageStats};
+use std::path::PathBuf;
+
+/// Work the host asks the backend to do. Each command is accepted or
+/// rejected synchronously; its outcome arrives later as a [`BackendEvent`].
+#[derive(Debug)]
+pub enum Command {
+    /// Registers a new generation for `id` and opens its review session.
+    OpenReview { id: String, config: ReviewConfig },
+    /// Requests live analysis; a later `request_id` supersedes earlier ones.
+    AnalyzePosition {
+        id: String,
+        request_id: u64,
+        request: LiveRequest,
+        settings: LiveSettings,
+    },
+    /// Cancels live work up to `request_id` without closing the session.
+    CancelLive { id: String, request_id: u64 },
+    /// Unregisters `id` (filtering its stale events) and closes its session.
+    CloseReview { id: String },
+    /// Starts a Chess.com search, replacing the owner's previous search.
+    SearchChessCom(imports::SearchRequest),
+    /// Cancels a Chess.com search by request ID.
+    CancelChessCom { request_id: String },
+    /// Reads a text file (PGN import) on the isolated file queue.
+    ReadFile(PathBuf),
+    /// Deletes one saved game.
+    DeleteGame(i64),
+    /// Clears the position cache.
+    ClearCache,
+    /// Clears every saved game.
+    ClearHistory,
+    /// Starts the engine probe unless one is already running.
+    StartProbe,
+    /// Cancels the play job registered under this request ID.
+    CancelPlay(u64),
+}
+
+/// Reads answered asynchronously through [`BackendEvent::Data`].
+#[derive(Debug)]
+pub enum Query {
+    /// One saved-games page; `cursor: None` lists from the start.
+    ListGames { cursor: Option<GameCursor> },
+    /// The saved configuration of one game. `request_id` is echoed back so
+    /// the host can reject a superseded load.
+    LoadGame {
+        id: i64,
+        reanalyze: bool,
+        request_id: u64,
+    },
+    /// Current cache/history sizes.
+    StorageStats,
+}
+
+/// The operation that produced a [`Lifecycle::Error`].
+///
+/// Failures of live requests are recoverable: the session itself may still be
+/// running. Keeping the origin explicit lets the UI avoid closing a healthy
+/// session while still honoring a genuine `SessionClosed` failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleOrigin {
+    Open,
+    Analyze,
+    Cancel,
+    Close,
+}
+
+/// Asynchronous acknowledgement of a session operation.
+#[derive(Debug, Clone)]
+pub enum Lifecycle {
+    Opened {
+        id: String,
+    },
+    Closed {
+        id: String,
+    },
+    Error {
+        id: String,
+        error: ReviewError,
+        origin: LifecycleOrigin,
+    },
+}
+
+/// Results of queries, history mutations, play jobs, probes and host jobs.
+#[derive(Debug)]
+pub enum DataEvent {
+    PlayAid(u64, Result<Vec<(usize, i32)>, String>),
+    PlayMove(u64, Result<String, String>),
+    /// A [`Query::ListGames`] page; `true` when it continues a cursor.
+    Games(Result<GamePage, BackendError>, bool),
+    Deleted(i64, Result<(), BackendError>),
+    Probe(Result<Option<String>, BackendError>),
+    PgnExport(Result<Option<()>, BackendError>),
+    Storage(Result<StorageStats, BackendError>),
+    /// Outcome of a clear; `true` for history, `false` for the cache.
+    Cleared(Result<(), BackendError>, bool),
+    /// A [`Query::LoadGame`] result with its `reanalyze` flag and request ID.
+    Game(Result<Option<Box<ReviewConfig>>, BackendError>, bool, u64),
+}
+
+/// Everything the backend reports to its host, from one drain.
+#[derive(Debug)]
+pub enum BackendEvent {
+    /// Chess.com search outcome, tagged with its request ID.
+    Import(imports::Event),
+    /// Query, history, play, probe and host-job results.
+    Data(DataEvent),
+    /// A finished [`Command::ReadFile`], in queue order.
+    File(Result<String, BackendError>),
+    /// Session open/close acknowledgements and typed failures.
+    Lifecycle(Lifecycle),
+    /// Ordered analysis stream of a currently registered session.
+    Review(Envelope),
+}
+
+/// Bounded intake queues, named in [`BackendError::Busy`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queue {
+    Sessions,
+    Imports,
+    History,
+    Files,
+}
+
+impl Queue {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sessions => "Fila de sessões",
+            Self::Imports => "Fila de importação",
+            Self::History => "Fila do histórico",
+            Self::Files => "Fila de arquivos",
+        }
+    }
+}
+
+/// Optional ports that a host may leave unconfigured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    History,
+    Storage,
+}
+
+/// Structured backend failure, kept typed until presentation.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum BackendError {
+    /// Shutdown began; no new work is accepted.
+    Closed,
+    /// A bounded intake queue is full; the request was not queued and can
+    /// be retried. The UI thread is never blocked waiting for space.
+    Busy(Queue),
+    /// The host did not configure this port.
+    Unavailable(Service),
+    /// A review session with this identifier is already registered.
+    SessionExists,
+    /// Review, engine or history failure with its code and context.
+    Review(ReviewError),
+    /// The file could not be read.
+    File(String),
+    /// Failure reported by a host-supplied job (for example, PGN export).
+    Job(String),
+}
+
+impl std::fmt::Display for BackendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Closed => f.write_str(super::CLOSED),
+            Self::Busy(queue) => write!(f, "{} ocupada; tente novamente.", queue.label()),
+            Self::Unavailable(Service::History) => f.write_str("Histórico indisponível"),
+            Self::Unavailable(Service::Storage) => f.write_str("Armazenamento indisponível"),
+            Self::SessionExists => f.write_str("Uma sessão com este identificador já está aberta."),
+            Self::Review(error) => error.fmt(f),
+            Self::File(message) | Self::Job(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for BackendError {}
+
+impl From<ReviewError> for BackendError {
+    fn from(error: ReviewError) -> Self {
+        Self::Review(error)
+    }
+}

@@ -295,7 +295,7 @@ fn completed_live_review_releases_lease_for_background_match() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         if bridge
-            .drain()
+            .drain_reviews()
             .iter()
             .any(|e| matches!(e.event, Event::LiveCompleted { .. }))
         {
@@ -368,7 +368,7 @@ fn wait_for_bridge(
 ) {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     loop {
-        if accept(bridge.drain()) {
+        if accept(bridge.drain_reviews()) {
             return;
         }
         wake.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))

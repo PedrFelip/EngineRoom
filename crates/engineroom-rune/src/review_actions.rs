@@ -86,7 +86,7 @@ impl State {
         if let Some(id) = self.data_mut().session.close()
             && let Some(bridge) = &self.bridge
         {
-            bridge.close(id);
+            let _ = bridge.send(crate::bridge::Command::CloseReview { id });
         }
         let data = self.data_mut();
         data.real_progress = None;
@@ -199,8 +199,13 @@ impl State {
                     source_fen,
                     source_analysis,
                 };
-                if let Err(error) = bridge.analyze(&id, request_id, request, settings) {
-                    self.stop_live_with_error(error);
+                if let Err(error) = bridge.send(crate::bridge::Command::AnalyzePosition {
+                    id,
+                    request_id,
+                    request,
+                    settings,
+                }) {
+                    self.stop_live_with_error(error.to_string());
                 }
             } else if self.data().real_result.is_some() {
                 // A live search is only ever submitted once the initial review
@@ -209,7 +214,7 @@ impl State {
                 // and block a queued Close. The request ID was invalidated above
                 // for latest-wins/stale rejection; with no review result there is
                 // no live work to stop, so no cancel intent is enqueued.
-                bridge.cancel_live(id, request_id);
+                let _ = bridge.send(crate::bridge::Command::CancelLive { id, request_id });
             }
         }
     }

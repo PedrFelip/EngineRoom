@@ -102,7 +102,7 @@ fn until(
 ) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if check(bridge.drain(), bridge.drain_lifecycle()) {
+        if check(bridge.drain_reviews(), bridge.drain_lifecycle()) {
             return;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
