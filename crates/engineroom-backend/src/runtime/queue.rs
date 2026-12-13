@@ -66,6 +66,29 @@ pub(crate) trait Intent {
     }
 }
 
+/// Applies the merge policy of `item` against `items`, scanning from the
+/// newest. Returns `None` when `item` was absorbed or replaced a queued
+/// intent, or `Some(item)` when it still has to be appended.
+pub(crate) fn merge_into<T: Intent>(items: &mut VecDeque<T>, item: T) -> Option<T> {
+    let mut index = items.len();
+    while index > 0 {
+        index -= 1;
+        match items[index].merge(&item) {
+            Merge::Keep => {}
+            Merge::Stop => break,
+            Merge::Absorb => return None,
+            Merge::Drop => {
+                items.remove(index);
+            }
+            Merge::Replace => {
+                items[index] = item;
+                return None;
+            }
+        }
+    }
+    Some(item)
+}
+
 struct MailboxState<T> {
     items: VecDeque<T>,
     closed: bool,
@@ -102,24 +125,11 @@ impl<T: Intent> Mailbox<T> {
         if state.closed {
             return Err(BackendError::Closed);
         }
-        let mut index = state.items.len();
-        while index > 0 {
-            index -= 1;
-            match state.items[index].merge(&item) {
-                Merge::Keep => {}
-                Merge::Stop => break,
-                Merge::Absorb => return Ok(()),
-                Merge::Drop => {
-                    state.items.remove(index);
-                }
-                Merge::Replace => {
-                    state.items[index] = item;
-                    drop(state);
-                    self.notify.notify_one();
-                    return Ok(());
-                }
-            }
-        }
+        let Some(item) = merge_into(&mut state.items, item) else {
+            drop(state);
+            self.notify.notify_one();
+            return Ok(());
+        };
         if state.items.len() >= self.capacity && !item.urgent() {
             return Err(BackendError::Busy(self.queue));
         }
@@ -296,8 +306,11 @@ impl Outbox {
         }
     }
 
-    /// Drains every category in the host's processing order. Review
-    /// envelopes are kept only while `current(session)` is their generation.
+    /// Drains every category in the host's processing order: imports,
+    /// data, files, lifecycle, then review envelopes. Order is guaranteed
+    /// within a category (and per session for envelopes), not across
+    /// categories. Review envelopes are kept only while `current(session)`
+    /// is their generation.
     pub(crate) fn drain(&self, current: impl Fn(&str) -> Option<u64>) -> Vec<BackendEvent> {
         let mut state = lock(&self.state);
         let mut events = Vec::with_capacity(

@@ -19,6 +19,11 @@ use std::path::PathBuf;
 #[derive(Debug)]
 pub enum Command {
     /// Registers a new generation for `id` and opens its review session.
+    ///
+    /// Acknowledged by [`Lifecycle::Opened`] or a [`Lifecycle::Error`] with
+    /// [`LifecycleOrigin::Open`]. An open superseded by a [`Command::CloseReview`]
+    /// before it started is skipped; that close's [`Lifecycle::Closed`] is
+    /// then its only acknowledgement.
     OpenReview { id: String, config: ReviewConfig },
     /// Requests live analysis; a later `request_id` supersedes earlier ones.
     AnalyzePosition {
@@ -29,7 +34,9 @@ pub enum Command {
     },
     /// Cancels live work up to `request_id` without closing the session.
     CancelLive { id: String, request_id: u64 },
-    /// Unregisters `id` (filtering its stale events) and closes its session.
+    /// Unregisters `id` (filtering its stale events, including any not yet
+    /// drained) and closes its session; acknowledged by [`Lifecycle::Closed`].
+    /// Repeated closes still pending are acknowledged once.
     CloseReview { id: String },
     /// Starts a Chess.com search, replacing the owner's previous search.
     SearchChessCom(imports::SearchRequest),

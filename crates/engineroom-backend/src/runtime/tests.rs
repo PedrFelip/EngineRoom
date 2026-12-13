@@ -634,6 +634,93 @@ fn closing_one_session_does_not_block_the_others_and_reopen_waits_in_order() {
 }
 
 #[test]
+fn intents_waiting_on_a_stuck_close_stay_bounded_and_every_open_is_acknowledged() {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let repo = Arc::new(GatedRepo {
+        gated: std::sync::atomic::AtomicBool::new(true),
+        entered: Mutex::new(entered_tx),
+        release: Arc::new(tokio::sync::Notify::new()),
+    });
+    let release = repo.release.clone();
+    let (backend, wake) = backend_with_repo(Arc::new(NoEngine), repo, None);
+    let mut seen = Seen::default();
+    backend.send(open("a")).expect("open a");
+    wait_for(&wake, &backend, &mut seen, |s| s.opened("a") == 1, "opened");
+    backend.send(close("a")).expect("close a");
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("teardown started");
+
+    // Unblock the teardown even if an assertion fails, so dropping the
+    // backend never waits forever on the gated close.
+    struct Release(Arc<tokio::sync::Notify>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+    let release = Release(release);
+
+    // While the teardown is stuck, a host churns open/analyze/close on the
+    // same ID far beyond the mailbox capacity. A busy mailbox is retried,
+    // as a host would; the waiting queue absorbs the rest because each
+    // close supersedes the work before it.
+    let submit = |command: &dyn Fn() -> Command| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match backend.send(command()) {
+                Ok(()) => return,
+                Err(BackendError::Busy(Queue::Sessions)) => {
+                    assert!(Instant::now() < deadline, "session mailbox stayed busy");
+                    std::thread::yield_now();
+                }
+                Err(error) => panic!("unexpected rejection: {error}"),
+            }
+        }
+    };
+    for request_id in 1..=(SESSION_CAPACITY as u64 * 2) {
+        submit(&|| open("a"));
+        submit(&|| {
+            let (request, settings) = live("8/8/8/8/8/8/8/K6k w - - 0 1");
+            Command::AnalyzePosition {
+                id: "a".into(),
+                request_id,
+                request,
+                settings,
+            }
+        });
+        submit(&|| close("a"));
+    }
+    // Let the actor move everything into the waiting queue first, so all of
+    // it is superseded by the same teardown.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while backend.inner.sessions.len() > 0 {
+        assert!(Instant::now() < deadline, "session mailbox never drained");
+        std::thread::yield_now();
+    }
+    drop(release);
+    // The stuck close and the coalesced pending close each acknowledge once;
+    // the superseded opens never start, and no intent reports an error.
+    wait_for(&wake, &backend, &mut seen, |s| s.closed("a") == 2, "closes");
+    backend.send(open("a")).expect("open after churn");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| s.opened("a") == 2,
+        "final open",
+    );
+    assert!(
+        !seen
+            .lifecycle
+            .iter()
+            .any(|e| matches!(e, Lifecycle::Error { .. })),
+        "superseded intents must not surface as errors"
+    );
+    assert_eq!(seen.closed("a"), 2);
+}
+
+#[test]
 fn shutdown_awaits_in_flight_closes() {
     let (entered_tx, entered_rx) = mpsc::channel();
     let repo = Arc::new(GatedRepo {
@@ -767,6 +854,35 @@ fn import_mailbox_replaces_searches_and_cancel_drops_the_pending_one() {
         mailbox.try_pop(),
         Some(ImportIntent::Cancel(id)) if id == "2"
     ));
+}
+
+#[test]
+fn history_reads_keep_submission_order_and_repeated_closes_coalesce() {
+    let mailbox = Mailbox::new(Queue::History, HISTORY_CAPACITY);
+    mailbox
+        .push(HistoryIntent::LoadGame(1, false, 1))
+        .expect("load 1");
+    mailbox.push(HistoryIntent::StorageStats).expect("stats");
+    mailbox
+        .push(HistoryIntent::LoadGame(2, false, 2))
+        .expect("load 2");
+    let order: Vec<_> = std::iter::from_fn(|| mailbox.try_pop())
+        .map(|intent| match intent {
+            HistoryIntent::LoadGame(id, ..) => format!("load {id}"),
+            HistoryIntent::StorageStats => "stats".into(),
+            _ => "other".into(),
+        })
+        .collect();
+    assert_eq!(order, ["load 1", "stats", "load 2"]);
+
+    let sessions = Mailbox::new(Queue::Sessions, 8);
+    sessions
+        .push(SessionIntent::Close { id: "a".into() })
+        .expect("close");
+    sessions
+        .push(SessionIntent::Close { id: "a".into() })
+        .expect("repeated close");
+    assert_eq!(sessions.len(), 1);
 }
 
 #[test]

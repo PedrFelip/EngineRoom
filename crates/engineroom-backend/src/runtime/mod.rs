@@ -183,6 +183,8 @@ impl Intent for SessionIntent {
             }
             // Closing makes pending live work of the same session moot.
             (Self::Analyze { .. } | Self::Cancel { .. }, Self::Close { .. }) => Merge::Drop,
+            // A repeated close adds nothing: one `Closed` acknowledges both.
+            (Self::Close { .. }, Self::Close { .. }) => Merge::Absorb,
             _ => Merge::Stop,
         }
     }
@@ -203,20 +205,11 @@ enum HistoryIntent {
     DeleteGame(i64),
 }
 
-impl HistoryIntent {
-    fn mutates(&self) -> bool {
-        matches!(
-            self,
-            Self::ClearCache | Self::ClearHistory | Self::DeleteGame(_)
-        )
-    }
-}
-
 impl Intent for HistoryIntent {
+    /// Merges only with the newest queued intent, so results keep the
+    /// submission order and reads never move ahead of mutations.
     fn merge(&self, newer: &Self) -> Merge {
         match (self, newer) {
-            // A read never moves ahead of a pending mutation.
-            (queued, newer) if queued.mutates() && !newer.mutates() => Merge::Stop,
             (Self::ListGames(None), Self::ListGames(None))
             | (Self::StorageStats, Self::StorageStats)
             | (Self::LoadGame(..), Self::LoadGame(..)) => Merge::Replace,
@@ -224,7 +217,7 @@ impl Intent for HistoryIntent {
                 Merge::Absorb
             }
             (Self::DeleteGame(queued), Self::DeleteGame(id)) if queued == id => Merge::Absorb,
-            _ => Merge::Keep,
+            _ => Merge::Stop,
         }
     }
 }
@@ -795,7 +788,28 @@ async fn session_actor(inner: Arc<Inner>, sessions: Arc<ReviewSessions>) {
 impl SessionActor {
     fn dispatch(&mut self, intent: SessionIntent) {
         if let Some(waiting) = self.deferred.get_mut(intent.id()) {
-            waiting.push_back(intent);
+            // Waiting intents follow the mailbox policy, and opens already
+            // superseded by a later close are dropped (that close's `Closed`
+            // acknowledges them), so a stuck teardown cannot grow this queue
+            // beyond a handful of intents per ID.
+            let inner = &self.inner;
+            let stale = |queued: &SessionIntent| match queued {
+                SessionIntent::Open { id, generation, .. } => {
+                    inner.registered(id) != Some(*generation)
+                }
+                _ => false,
+            };
+            // Re-merge after pruning: removing a stale open can make two
+            // closes adjacent, and they must coalesce.
+            let pending = std::mem::take(waiting);
+            for queued in pending.into_iter().chain(std::iter::once(intent)) {
+                if stale(&queued) {
+                    continue;
+                }
+                if let Some(queued) = queue::merge_into(waiting, queued) {
+                    waiting.push_back(queued);
+                }
+            }
             return;
         }
         let inner = &self.inner;
