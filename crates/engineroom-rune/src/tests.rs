@@ -120,6 +120,8 @@ fn chesscom_empty_first_page_with_cursor_still_offers_more_games() {
         rt.find("chess-next").is_some(),
         "a zero-game page with a cursor must keep loading older games reachable"
     );
+    assert!(rt.find("chess-older-hint").is_some());
+    assert!(rt.find("chess-warning").is_none());
     assert!(
         rt.find("chess-empty").is_none(),
         "the exhausted-search empty state must not replace the pagination retry"

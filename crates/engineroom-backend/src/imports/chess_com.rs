@@ -316,6 +316,11 @@ pub async fn search(
                 .filter(|c| (year, month) == (c.year, c.month))
                 .and_then(|c| c.before.clone()),
         };
+        // A page ending at a month boundary can resume at the next
+        // archive without downloading the completed month again.
+        if result.items.len() >= limits.page_size && !result.items.is_empty() {
+            return Ok(stop(result, StopReason::Page, at));
+        }
         if result.archives_read >= limits.max_months || total_bytes >= limits.total_bytes {
             return Ok(stop(result, StopReason::Limit, at));
         }
@@ -348,7 +353,8 @@ pub async fn search(
             }
         }
         games.sort_unstable_by(|a, b| b.end_time.cmp(&a.end_time).then_with(|| b.url.cmp(&a.url)));
-        for game in games {
+        let mut games = games.into_iter().peekable();
+        while let Some(game) = games.next() {
             // Unusable ordering keys must never escape through the public cursor.
             if !game_url(&game.url) || !(1..=253402300799).contains(&game.end_time) {
                 result.skipped_invalid += 1;
@@ -407,7 +413,7 @@ pub async fn search(
                 Some(game) => result.items.push(game),
                 None => result.skipped_invalid += 1,
             }
-            if result.items.len() >= limits.page_size {
+            if result.items.len() >= limits.page_size && games.peek().is_some() {
                 return Ok(stop(result, StopReason::Page, at));
             }
         }
