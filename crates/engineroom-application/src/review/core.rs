@@ -9,7 +9,8 @@ mod phase;
 mod position;
 mod position_context;
 
-pub use build::{build, position_analysis};
+pub(crate) use build::owned_analysis;
+pub use build::{build, build_owned, position_analysis};
 pub use opening::opening;
 pub use pgn::{Game, extract};
 pub use phase::{phase, phases};

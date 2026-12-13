@@ -1,11 +1,15 @@
 //! Board and player tags. Position data comes from the validated PGN preview.
 
 use super::{pieces, review_feedback, ui::label};
-use crate::{review_data, state::State, variation};
+use crate::{
+    review_data,
+    state::{FrameAnalysis, State},
+    variation,
+};
 use rune::{El, LineCap, Phase, Shape, col, el, icon, oklch, row};
 use rune_kit::Kit;
 use shakmaty::Position;
-pub fn view(s: &State, k: &Kit, size: f32) -> El {
+pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     // The board palette stays constant across themes, so its markers do too.
     let move_ink = rune::color::hex("#292722").unwrap();
     let square_size = size / 8.0;
@@ -14,7 +18,7 @@ pub fn view(s: &State, k: &Kit, size: f32) -> El {
     } else {
         s.game.board(s.ply)
     };
-    let last = s.last_move();
+    let last = frame.last_move();
     let mut targets = [false; 64];
     if let Some(source) = s.selected_square {
         for m in s.position().legal_moves() {
@@ -181,7 +185,7 @@ pub fn view(s: &State, k: &Kit, size: f32) -> El {
             if s.page != crate::state::Page::Play
                 && s.preferences.feedback
                 && last.is_some_and(|(_, to)| to == index)
-                && let Some(class) = s.displayed_classification()
+                && let Some(class) = frame.classification()
             {
                 tile = tile.child(
                     review_feedback::badge(class)
@@ -196,7 +200,7 @@ pub fn view(s: &State, k: &Kit, size: f32) -> El {
     if s.page != crate::state::Page::Play && s.preferences.live_engine {
         let opacities = [0.9, 0.7, 0.5, 0.35, 0.22];
         let arrow_color = oklch(0.72, 0.15, 155.0);
-        let candidates = s.candidate_roots();
+        let candidates = frame.candidate_roots(s);
         for (i, line) in candidates
             .iter()
             .take(s.preferences.lines.min(opacities.len()))

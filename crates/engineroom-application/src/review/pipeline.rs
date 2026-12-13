@@ -319,7 +319,7 @@ impl Pipeline {
                     update: None,
                 },
             });
-            let mut result = core::build(&game, &raw)?;
+            let mut result = core::build_owned(&game, raw)?;
             for (position, evidence) in result.positions.iter_mut().zip(evidence) {
                 position.evidence = evidence;
             }

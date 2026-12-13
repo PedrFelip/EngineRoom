@@ -186,6 +186,7 @@ impl Match {
         let san = SanPlus::from_move(self.position().clone(), m).to_string();
         let mut next = self.position().clone();
         next.play_unchecked(m);
+        self.game.record_packed_move(m, next.is_check());
         self.game.moves.push(san);
         self.moves.push(m);
         self.game.push_position(next);
@@ -317,13 +318,31 @@ pub async fn opponent_move(
     }
 }
 
+fn draw_candidate(
+    ranks: Vec<Option<(engineroom_backend::review::types::PackedMove, i32)>>,
+) -> Option<String> {
+    let mut candidates = ranks
+        .into_iter()
+        .map(|rank| rank.map(|(m, cp)| (m.to_string(), cp)))
+        .collect::<Option<Vec<_>>>()?;
+    candidates.sort_unstable();
+    if candidates.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return None;
+    }
+    // min_by_key keeps the first move on ties, in lexical UCI order.
+    candidates
+        .into_iter()
+        .min_by_key(|(_, cp)| cp.unsigned_abs())
+        .map(|(m, _)| m)
+}
+
 async fn draw_search(
     port: &mut dyn engineroom_backend::review::engine::EnginePort,
     cancel: &engineroom_backend::review::engine::Cancellation,
     position: &str,
 ) -> Result<String, String> {
     use engineroom_backend::review::engine;
-    use std::collections::BTreeMap;
+
     let mut board = Chess::default();
     let tail = position
         .strip_prefix("position startpos")
@@ -361,7 +380,7 @@ async fn draw_search(
         engine::send(port, "go movetime 1500", cancel)
             .await
             .map_err(|e| e.to_string())?;
-        let mut depths: BTreeMap<u32, BTreeMap<u32, (String, i32)>> = BTreeMap::new();
+        let mut depths = std::collections::BTreeMap::new();
         loop {
             let line = port.next().await.map_err(|e| e.to_string())?;
             if let Some(info) = engine::parse_info(&line)
@@ -369,38 +388,19 @@ async fn draw_search(
                 && text.uci().to_move(&board).is_ok()
                 && (1..=count as u32).contains(&info.multipv)
             {
-                depths
-                    .entry(depth)
-                    .or_default()
-                    .insert(info.multipv, (text.to_string(), info.cp));
+                // Depth can be sparse. Rank is bounded by the legal move count.
+                let ranks = depths.entry(depth).or_insert_with(|| vec![None; count]);
+                ranks[info.multipv as usize - 1] = Some((*text, info.cp));
             }
             if line.starts_with("bestmove ") {
                 break;
             }
         }
-        let candidates: Vec<(String, i32)> = depths
-            .into_iter()
+        depths
+            .into_values()
             .rev()
-            .find_map(|(_, lines)| {
-                if lines.len() != count {
-                    return None;
-                }
-                let ordered: Option<Vec<_>> = (1..=count as u32)
-                    .map(|index| lines.get(&index).cloned())
-                    .collect();
-                let ordered = ordered?;
-                let unique = ordered
-                    .iter()
-                    .map(|(text, _)| text.as_str())
-                    .collect::<std::collections::BTreeSet<_>>();
-                (unique.len() == count).then_some(ordered)
-            })
-            .ok_or("Stockfish não completou a avaliação dos candidatos.")?;
-        candidates
-            .into_iter()
-            .min_by_key(|(text, cp)| (cp.unsigned_abs(), text.clone()))
-            .map(|(text, _)| text)
-            .ok_or_else(|| "Stockfish não retornou candidatos.".into())
+            .find_map(draw_candidate)
+            .ok_or_else(|| "Stockfish não completou a avaliação dos candidatos.".into())
     };
     tokio::select! {
         _ = cancel.cancelled() => Err("Partida interrompida.".into()),
@@ -592,6 +592,15 @@ impl Match {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn draw_ranks_require_distinct_complete_moves_and_break_ties_lexically() {
+        let a = Some(("e2e4".parse().unwrap(), -10));
+        let b = Some(("d2d4".parse().unwrap(), 10));
+        assert_eq!(super::draw_candidate(vec![a, None]), None);
+        assert_eq!(super::draw_candidate(vec![a, a]), None);
+        assert_eq!(super::draw_candidate(vec![a, b]).as_deref(), Some("d2d4"));
+    }
+
     use super::*;
     use engineroom_backend::review::{
         engine::{Cancellation, EngineFactory, EnginePort, Task},

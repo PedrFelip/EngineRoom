@@ -126,9 +126,16 @@ impl ColorSamples {
 }
 
 pub fn accuracy(colors: &[&str], position_values: &[f64]) -> Accuracy {
+    accuracy_iter(colors.iter().copied(), position_values)
+}
+
+pub(crate) fn accuracy_iter<'a>(
+    colors: impl ExactSizeIterator<Item = &'a str>,
+    position_values: &[f64],
+) -> Accuracy {
     let weights = weights(position_values, colors.len());
     let mut samples = ColorSamples::new();
-    for (i, (&color, weight)) in colors.iter().zip(weights).enumerate() {
+    for (i, (color, weight)) in colors.zip(weights).enumerate() {
         if matches!(color, "w" | "b") {
             samples.add(color, position_values[i], position_values[i + 1], weight);
         }
@@ -137,14 +144,26 @@ pub fn accuracy(colors: &[&str], position_values: &[f64]) -> Accuracy {
 }
 
 pub fn phase_accuracy(moves: &[MoveAnalysis], phases: &[Phase], values: &[f64]) -> PhaseAccuracy {
+    // Production phases are monotonic. Bound each scan to its first and
+    // last sample while preserving the public API for interleaved phases.
+    let mut spans = [(usize::MAX, 0, 0); 3];
+    for (index, m) in moves.iter().enumerate() {
+        let (start, end, count) = &mut spans[phases[m.played.ply - 1] as usize];
+        *start = (*start).min(index);
+        *end = index + 1;
+        *count += 1;
+    }
     let for_phase = |phase| {
-        let selected = moves.iter().filter(|m| phases[m.played.ply - 1] == phase);
+        let (start, end, count) = spans[phase as usize];
         let mut samples = ColorSamples::new();
-        let Some(first) = selected.clone().next() else {
+        if count == 0 {
             return samples.finish();
-        };
-
-        let size = window_size(selected.clone().count());
+        }
+        let selected = moves[start..end]
+            .iter()
+            .filter(|m| phases[m.played.ply - 1] == phase);
+        let first = &moves[start];
+        let size = window_size(count);
         let mut before = values[first.played.ply - 1];
         // Each phase starts at its first ply's input, then uses the output of
         // each matching ply even when the phase skips intervening plies.

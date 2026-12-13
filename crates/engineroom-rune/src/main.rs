@@ -24,7 +24,7 @@ mod updater;
 mod variation;
 
 use rune::{AppSpec, Cx, El};
-use state::{Appearance, ImportSource, Page, Profile, SettingsSection, State};
+use state::{Appearance, FrameAnalysis, ImportSource, Page, Profile, SettingsSection, State};
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.reduced_motion(s.preferences.reduced_motion);
     let k = &theme::kit(s.preferences.appearance);
@@ -48,11 +48,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         },
     )
     .with_inspector_width(s.review_sidebar.width());
+    // One shared borrowed lookup for the whole frame: board arrows, eval
+    // readout/meter, and the analysis panel all resolve against this.
+    let frame = FrameAnalysis::new(s);
     let content = match s.page {
-        Page::Play => components::play::view(s, k, layout, &mut layers),
+        Page::Play => components::play::view(s, k, layout, &mut layers, &frame),
         Page::Home => components::home::view(s, k, layout),
         Page::Configure => components::home::configure(s, k, layout),
-        Page::Review => components::review::view(s, k, layout, &mut layers),
+        Page::Review => components::review::view(s, k, layout, &mut layers, &frame),
         Page::History => components::history::view(s, k, layout),
         Page::Settings => components::settings::view(s, k, layout, &mut layers),
     };
@@ -82,6 +85,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             } else {
                 8.0
             },
+            &frame,
         )
     });
     rune_kit::root(

@@ -583,7 +583,13 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
         .child(ui::rule(k))
         .child(actions(s, k))
 }
-pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
+pub fn view(
+    s: &State,
+    k: &Kit,
+    layout: Layout,
+    layers: &mut Vec<El>,
+    frame: &crate::state::FrameAnalysis<'_>,
+) -> El {
     if s.play.game.is_none() {
         return setup(s, k, layout);
     }
@@ -647,7 +653,13 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(review::workspace(s, k, size, layout.compact_height()));
+        .child(review::workspace(
+            s,
+            k,
+            size,
+            layout.compact_height(),
+            frame,
+        ));
     let board = if compact || !s.review_sidebar.is_open() {
         col()
             .grow(1.0)

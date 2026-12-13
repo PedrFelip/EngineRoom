@@ -1,7 +1,7 @@
 //! Targeted A/B harness for the flat-indexed review pipeline structures.
 //!
-//! Uses only public APIs present before and after the change so the same
-//! source compiles against both revisions. Run in release mode:
+//! For an assembly baseline replace `core::build_owned(&game, batch)` with
+//! `core::build(&game, &batch)` on the old revision. Run in release mode:
 //!
 //! ```text
 //! cargo build --release --example bench_flat -p engineroom-application --locked
@@ -192,6 +192,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let after_targets = counters();
     std::hint::black_box(sink);
 
+    // Simulate final assembly with an owned batch, including its production.
+    use engineroom_application::review::{core, types::RawLine};
+    let game = core::extract(&"Nf3 Nf6 Ng1 Ng8 ".repeat(25))?;
+    let template: Vec<_> = game
+        .fens
+        .iter()
+        .enumerate()
+        .map(|(i, fen)| {
+            let mut raw = core::terminal_raw(fen, i as i32 - 50);
+            raw.pv = vec![game.moves[i % game.moves.len()].uci; 12];
+            raw.lines = (1..=4)
+                .map(|multipv| RawLine {
+                    unstable: false,
+                    multipv,
+                    cp: raw.cp,
+                    pv: raw.pv.clone(),
+                    san: Some("Nf3 Nf6 Ng1 Ng8".into()),
+                    depth: Some(16),
+                })
+                .collect();
+            raw
+        })
+        .collect();
+    let iterations = 1000 * scale;
+    let initial = counters();
+    let start = Instant::now();
+    for _ in 0..iterations {
+        let batch = template.clone();
+        std::hint::black_box(core::build_owned(&game, batch)?);
+    }
+    let elapsed = start.elapsed();
+    let final_counts = counters();
+    println!(
+        "assembly: iters={iterations} ns_per_op={:.1} allocs={} bytes={}",
+        elapsed.as_nanos() as f64 / iterations as f64,
+        final_counts.allocs - initial.allocs,
+        final_counts.bytes - initial.bytes
+    );
     println!("scale={scale}");
     println!(
         "uci: iters={} total_ms={:.3} ns_per_op={:.1} allocs={} bytes={}",

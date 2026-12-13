@@ -83,6 +83,7 @@ fn analysis_lookup_bench() {
     }
 
     state.active_variation = Some(0);
+    state.page = Page::Review;
 
     assert_eq!(state.candidates()[0].moves.len(), 8);
     for _ in 0..200 {
@@ -107,6 +108,20 @@ fn analysis_lookup_bench() {
         black_box(state.position_analysis().map(|a| a.cp));
         black_box(state.candidate_roots().len());
         black_box(state.candidate_previews().len());
+    });
+    bench_time("bench:frame_analysis", N, || {
+        let frame = FrameAnalysis::new(&state);
+        black_box(frame.position().map(|a| a.cp));
+        black_box(frame.candidate_roots(&state).len());
+        black_box(frame.candidate_previews(&state).len());
+        black_box(frame.last_move());
+    });
+    bench_time("bench:frame_shared_only", N, || {
+        // One resolution shared by readout/meter/board/panel consumers.
+        let frame = FrameAnalysis::new(&state);
+        black_box(frame.position().map(|a| a.cp));
+        black_box(frame.candidate_roots(&state).len());
+        black_box(frame.last_move());
     });
 }
 
