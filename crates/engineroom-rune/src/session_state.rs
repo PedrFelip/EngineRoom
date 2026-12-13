@@ -48,7 +48,6 @@ impl State {
         }
     }
     pub(crate) fn workspace_document(&mut self) -> Document {
-        self.park_review();
         self.save_play();
         Document {
             version: 1,
@@ -62,9 +61,9 @@ impl State {
             session_order: self.session_order.clone(),
             pgn: self.pgn.text.clone(),
             import_source: self.import_source,
-            profile: self.profile,
-            depth: self.depth,
-            manual_time: self.manual_time,
+            profile: self.profile(),
+            depth: self.depth(),
+            manual_time: self.manual_time(),
             sidebar: (self.sidebar.is_open(), self.sidebar.width()),
             inspector: (self.review_sidebar.is_open(), self.review_sidebar.width()),
             draft_fields: crate::session_store::DraftFields {
@@ -111,9 +110,9 @@ impl State {
             .clamp(crate::play::MIN_ELO, crate::play::MAX_ELO);
         self.play.side = d.play_side;
         self.import_source = d.import_source;
-        self.profile = d.profile;
-        self.depth = d.depth.clamp(1, 128);
-        self.manual_time = d.manual_time;
+        self.default_profile = d.profile;
+        self.default_depth = d.depth.clamp(1, 128);
+        self.default_manual_time = d.manual_time;
         self.sidebar.set_open(d.sidebar.0);
         self.sidebar.set_width(d.sidebar.1);
         self.review_sidebar.set_open(d.inspector.0);
@@ -121,9 +120,12 @@ impl State {
         self.section = d.section;
         self.previous_page = d.previous_page;
         if let Some(game) = draft {
-            self.game = game;
-            self.ply = 0;
-            self.active_variation = None;
+            let flipped = self.draft.flipped;
+            self.draft = crate::state::ReviewData {
+                game,
+                flipped,
+                ..crate::state::ReviewData::default()
+            };
         }
         if self.previous_page == Page::Review && self.active_workspace.is_none() {
             self.previous_page = Page::Home;
@@ -134,11 +136,11 @@ impl State {
         };
         if self.page == Page::Play {
             self.restore_play_promotion();
-        } else if self.page == Page::Review {
-            self.restore_review_promotion();
-        } else {
-            self.promotion_pending = None;
-            self.selected_square = None;
+        } else if self.page != Page::Review && self.page != Page::Play {
+            // The draft was just replaced above (or is empty); review
+            // selections stay in their entries for when Review reopens.
+            self.draft.promotion_pending = None;
+            self.draft.selected_square = None;
         }
     }
     pub fn poll_startup(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
@@ -186,7 +188,10 @@ impl State {
                 }
             }
         }
-        if self.page == Page::Review && self.game.avatar_key.is_some() && self.avatars.is_none() {
+        if self.page == Page::Review
+            && self.data().game.avatar_key.is_some()
+            && self.avatars.is_none()
+        {
             let wake = self
                 .startup
                 .wake
@@ -195,9 +200,10 @@ impl State {
                 .clone();
             self.setup_avatars(wake);
         }
-        if self.page == Page::Review && self.startup.avatar_key != self.game.avatar_key {
-            self.startup.avatar_key = self.game.avatar_key.clone();
-            if let (Some(key), Some(avatars)) = (&self.game.avatar_key, &mut self.avatars) {
+        if self.page == Page::Review && self.startup.avatar_key != self.data().game.avatar_key {
+            self.startup.avatar_key = self.data().game.avatar_key.clone();
+            let key = self.data().game.avatar_key.clone();
+            if let (Some(key), Some(avatars)) = (&key, &mut self.avatars) {
                 avatars.request(key, 0, None);
                 avatars.request(key, 1, None);
             }
@@ -234,8 +240,8 @@ impl State {
             self.previous_page as u8,
             self.section as u8,
             self.import_source as u8,
-            self.profile as u8,
-            self.review_tab as u8,
+            self.profile() as u8,
+            self.data().review_tab as u8,
         ] {
             value.hash(&mut hash);
         }
@@ -253,13 +259,16 @@ impl State {
         (
             self.active_workspace,
             self.play.active,
-            self.ply,
-            self.flipped,
-            self.compact_panel,
-            self.depth,
-            self.manual_time,
-            self.real_result.is_some(),
-            self.real_progress,
+            self.data().ply,
+            self.flipped(),
+            self.compact_panel(),
+            self.depth(),
+            self.manual_time(),
+            self.default_profile as u8,
+            self.default_depth,
+            self.default_manual_time,
+            self.data().real_result.is_some(),
+            self.data().real_progress,
         )
             .hash(&mut hash);
         (
@@ -270,18 +279,22 @@ impl State {
         )
             .hash(&mut hash);
         (
-            self.selected_square,
-            self.promotion_pending,
-            self.active_variation,
-            self.selected_candidate,
+            self.selected_square(),
+            self.promotion_pending(),
+            self.active_variation(),
+            self.data().selected_candidate,
         )
             .hash(&mut hash);
-        self.variations.revision().hash(&mut hash);
+        self.data().variations.revision().hash(&mut hash);
+        // Every entry hashes its own data, active or not, so background
+        // progress/cursor changes dirty the checkpoint exactly like
+        // visible ones when they are selected.
         for entry in &self.workspace {
             entry.folder_id.hash(&mut hash);
-            if Some(entry.key) != self.active_workspace {
-                entry.checkpoint_hash(&mut hash);
-            }
+            entry.checkpoint_hash(&mut hash);
+        }
+        if self.active_workspace.is_none() {
+            self.draft.checkpoint_hash(&mut hash);
         }
         for entry in &self.play.sessions {
             (
@@ -336,8 +349,8 @@ mod revision_tests {
         state.pgn.replace_text("1. d4 *");
         assert_ne!(first, state.workspace_signature());
 
-        let root = state.variations.root(0, shakmaty::Chess::default());
-        let original = state.variations.clone();
+        let root = state.variations_mut().root(0, shakmaty::Chess::default());
+        let original = state.variations().clone();
         let before = state.workspace_signature();
         for text in ["e2e4", "d2d4"] {
             let m = text
@@ -345,10 +358,10 @@ mod revision_tests {
                 .unwrap()
                 .to_move(&shakmaty::Chess::default())
                 .unwrap();
-            state.variations.append(root, m);
+            state.variations_mut().append(root, m);
             let after = state.workspace_signature();
             assert_ne!(before, after);
-            state.variations = original.clone();
+            *state.variations_mut() = original.clone();
             assert_eq!(before, state.workspace_signature());
         }
     }
@@ -369,21 +382,21 @@ mod revision_tests {
     #[test]
     fn signature_observes_cursor_and_class_changes() {
         let mut state = State::default();
-        let root = state.variations.root(0, shakmaty::Chess::default());
+        let root = state.variations_mut().root(0, shakmaty::Chess::default());
         for token in ["e2e4", "e7e5"] {
             let m = token
                 .parse::<shakmaty::uci::UciMove>()
                 .unwrap()
-                .to_move(&state.variations.current(root).position)
+                .to_move(&state.variations().current(root).position)
                 .unwrap();
-            state.variations.append(root, m);
+            state.variations_mut().append(root, m);
         }
         let before = state.workspace_signature();
-        state.variations[root].cursor = 0;
+        state.variations_mut()[root].cursor = 0;
         assert_ne!(before, state.workspace_signature());
-        state.variations[root].cursor = 2;
+        state.variations_mut()[root].cursor = 2;
         let cursor_back = state.workspace_signature();
-        state.variations.set_class(
+        state.variations_mut().set_class(
             root,
             1,
             Some(engineroom_backend::review::types::Classification::Bom),
@@ -402,14 +415,14 @@ mod revision_tests {
         assert_eq!(before, state.workspace_signature());
 
         let active = state.active_workspace;
-        let parked = state
+        let inactive = state
             .workspace
             .iter()
             .position(|entry| Some(entry.key) != active)
-            .expect("a parked review");
-        state.workspace[parked].folder_id = Some("folder-1".into());
+            .expect("an inactive review");
+        state.workspace[inactive].folder_id = Some("folder-1".into());
         assert_ne!(before, state.workspace_signature());
-        state.workspace[parked].folder_id = None;
+        state.workspace[inactive].folder_id = None;
         assert_eq!(before, state.workspace_signature());
     }
 

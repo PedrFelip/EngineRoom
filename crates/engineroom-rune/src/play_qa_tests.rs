@@ -11,7 +11,7 @@ fn promotion_position(state: &mut State) {
     game.replace_position(0, parsed.positions()[0].clone());
     state.click_square(8);
     state.click_square(0);
-    assert_eq!(state.promotion_pending, Some((8, 0)));
+    assert_eq!(state.promotion_pending(), Some((8, 0)));
 }
 
 #[test]
@@ -22,7 +22,7 @@ fn returning_to_play_from_home_preserves_pending_promotion() {
     state.navigate(Page::Home);
     state.navigate(Page::Play);
     assert_eq!(
-        state.promotion_pending,
+        state.promotion_pending(),
         Some((8, 0)),
         "returning to the same match must restore its pending promotion"
     );
@@ -41,21 +41,21 @@ fn closing_parked_play_does_not_clear_review_promotion() {
     state.start_play();
     let key = state.play.active.expect("match");
     state.activate_review(review);
-    state.game =
+    *state.game_mut() =
         game::parse("[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *")
             .expect("valid promotion fixture");
     state.go_to(0);
     state.click_square(8);
     state.click_square(0);
-    assert_eq!(state.promotion_pending, Some((8, 0)));
+    assert_eq!(state.promotion_pending(), Some((8, 0)));
     state.close_play(key);
     assert_eq!(
-        state.promotion_pending,
+        state.promotion_pending(),
         Some((8, 0)),
         "closing a parked match must not mutate the active review"
     );
     state.promote(Role::Knight);
-    assert_eq!(state.variations.san(0), ["a8=N"]);
+    assert_eq!(state.variations().san(0), ["a8=N"]);
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn resign_from_history_analyzes_complete_game() {
     state.resign_play();
     state.analyze_play();
     assert_eq!(state.page, Page::Configure);
-    assert_eq!(state.game.moves, ["e4"]);
+    assert_eq!(state.game().moves, ["e4"]);
 }
 
 #[test]
@@ -114,17 +114,17 @@ fn fifteen_background_moves_route_to_their_sessions_without_touching_review_stat
     }
     state.activate_review(review);
     let selected = Some(12);
-    state.selected_square = selected;
-    state.promotion_pending = Some((8, 0));
-    let review_moves = state.game.moves.clone();
+    *state.selected_square_mut() = selected;
+    *state.promotion_pending_mut() = Some((8, 0));
+    let review_moves = state.game().moves.clone();
     for (_, request) in requests.iter().rev() {
         state.receive_play_move(*request, Ok("e7e5".into()));
         state.receive_play_move(*request, Ok("b8c6".into())); // duplicate is ignored
     }
     assert_eq!(state.page, Page::Review);
-    assert_eq!(state.game.moves, review_moves);
-    assert_eq!(state.selected_square, selected);
-    assert_eq!(state.promotion_pending, Some((8, 0)));
+    assert_eq!(state.game().moves, review_moves);
+    assert_eq!(state.selected_square(), selected);
+    assert_eq!(state.promotion_pending(), Some((8, 0)));
     for (key, _) in requests {
         state.activate_play(key);
         assert_eq!(
@@ -199,8 +199,8 @@ fn reviewing_a_short_played_game_resets_the_previous_review_cursor() {
     state.click_square(36);
     state.resign_play();
     state.analyze_play();
-    assert_eq!(state.ply, 0);
-    assert_eq!(state.position(), &state.game.positions()[0]);
+    assert_eq!(state.ply(), 0);
+    assert_eq!(state.position(), &state.game().positions()[0]);
 }
 
 #[test]

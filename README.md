@@ -8,7 +8,9 @@ automático ou configure a análise manual e navegue pelos lances, avaliações,
 classificações e variações no tabuleiro.
 
 O histórico e o cache de posições ficam no computador. A busca no Chess.com
-exige internet. A análise da partida é local.
+exige internet. Use **Mais partidas** para consultar partidas mais antigas.
+A lista mantém até 100 partidas por vez e os filtros se aplicam a esse
+intervalo. Use **Mais recentes** para voltar ao início. A análise da partida é local.
 
 ## Executar
 
@@ -133,8 +135,19 @@ cd .github/scripts && bun install --frozen-lockfile && bun run test
 
 O workspace Rust separa o domínio de xadrez, a aplicação e suas portas de motor
 e persistência, o transporte UCI, SQLite e a interface Rune. O aplicativo desktop
-fica em `crates/engineroom-rune/src`, com seu manifesto na raiz. A busca
-Chess.com e a análise executam no backend nativo.
+fica em `crates/engineroom-rune/src`, com seu manifesto na raiz.
+
+Cada revisão aberta mantém sua partida, navegação, variantes, resultados e
+análise ao vivo na própria entrada do workspace. A interface seleciona a
+entrada por chave. Eventos de análise usam o identificador da sessão do motor,
+inclusive quando outra partida está visível. O checkpoint grava a configuração
+e o estado de visualização de cada entrada.
+
+O módulo `engineroom_backend::runtime` gerencia o runtime Tokio e as tarefas
+do motor. A bridge do Rune conecta os serviços nativos à janela. Sessões,
+histórico, leitura de PGN e importação do Chess.com têm filas independentes.
+As operações de histórico e manutenção usam as portas `GameHistory` e
+`StorageManagement` da aplicação, implementadas pelo adaptador SQLite.
 
 O cache considera profundidade alcançada, orçamento de tempo e número de linhas.
 Sessões compartilham um acesso exclusivo ao motor e aguardam a limpeza dos

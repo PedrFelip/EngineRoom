@@ -151,16 +151,17 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
     let (position, total) = if s.page == Page::Play {
         (s.play.cursor, s.displayed_game().moves.len())
     } else {
-        s.active_variation.map_or((s.ply, s.game.moves.len()), |i| {
-            let variation = &s.variations[i];
-            let start = variation.branch_from.map_or(0, |(_, cursor)| cursor);
-            (
-                variation.cursor.saturating_sub(start),
-                variation.len().saturating_sub(start),
-            )
-        })
+        s.active_variation()
+            .map_or((s.ply(), s.game().moves.len()), |i| {
+                let variation = &s.variations()[i];
+                let start = variation.branch_from.map_or(0, |(_, cursor)| cursor);
+                (
+                    variation.cursor.saturating_sub(start),
+                    variation.len().saturating_sub(start),
+                )
+            })
     };
-    let counter = s.active_variation.map_or_else(
+    let counter = s.active_variation().map_or_else(
         || format!("{position:02} / {total}"),
         |i| format!("V{} {position}/{total}", i + 1),
     );
@@ -219,14 +220,14 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                     "Lance anterior",
                     "←",
                     &PREVIOUS,
-                    position == 0 && s.active_variation.is_none(),
+                    position == 0 && s.active_variation().is_none(),
                     State::previous,
                 ))
                 .child(
                     ui::mono(counter, 12.0, k.c.text_muted)
                         .key("move-counter")
                         .role("status")
-                        .label(s.active_variation.map_or_else(
+                        .label(s.active_variation().map_or_else(
                             || format!("Meio-lance {position} de {total}"),
                             |i| format!("Variação {}, meio-lance {position} de {total}", i + 1),
                         ))
@@ -258,15 +259,15 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                     .label("Girar tabuleiro")
                     .help("Girar tabuleiro")
                     .shortcut("F")
-                    .on_press(|s: &mut State| s.flipped = !s.flipped)
+                    .on_press(|s: &mut State| *s.flipped_mut() = !s.flipped())
                     .build(k),
                 k,
             )
             .key("flip")
-            .checked(s.flipped)
+            .checked(s.flipped())
             .size(32.0, 32.0),
         )
-        .children(s.active_variation.map(|_| {
+        .children(s.active_variation().map(|_| {
             ui::icon_feedback(
                 IconButton::new(&super::icons::RETURN)
                     .variant(IconButtonVariant::GhostMuted)
@@ -274,8 +275,8 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                     .label("Voltar à partida")
                     .help("Voltar à partida")
                     .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                        s.selected_square = None;
-                        s.go_to(s.ply);
+                        *s.selected_square_mut() = None;
+                        s.go_to(s.ply());
                         crate::reveal_move(s, tx);
                     })
                     .build(k),
@@ -284,7 +285,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
             .key("return-mainline")
             .size(32.0, 32.0)
         }))
-        .children(s.active_variation.map(|_| {
+        .children(s.active_variation().map(|_| {
             ui::icon_feedback(
                 IconButton::new(if s.playing {
                     &super::icons::PAUSE
@@ -325,7 +326,7 @@ pub(super) fn workspace(
     } else {
         &game.ratings
     };
-    let (top, bottom) = if s.flipped {
+    let (top, bottom) = if s.flipped() {
         ((&game.white, "Brancas"), (&game.black, "Pretas"))
     } else {
         ((&game.black, "Pretas"), (&game.white, "Brancas"))
@@ -342,9 +343,9 @@ pub(super) fn workspace(
             if playing {
                 None
             } else {
-                s.avatar(if s.flipped { 0 } else { 1 })
+                s.avatar(if s.flipped() { 0 } else { 1 })
             },
-            &ratings[if s.flipped { 0 } else { 1 }],
+            &ratings[if s.flipped() { 0 } else { 1 }],
             k,
             size + 24.0,
             compact,
@@ -369,9 +370,9 @@ pub(super) fn workspace(
             if playing {
                 None
             } else {
-                s.avatar(if s.flipped { 1 } else { 0 })
+                s.avatar(if s.flipped() { 1 } else { 0 })
             },
-            &ratings[if s.flipped { 1 } else { 0 }],
+            &ratings[if s.flipped() { 1 } else { 0 }],
             k,
             size + 24.0,
             compact,
@@ -397,7 +398,7 @@ fn learning(s: &State, k: &Kit) -> El {
         .build(k)
         .key("learning-filter");
     let mut items = col().gap(8.0).child(filter);
-    let critical: Vec<usize> = (1..=s.game.moves.len())
+    let critical: Vec<usize> = (1..=s.game().moves.len())
         .filter(|&p| s.critical_matches(p))
         .collect();
     items = items.child(
@@ -415,11 +416,11 @@ fn learning(s: &State, k: &Kit) -> El {
     );
     let mut moves = row().gap(6.0).flex_wrap();
     for ply in critical {
-        let notation = &s.game.moves[ply - 1];
+        let notation = &s.game().moves[ply - 1];
         let label = format!(
             "{}{} {}",
-            s.game.positions()[ply - 1].fullmoves(),
-            if s.game.positions()[ply - 1].turn().is_black() {
+            s.game().positions()[ply - 1].fullmoves(),
+            if s.game().positions()[ply - 1].turn().is_black() {
                 "…"
             } else {
                 "."
@@ -450,13 +451,13 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
         .border(1.0, k.c.border_base)
         .fill(k.c.layer_01);
     for &i in indices {
-        let v = &s.variations[i];
+        let v = &s.variations()[i];
         let mut moves = row().gap(8.0).flex_wrap();
         let branch_start = v.branch_from.map_or(0, |(_, cursor)| cursor);
         for offset in branch_start..v.len() {
-            let node = s.variations.node(i, offset + 1);
+            let node = s.variations().node(i, offset + 1);
             let san = &node.san;
-            let position = &s.variations.node(i, offset).position;
+            let position = &s.variations().node(i, offset).position;
             let caption = format!(
                 "{}{} {}",
                 position.fullmoves(),
@@ -507,7 +508,7 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
         }
         let origin = if let Some((parent, cursor)) = v.branch_from {
             if let Some(previous) = cursor.checked_sub(1) {
-                let position = &s.variations.node(i, previous).position;
+                let position = &s.variations().node(i, previous).position;
                 format!(
                     "ramo de V{} após {}{} {}",
                     parent + 1,
@@ -517,7 +518,7 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
                     } else {
                         "."
                     },
-                    s.variations.node(i, cursor).san
+                    s.variations().node(i, cursor).san
                 )
             } else {
                 format!("ramo de V{} na origem", parent + 1)
@@ -525,12 +526,12 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
         } else if v.root_ply == 0 {
             "posição inicial".to_string()
         } else {
-            let before = &s.game.positions()[v.root_ply - 1];
+            let before = &s.game().positions()[v.root_ply - 1];
             format!(
                 "após {}{} {}",
                 before.fullmoves(),
                 if before.turn().is_black() { "…" } else { "." },
-                s.game.moves[v.root_ply - 1]
+                s.game().moves[v.root_ply - 1]
             )
         };
         branches = branches.child(
@@ -549,10 +550,10 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
 pub(super) fn move_list(s: &State, k: &Kit) -> El {
     let game = s.displayed_game();
     let playing = s.page == Page::Play;
-    let cursor = if playing { s.play.cursor } else { s.ply };
+    let cursor = if playing { s.play.cursor } else { s.ply() };
     // Transient render data: group once rather than scan every branch for every ply.
     let mut branches = vec![Vec::new(); game.moves.len() + 1];
-    for (index, variation) in s.variations.iter().enumerate().filter(|_| !playing) {
+    for (index, variation) in s.variations().iter().enumerate().filter(|_| !playing) {
         if let Some(group) = branches.get_mut(variation.root_ply) {
             group.push(index);
         }
@@ -590,8 +591,8 @@ pub(super) fn move_list(s: &State, k: &Kit) -> El {
             let ply = index + 1;
             let notation = &game.moves[index];
             let selected = cursor == ply
-                && s.active_variation
-                    .is_none_or(|i| s.variations[i].cursor == 0);
+                && s.active_variation()
+                    .is_none_or(|i| s.variations()[i].cursor == 0);
             let mut cell = k
                 .interactive(row())
                 .key(format!("move-{ply}"))
@@ -664,14 +665,14 @@ pub(super) fn move_list(s: &State, k: &Kit) -> El {
 }
 fn moves_panel(s: &State, k: &Kit) -> El {
     let mut content = col().gap(16.0);
-    if s.real_result.is_some() {
+    if s.real_result().is_some() {
         content = content.child(learning(s, k));
     }
-    if s.active_variation.is_none()
+    if s.active_variation().is_none()
         && let Some(verification) = s
-            .ply
+            .ply()
             .checked_sub(1)
-            .and_then(|index| s.real_result.as_ref()?.moves.get(index))
+            .and_then(|index| s.real_result().as_ref()?.moves.get(index))
             .and_then(|decision| decision.critical_verification.as_ref())
         && !verification.pending_plies.is_empty()
     {
@@ -685,7 +686,7 @@ fn moves_panel(s: &State, k: &Kit) -> El {
     content
 }
 fn status(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
-    if let Some(error) = &s.bridge_error {
+    if let Some(error) = s.review_error() {
         return Callout::danger()
             .title("Não foi possível concluir a análise.")
             .description(error.as_str())
@@ -697,7 +698,7 @@ fn status(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
             .key("analysis-error")
             .w_full();
     }
-    if let Some((done, total)) = s.real_progress {
+    if let Some((done, total)) = s.real_progress() {
         return col()
             .gap(8.0)
             .child(ui::analysis_label(
@@ -715,8 +716,8 @@ fn status(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
                 ui::button("cancel-analysis", "Cancelar análise", k).on_press(State::cancel_review),
             );
     }
-    if s.real_result.is_some() {
-        return if s.review_tab == ReviewTab::Summary {
+    if s.real_result().is_some() {
+        return if s.review_tab() == ReviewTab::Summary {
             ui::label("Análise concluída", 13.0, k.c.text_base)
         } else {
             review_feedback::current(s, k, frame).w_full()
@@ -736,7 +737,7 @@ fn status(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
         .child(ui::button("resume-analysis", "Retomar análise", k).on_press(State::retry_review))
 }
 fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El {
-    let selected = match s.review_tab {
+    let selected = match s.review_tab() {
         ReviewTab::Moves => 0,
         ReviewTab::Analysis => 1,
         ReviewTab::Summary => 2,
@@ -745,7 +746,7 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
         .label("Painéis da revisão")
         .width(None)
         .on_pick(|s: &mut State, i, tx| {
-            s.review_tab = match i {
+            *s.review_tab_mut() = match i {
                 0 => ReviewTab::Moves,
                 1 => ReviewTab::Analysis,
                 _ => ReviewTab::Summary,
@@ -757,7 +758,7 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
         })
         .build(k)
         .key("review-tabs");
-    let content = match s.review_tab {
+    let content = match s.review_tab() {
         ReviewTab::Moves => moves_panel(s, k),
         ReviewTab::Analysis => review_analysis::view(s, k, frame),
         ReviewTab::Summary => review_summary::view(s, k),
@@ -795,7 +796,7 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
         )
         .child(
             ui::label(
-                if s.real_result.is_some() {
+                if s.real_result().is_some() {
                     "Stockfish · análise local"
                 } else {
                     "PGN validado"
@@ -815,10 +816,10 @@ fn engine_toggle(s: &State, k: &Kit) -> El {
         .key("review-engine-toggle")
 }
 fn toolbar(s: &State, k: &Kit, compact: bool) -> El {
-    let selected = if !s.compact_panel {
+    let selected = if !s.compact_panel() {
         0
     } else {
-        match s.review_tab {
+        match s.review_tab() {
             ReviewTab::Moves => 1,
             ReviewTab::Analysis => 2,
             ReviewTab::Summary => 3,
@@ -831,9 +832,9 @@ fn toolbar(s: &State, k: &Kit, compact: bool) -> El {
     .label("Área da revisão")
     .width(None)
     .on_pick(|s: &mut State, i, tx| {
-        s.compact_panel = i != 0;
+        *s.compact_panel_mut() = i != 0;
         if i != 0 {
-            s.review_tab = match i {
+            *s.review_tab_mut() = match i {
                 1 => ReviewTab::Moves,
                 2 => ReviewTab::Analysis,
                 _ => ReviewTab::Summary,
@@ -912,10 +913,10 @@ pub(super) fn promotion_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
         }
     }
     Dialog::new("promotion", "Escolha a promoção")
-        .open(s.promotion_pending.is_some())
+        .open(s.promotion_pending().is_some())
         .width(440.0)
         .fit()
-        .on_close(|s: &mut State| s.promotion_pending = None)
+        .on_close(|s: &mut State| *s.promotion_pending_mut() = None)
         .child(choices.padding(16.0))
         .build(k, layers);
 }
@@ -935,7 +936,7 @@ pub fn view(
         ui::label("PGN anotado salvo.", 12.0, k.c.success.fg).role("status")
     } else {
         ui::label(
-            format!("{} · {} meios-lances", s.game.event, s.game.moves.len()),
+            format!("{} · {} meios-lances", s.game().event, s.game().moves.len()),
             12.0,
             k.c.text_muted,
         )
@@ -952,7 +953,7 @@ pub fn view(
                 .gap(3.0)
                 .child(
                     ui::label(
-                        format!("{} × {}", s.game.white, s.game.black),
+                        format!("{} × {}", s.game().white, s.game().black),
                         18.0,
                         k.c.text_base,
                     )
@@ -994,7 +995,7 @@ pub fn view(
             .key("review-scroll")
             .child(board)
     } else if layout.stacked_review() {
-        if s.compact_panel {
+        if s.compact_panel() {
             col()
                 .key("compact-panel")
                 .grow(1.0)

@@ -1,4 +1,5 @@
 mod cache_entry;
+mod history;
 mod sqlite;
 pub use cache_entry::shape;
 use engineroom_application::review::repository::{Repository, normalize};

@@ -3,18 +3,7 @@
 
 use rusqlite::Connection;
 
-/// Totais de armazenamento. `db_bytes` é o tamanho do arquivo `engineroom.db`
-/// em disco (0 quando calculado sobre um banco in-memory, em testes);
-/// `cache_bytes` e `games_bytes` são a soma dos comprimentos das colunas de
-/// texto de cada tabela — aproximam o quanto cada tabela "pesa" sem depender
-/// de detalhes de paginação do SQLite.
-#[derive(Debug, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StorageStats {
-    pub cache_bytes: u64,
-    pub games_bytes: u64,
-    pub db_bytes: u64,
-}
+pub use engineroom_application::db::history::StorageStats;
 
 /// Vista sobre uma [`Connection`] para cálculo de estatísticas de armazenamento.
 pub struct Stats<'a> {

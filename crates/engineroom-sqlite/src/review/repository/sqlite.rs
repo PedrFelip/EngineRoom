@@ -88,8 +88,12 @@ impl SqliteRepository {
     }
     /// Computes stored data sizes.
     pub async fn storage_stats(&self) -> Result<crate::db::stats::StorageStats> {
+        let path = self.path.clone();
         self.db("storage.stats", ReviewErrorCode::Persistence, move |c| {
-            crate::db::stats::Stats::new(c).compute()
+            let mut stats = crate::db::stats::Stats::new(c).compute()?;
+            // Preserve the desktop fallback when file metadata is unavailable.
+            stats.db_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            Ok(stats)
         })
         .await
     }

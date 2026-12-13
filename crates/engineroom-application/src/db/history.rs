@@ -1,0 +1,73 @@
+//! Saved game and storage operations, independent of the review cache pipeline.
+use super::mode::Mode;
+use crate::review::{
+    engine::Task,
+    types::{Result, ReviewConfig},
+};
+
+/// Linha da lista da home: metadados sem o peso do pgn/review_json.
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameSummary {
+    pub id: i64,
+    pub white: String,
+    pub black: String,
+    pub result: String,
+    pub plies: u32,
+    pub engine_tier: String,
+    pub mode: Mode,
+    pub analysis_kind: String,
+    pub depth: u32,
+    pub multipv: u32,
+    pub accuracy_white: f64,
+    pub accuracy_black: f64,
+    pub created_at: String,
+}
+
+/// Cursor composto para a ordem `(created_at DESC, id DESC)` do histórico.
+#[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameCursor {
+    pub created_at: String,
+    pub id: i64,
+}
+
+/// Página leve do histórico, sem PGN ou revisão completa.
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GamePage {
+    pub games: Vec<GameSummary>,
+    pub total: i64,
+    pub next_cursor: Option<GameCursor>,
+}
+
+/// Totais de armazenamento. `db_bytes` é o tamanho do arquivo `engineroom.db`
+/// em disco (0 quando calculado sobre um banco in-memory, em testes);
+/// `cache_bytes` e `games_bytes` são a soma dos comprimentos das colunas de
+/// texto de cada tabela — aproximam o quanto cada tabela "pesa" sem depender
+/// de detalhes de paginação do SQLite.
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageStats {
+    pub cache_bytes: u64,
+    pub games_bytes: u64,
+    pub db_bytes: u64,
+}
+
+/// Read and mutate the saved games shown in the desktop history.
+pub trait GameHistory: Send + Sync {
+    fn list_games(&self, limit: usize, cursor: Option<GameCursor>) -> Task<'_, Result<GamePage>>;
+    fn review_config(&self, id: i64) -> Task<'_, Result<Option<ReviewConfig>>>;
+    fn delete_game(&self, id: i64) -> Task<'_, Result<()>>;
+    fn clear_games(&self) -> Task<'_, Result<()>>;
+}
+
+/// Maintenance operations are separate from engine cache lookups and writes.
+pub trait StorageManagement: Send + Sync {
+    fn storage_stats(&self) -> Task<'_, Result<StorageStats>>;
+    fn clear_cache(&self) -> Task<'_, Result<()>>;
+}
+
+/// The desktop data worker serializes history and maintenance requests.
+pub trait Library: GameHistory + StorageManagement {}
+impl<T: GameHistory + StorageManagement> Library for T {}

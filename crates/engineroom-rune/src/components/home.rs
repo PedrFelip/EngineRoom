@@ -300,7 +300,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .checked(selected)
                     .h(64.0)
                     .w_full()
-                    .key(format!("chess-game-{index}"));
+                    .key(format!("chess-game-{}", s.chess_offset + index));
                 let row_button = if selected {
                     row_button.border(2.0, k.c.border_focus)
                 } else {
@@ -364,6 +364,8 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                         "chess-search",
                         if s.chess_loading {
                             "Buscando…"
+                        } else if s.chess_offset > 0 {
+                            "Mais recentes"
                         } else {
                             "Buscar partidas"
                         },
@@ -385,6 +387,11 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
             } else if let Some(warning) = &s.chess_warning {
                 search_block =
                     search_block.child(ui::warning_callout(warning, k).w_full().key("chess-warning"));
+            } else if s.chess_searched && s.chess_games.is_empty() && s.chess_cursor.is_some() && !s.chess_loading {
+                search_block = search_block.child(
+                    ui::label("Nenhuma partida disponível neste período. Busque nos meses anteriores.", 12.0, k.c.text_muted)
+                        .wrap().w_full().key("chess-older-hint"),
+                );
             } else if s.chess_searched
                 && s.chess_games.is_empty()
                 && s.chess_cursor.is_none()
@@ -393,12 +400,17 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 search_block = search_block.child(
                     ui::empty_state(
                         "Nenhuma partida encontrada",
-                        Some("Confira o nome de usuário e tente de novo."),
+                        s.chess_skipped.is_none().then_some("Confira o nome de usuário e tente de novo."),
                         None,
                         None,
                         k,
                     )
                     .key("chess-empty"),
+                );
+            }
+            if !s.chess_loading && let Some(info) = &s.chess_skipped {
+                search_block = search_block.child(
+                    ui::label(info, 12.0, k.c.text_muted).wrap().w_full().key("chess-skipped"),
                 );
             }
             let mut chess_content = col()
@@ -449,7 +461,12 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .child(
                         ui::label(
                             format!(
-                                "{} de {} partidas · {}{}",
+                                "{}{} de {} partidas · {}{}",
+                                if s.chess_offset > 0 {
+                                    format!("Partidas {}–{} · ", s.chess_offset + 1, s.chess_offset + s.chess_games.len())
+                                } else {
+                                    String::new()
+                                },
                                 visible,
                                 s.chess_games.len(),
                                 if selected_visible.is_some() {
@@ -499,7 +516,13 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
             }
             if s.chess_cursor.is_some() {
                 chess_content = chess_content.child(row().w_full().key("chess-next-row").child(
-                    ui::secondary_button("chess-next", "Mais partidas", k)
+                    ui::secondary_button("chess-next", if s.chess_loading {
+                        "Carregando…"
+                    } else if s.import_error.is_some() || s.chess_warning.is_some() {
+                        "Tentar novamente"
+                    } else {
+                        "Mais partidas"
+                    }, k)
                         .disabled(s.chess_loading)
                         .opacity(if s.chess_loading { 0.45 } else { 1.0 })
                         .on_press(State::next_chesscom),
@@ -565,7 +588,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
 }
 
 pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
-    let selection = match s.profile {
+    let selection = match s.profile() {
         Profile::Fast => 0,
         Profile::Deep => 1,
         Profile::Manual => 2,
@@ -574,7 +597,7 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
         .width(None)
         .label("Perfil de análise")
         .on_pick(|s: &mut State, index, _| {
-            s.profile = match index {
+            *s.profile_mut() = match index {
                 0 => Profile::Fast,
                 1 => Profile::Deep,
                 _ => Profile::Manual,
@@ -582,7 +605,7 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
         })
         .build(k)
         .key("profile");
-    let description = match s.profile {
+    let description = match s.profile() {
         Profile::Fast => "Análise automática mais rápida, com menos tempo dedicado às posições.",
         Profile::Deep => {
             "Análise automática mais detalhada, que dedica mais tempo às posições críticas."
@@ -593,7 +616,7 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
         .gap(20.0)
         .child(profiles)
         .child(ui::label(
-            match s.profile {
+            match s.profile() {
                 Profile::Fast => "Uma visão geral, mais rápida",
                 Profile::Deep => "Mais atenção aos momentos críticos",
                 Profile::Manual => "Ajustes para sua análise",
@@ -602,16 +625,19 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
             k.c.text_base,
         ))
         .child(ui::label(description, 13.0, k.c.text_muted).wrap().w_full());
-    if s.profile == Profile::Manual {
+    if s.profile() == Profile::Manual {
         settings = settings.child(ui::rule(k)).child(
-            SegmentedControl::new(&["Profundidade", "Tempo"], Some(usize::from(s.manual_time)))
-                .width(None)
-                .label("Limite por posição")
-                .on_pick(|s: &mut State, index, _| s.manual_time = index == 1)
-                .build(k)
-                .key("manual-limit"),
+            SegmentedControl::new(
+                &["Profundidade", "Tempo"],
+                Some(usize::from(s.manual_time())),
+            )
+            .width(None)
+            .label("Limite por posição")
+            .on_pick(|s: &mut State, index, _| *s.manual_time_mut() = index == 1)
+            .build(k)
+            .key("manual-limit"),
         );
-        if s.manual_time {
+        if s.manual_time() {
             settings = settings.child(ui::setting(
                 "Tempo por posição",
                 &format!("{} segundos", s.preferences.search_seconds),
@@ -629,14 +655,14 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
         } else {
             settings = settings.child(ui::setting(
                 "Profundidade",
-                &format!("{} níveis", s.depth),
+                &format!("{} níveis", s.depth()),
                 ui::integer_slider::<State>(
                     "depth",
                     "Profundidade",
-                    s.depth,
+                    s.depth(),
                     (12, 30, "níveis"),
-                    |s| (s.depth as f32 - 12.0) / 18.0,
-                    |s, v| s.depth = (12.0 + v * 18.0).round() as usize,
+                    |s| (s.depth() as f32 - 12.0) / 18.0,
+                    |s, v| *s.depth_mut() = (12.0 + v * 18.0).round() as usize,
                     k,
                 ),
                 k,
@@ -672,7 +698,7 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
                     .gap(10.0)
                     .child(
                         ui::label(
-                            format!("{} × {}", s.game.white, s.game.black),
+                            format!("{} × {}", s.game().white, s.game().black),
                             18.0,
                             k.c.text_base,
                         )
@@ -681,7 +707,11 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
                     )
                     .child(
                         ui::label(
-                            format!("{}  ·  {} meios-lances", s.game.event, s.game.moves.len()),
+                            format!(
+                                "{}  ·  {} meios-lances",
+                                s.game().event,
+                                s.game().moves.len()
+                            ),
                             12.0,
                             k.c.text_muted,
                         )

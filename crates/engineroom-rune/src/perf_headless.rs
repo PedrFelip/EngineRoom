@@ -46,8 +46,8 @@ fn open_real_game(rt: &mut Runtime<State>) {
     key(rt, Key::Text(GAME.into()));
     tap(rt, "continue");
     assert_eq!(rt.state.page, Page::Configure);
-    assert_eq!(rt.state.game.moves.len(), 45);
-    assert_eq!(rt.state.game.white, "Adolf Anderssen");
+    assert_eq!(rt.state.game().moves.len(), 45);
+    assert_eq!(rt.state.game().white, "Adolf Anderssen");
     tap(rt, "start-review");
     assert_eq!(rt.state.page, Page::Review);
 }
@@ -69,10 +69,10 @@ fn navigate_real_game() {
     for _ in 0..2 {
         for ply in 1..=45 {
             key(&mut rt, Key::Right);
-            assert_eq!(rt.state.ply, ply);
+            assert_eq!(rt.state.ply(), ply);
         }
         key(&mut rt, Key::Home);
-        assert_eq!(rt.state.ply, 0);
+        assert_eq!(rt.state.ply(), 0);
     }
 }
 
@@ -85,7 +85,7 @@ fn rebuild_review_frames() {
         rt.invalidate();
         rt.frame(1.0 / 60.0);
     }
-    assert_eq!(rt.state.game.moves.len(), 45);
+    assert_eq!(rt.state.game().moves.len(), 45);
 }
 
 #[test]
@@ -105,19 +105,19 @@ fn serve() {
             "navigate" => {
                 for ply in 1..=45 {
                     key(&mut rt, Key::Right);
-                    assert_eq!(rt.state.ply, ply);
+                    assert_eq!(rt.state.ply(), ply);
                 }
             }
             "reset" => {
                 key(&mut rt, Key::Home);
-                assert_eq!(rt.state.ply, 0);
+                assert_eq!(rt.state.ply(), 0);
             }
             "rebuild" => {
                 for _ in 0..100 {
                     rt.invalidate();
                     rt.frame(1.0 / 60.0);
                 }
-                assert_eq!(rt.state.game.moves.len(), 45);
+                assert_eq!(rt.state.game().moves.len(), 45);
             }
             "quit" => break,
             command => panic!("unknown command: {command}"),

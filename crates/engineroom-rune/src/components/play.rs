@@ -676,16 +676,19 @@ pub fn view(
         .w_full()
         .child(header)
         .children((compact && s.review_sidebar.is_open()).then(|| {
-            SegmentedControl::new(&["Tabuleiro", "Lances"], Some(usize::from(s.compact_panel)))
-                .label("Painéis da partida")
-                .width(None)
-                .on_pick(|s: &mut State, i, _| s.compact_panel = i == 1)
-                .build(k)
-                .key("play-panels")
+            SegmentedControl::new(
+                &["Tabuleiro", "Lances"],
+                Some(usize::from(s.compact_panel())),
+            )
+            .label("Painéis da partida")
+            .width(None)
+            .on_pick(|s: &mut State, i, _| *s.compact_panel_mut() = i == 1)
+            .build(k)
+            .key("play-panels")
         }))
         .child(ui::rule(k))
         .child(
-            if compact && s.compact_panel && s.review_sidebar.is_open() {
+            if compact && s.compact_panel() && s.review_sidebar.is_open() {
                 inspector(s, k).grow(1.0).min_h(0.0)
             } else {
                 board

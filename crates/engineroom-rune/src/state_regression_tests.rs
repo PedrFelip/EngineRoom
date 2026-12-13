@@ -8,17 +8,17 @@ use std::{
 #[test]
 fn activating_missing_workspace_keeps_current_session_and_history_request() {
     let mut state = State::fixture();
-    state.session.open("active".into());
-    state.real_progress = Some((2, 10));
+    state.session_mut().open("active".into());
+    *state.real_progress_mut() = Some((2, 10));
     let history_load_id = state.history_load_id;
     let active = state.active_workspace;
 
     state.activate_review(u64::MAX);
 
     assert_eq!(state.active_workspace, active);
-    assert_eq!(state.session.id(), Some("active"));
-    assert_eq!(state.session.phase, crate::review_session::Phase::Opening);
-    assert_eq!(state.real_progress, Some((2, 10)));
+    assert_eq!(state.session().id(), Some("active"));
+    assert_eq!(state.session().phase, crate::review_session::Phase::Opening);
+    assert_eq!(state.real_progress(), Some((2, 10)));
     assert_eq!(state.history_load_id, history_load_id);
 }
 
@@ -43,17 +43,18 @@ fn import_source_change_cancels_request_and_clears_transient_ui() {
 fn playback_intent_restarts_finished_variation_and_clears_selection() {
     let mut state = State::fixture();
     state.explore_candidate();
-    let index = state.active_variation.expect("fixture has a candidate");
+    let index = state.active_variation().expect("fixture has a candidate");
     state.playing = false;
-    state.variations[index].cursor = state.variations[index].len();
-    state.selected_square = Some(1);
-    state.selected_candidate = 1;
+    let len = state.variations()[index].len();
+    state.variations_mut()[index].cursor = len;
+    *state.selected_square_mut() = Some(1);
+    *state.selected_candidate_mut() = 1;
     state.clock = 4.0;
     state.toggle_playback();
     assert!(state.playing);
-    assert_eq!(state.variations[index].cursor, 0);
-    assert_eq!(state.selected_square, None);
-    assert_eq!(state.selected_candidate, 0);
+    assert_eq!(state.variations()[index].cursor, 0);
+    assert_eq!(state.selected_square(), None);
+    assert_eq!(state.selected_candidate(), 0);
     assert_eq!(state.next_step, 4.65);
     state.toggle_playback();
     assert!(!state.playing);
@@ -121,8 +122,8 @@ fn recoverable_live_error_keeps_session_banner_and_results() {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             state.poll_bridge();
-            if matches!(state.session.phase, crate::review_session::Phase::Running)
-                && state.real_result.is_some()
+            if matches!(state.session().phase, crate::review_session::Phase::Running)
+                && state.real_result().is_some()
             {
                 return;
             }
@@ -131,22 +132,22 @@ fn recoverable_live_error_keeps_session_banner_and_results() {
     };
     settle(&mut state);
     assert_eq!(
-        state.session.phase,
+        state.session().phase,
         crate::review_session::Phase::Running,
         "fixture session should be running"
     );
-    let progress = state.real_progress;
+    let progress = state.real_progress();
 
     // Invalid live settings make analyze_position reject the request. The bridge
     // reports that failure as a lifecycle Error while the session is still alive.
     state.preferences.lines = 0;
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline && state.live_error.is_none() {
+    while Instant::now() < deadline && state.live_error().is_none() {
         state.poll_bridge();
         let _ = wake.recv_timeout(Duration::from_millis(20));
     }
     assert!(
-        state.live_error.is_some(),
+        state.live_error().is_some(),
         "invalid live settings should surface as a live error"
     );
     assert!(
@@ -154,28 +155,29 @@ fn recoverable_live_error_keeps_session_banner_and_results() {
         "a recoverable live error must not show the fatal banner"
     );
     assert_eq!(
-        state.session.phase,
+        state.session().phase,
         crate::review_session::Phase::Running,
         "a recoverable live error must not close the session"
     );
     assert_eq!(
-        state.real_progress, progress,
+        state.real_progress(),
+        progress,
         "a recoverable live error must keep the review result"
     );
-    assert!(state.real_result.is_some());
+    assert!(state.real_result().is_some());
 
     // Correcting the settings changes the live key, so the next poll submits a
     // fresh request. With the failing engine it produces a live error; the point
     // is that the request is accepted at all (a Closed phase would skip it).
     state.preferences.lines = 3;
-    state.live_error = None;
+    *state.live_error_mut() = None;
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline && state.live_error.is_none() {
+    while Instant::now() < deadline && state.live_error().is_none() {
         state.poll_bridge();
         let _ = wake.recv_timeout(Duration::from_millis(20));
     }
     assert!(
-        state.live_error.is_some(),
+        state.live_error().is_some(),
         "a valid live request after the recoverable error must be submitted"
     );
     assert!(state.bridge_error.is_none());
@@ -193,21 +195,27 @@ fn fatal_and_session_closed_lifecycle_errors_still_close_the_session() {
         (LifecycleOrigin::Cancel, ReviewErrorCode::SessionClosed),
         (LifecycleOrigin::Open, ReviewErrorCode::EngineSpawn),
     ] {
-        let mut state = State::default();
-        state.session.open("live".into());
-        state.session.acquired("live");
-        state.real_progress = Some((1, 9));
-        state.live_key = Some("fen:None:1:true".into());
+        let mut state = State::fixture();
+        state.session_mut().open("live".into());
+        state.session_mut().acquired("live");
+        *state.real_progress_mut() = Some((1, 9));
+        *state.live_key_mut() = Some("fen:None:1:true".into());
         let error = ReviewError::new(code, "analyze", "fatal");
-        state.handle_lifecycle_error("live", &error, origin);
+        assert!(
+            state.apply_lifecycle(crate::bridge::BridgeLifecycle::Error {
+                id: "live".into(),
+                error,
+                origin,
+            })
+        );
         assert_eq!(
-            state.session.phase,
+            state.session().phase,
             crate::review_session::Phase::Closed,
             "{origin:?}/{code:?} must close the session"
         );
-        assert!(state.bridge_error.is_some());
-        assert_eq!(state.real_progress, None);
-        assert!(state.live_error.is_none());
+        assert!(state.review_error().is_some());
+        assert_eq!(state.real_progress(), None);
+        assert!(state.live_error().is_none());
     }
 }
 
@@ -365,4 +373,43 @@ fn new_and_history_reviews_start_unfiled_without_changing_existing_sessions() {
             "fixture-blue"
         );
     }
+}
+
+#[test]
+fn starting_a_prepared_review_moves_the_imported_game_and_keeps_its_avatar() {
+    let mut state = State::fixture();
+    let previous = state.active_workspace.unwrap();
+    state.navigate(crate::state::Page::Home);
+    state.pgn.replace_text("1. d4 d5 2. c4 e6 *");
+    state.prepare();
+    state.game_mut().avatar_key = Some("imported".into());
+    let moves = state.game().moves.as_ptr();
+    state.start_review();
+    let current = state.active_workspace.unwrap();
+    assert_ne!(current, previous);
+    state.close_review(previous);
+    assert_eq!(state.active_workspace, Some(current));
+    assert_eq!(state.game().moves.as_ptr(), moves);
+    assert_eq!(state.game().avatar_key.as_deref(), Some("imported"));
+}
+
+#[test]
+fn closing_last_review_keeps_analysis_settings_for_checkpoint_and_next_game() {
+    let mut state = State::fixture();
+    state.page = crate::state::Page::Review;
+    *state.profile_mut() = super::Profile::Manual;
+    *state.depth_mut() = 27;
+    *state.manual_time_mut() = true;
+    state.close_review(state.active_workspace.unwrap());
+    let saved = state.workspace_document();
+    assert_eq!(saved.active_review, None);
+    assert_eq!(saved.profile, super::Profile::Manual);
+    assert_eq!(saved.depth, 27);
+    assert!(saved.manual_time);
+    state.pgn.replace_text("1. d4 d5 *");
+    state.prepare();
+    state.start_review();
+    assert_eq!(state.profile(), super::Profile::Manual);
+    assert_eq!(state.depth(), 27);
+    assert!(state.manual_time());
 }

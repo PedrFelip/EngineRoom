@@ -204,3 +204,17 @@ no mesmo ponto, com uma continuação legal de oito lances. A posição final da
 partida é mate e não exercitaria a decodificação de PVs. Os tempos incluem o
 processo de teste e a montagem dos dados. Nenhuma das cargas executa Stockfish
 ou mede a renderização de uma janela.
+
+## Troca de revisões no desktop
+
+```sh
+cargo test --locked -p engineroom-rune workspace_switch_bench -- --ignored --nocapture --test-threads=1
+```
+
+O teste alterna 100 mil vezes entre 2, 5, 10 e 20 revisões já abertas.
+A preparação das partidas e a verificação final dos endereços dos vetores de
+lances ficam fora do intervalo cronometrado. O teste mede a seleção no estado
+da interface, sem renderizar quadros, gravar checkpoints ou chamar o motor.
+Compare execuções no mesmo perfil de compilação e na mesma máquina. A
+estabilidade dos endereços verifica a retenção dos vetores originais e não
+mede o total de alocações temporárias.
