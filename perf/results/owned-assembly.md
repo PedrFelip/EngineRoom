@@ -19,6 +19,8 @@ Median times were 179.84 and 143.98 µs. Other builds overlapped some
 samples, so treat timing as indicative. Allocation counts were identical
 across repetitions of each binary. Across 3,000 assemblies, calls fell
 from 7,974,019 to 4,641,019 and allocated bytes from 615,758,187 to
-417,125,187. These counters include one-time initialization. They measure
-cumulative allocation traffic, not peak memory. This workload excludes
+417,125,187. Counters are sampled around the assembly loop (taken after
+template construction), so they cover the per-iteration batch clone plus
+assembly on both sides. They measure cumulative allocation traffic, not
+peak memory. This workload excludes
 scheduling, adaptive selection, SQLite, rendering and Stockfish.

@@ -994,6 +994,11 @@ async fn execute(
                 None,
             ));
         }
+        // Source choice uses the `refinement(i)` predicate before any take,
+        // so afterwards `baseline[i]` survives exactly when a usable
+        // refinement was taken from `refined` instead. The evidence and
+        // triage picks below rely on that encoding — keep them in sync
+        // with `refinement()`'s depth filter if it ever changes.
         let source = if state.refinement(i)?.is_some() {
             &mut state.refined
         } else {

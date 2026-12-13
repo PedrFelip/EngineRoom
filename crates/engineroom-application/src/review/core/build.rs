@@ -43,6 +43,8 @@ fn assemble(raw: RawPosition, ply: usize, phase: Phase, chance: f64) -> Position
             .collect(),
     }
 }
+/// Clone-then-build convenience wrapper for callers that still hold their
+/// batch; hot paths should move the batch through [`build_owned`] instead.
 pub fn build(game: &Game, raw: &[RawPosition]) -> Result<ReviewResult> {
     build_owned(game, raw.to_vec())
 }
