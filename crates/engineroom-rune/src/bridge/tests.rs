@@ -908,11 +908,17 @@ impl engineroom_backend::imports::Http for PagedImports {
         Box::pin(async move {
             if url.ends_with("/archives") {
                 return Ok(
-                    br#"{"archives":["https://api.chess.com/pub/player/player/games/2026/09"]}"#
+                    br#"{"archives":["https://api.chess.com/pub/player/player/games/2026/09","https://api.chess.com/pub/player/player/games/2026/08","https://api.chess.com/pub/player/player/games/2026/07","https://api.chess.com/pub/player/player/games/2026/06"]}"#
                         .to_vec(),
                 );
             }
-            let games = (1..=21).map(|id| format!(r#"{{"url":"https://www.chess.com/game/live/{id}","end_time":{},"rules":"chess","white":{{"username":"White"}},"black":{{"username":"Black"}},"pgn":"[Result \"1-0\"]\n\n1. e4 e5 1-0"}}"#, 1700000000 + id)).collect::<Vec<_>>().join(",");
+            if url.ends_with("/09") {
+                return Ok(br#"{"games":[{}]}"#.to_vec());
+            }
+            if !url.ends_with("/06") {
+                return Ok(br#"{"games":[]}"#.to_vec());
+            }
+            let games = (1..=121).map(|id| format!(r#"{{"url":"https://www.chess.com/game/live/{id}","end_time":{},"rules":"chess","white":{{"username":"White"}},"black":{{"username":"Black"}},"pgn":"[Result \"1-0\"]\n\n1. e4 e5 1-0"}}"#, 1700000000 + id)).collect::<Vec<_>>().join(",");
             Ok(format!(r#"{{"games":[{games}]}}"#).into_bytes())
         })
     }
@@ -936,7 +942,7 @@ fn chess_controller_fetches_next_page() {
     state.bridge = Some(bridge);
     state.chess_username.replace_text("player");
     state.search_chesscom();
-    for expected in [20, 21] {
+    for expected in [0usize, 20, 40, 60, 80, 100, 120, 121] {
         let deadline = Instant::now() + Duration::from_secs(5);
         while state.chess_loading {
             rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -945,12 +951,34 @@ fn chess_controller_fetches_next_page() {
         }
         assert_eq!(
             state.chess_games.len(),
-            expected,
+            expected.min(100),
             "page results: {:?}",
             state.import_error
         );
-        if expected == 20 {
+        assert!(state.chess_warning.is_none());
+        assert_eq!(state.chess_skipped.is_some(), expected == 0);
+        assert!(state.import_error.is_none());
+        assert_eq!(state.chess_offset, expected.saturating_sub(100));
+        for (i, game) in state.chess_games.iter().enumerate() {
+            assert_eq!(
+                game.end_time,
+                1_700_000_121 - (state.chess_offset + i) as u64
+            );
+        }
+        if expected == 100 {
+            state.chess_select(20);
+        }
+        if expected == 120 {
+            assert_eq!(state.chess_selected, Some(0));
+        }
+        if expected < 121 {
             assert!(state.chess_cursor.is_some());
+            if expected == 100 {
+                state.next_chesscom();
+                state.cancel_chesscom();
+                assert_eq!(state.chess_games.len(), 100);
+                assert!(state.chess_cursor.is_some());
+            }
             state.next_chesscom();
             assert!(
                 state.chess_cursor.is_some(),
@@ -959,6 +987,10 @@ fn chess_controller_fetches_next_page() {
         }
     }
     assert!(state.chess_cursor.is_none());
+    assert!(state.chess_selected.is_none());
+    state.chess_username_changed();
+    assert_eq!(state.chess_offset, 0);
+    assert!(state.chess_games.is_empty());
 }
 
 #[test]

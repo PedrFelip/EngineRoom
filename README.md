@@ -8,7 +8,9 @@ automático ou configure a análise manual e navegue pelos lances, avaliações,
 classificações e variações no tabuleiro.
 
 O histórico e o cache de posições ficam no computador. A busca no Chess.com
-exige internet. A análise da partida é local.
+exige internet. Use **Mais partidas** para consultar partidas mais antigas.
+A lista mantém até 100 partidas por vez e os filtros se aplicam a esse
+intervalo. Use **Mais recentes** para voltar ao início. A análise da partida é local.
 
 ## Executar
 

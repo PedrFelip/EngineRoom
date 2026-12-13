@@ -218,12 +218,14 @@ pub struct State {
     pub chess_filter: TextEdit,
     pub chess_loading: bool,
     pub chess_searched: bool,
+    pub chess_offset: usize,
     pub chess_games: Vec<engineroom_backend::imports::RemoteGame>,
     pub chess_selected: Option<usize>,
     chess_selected_key: Option<String>,
     pub chess_speed: usize,
     pub chess_cursor: Option<engineroom_backend::imports::Cursor>,
     pub chess_warning: Option<String>,
+    pub chess_skipped: Option<String>,
     chess_request: u64,
     pub engine_probe: crate::engine_probe::Status,
     pub history_filter: TextEdit,
@@ -305,12 +307,14 @@ impl Default for State {
             chess_filter: TextEdit::new(""),
             chess_loading: false,
             chess_searched: false,
+            chess_offset: 0,
             chess_games: Vec::new(),
             chess_selected: None,
             chess_selected_key: None,
             chess_speed: 0,
             chess_cursor: None,
             chess_warning: None,
+            chess_skipped: None,
             chess_request: 0,
             engine_probe: crate::engine_probe::Status::Idle,
             history_filter: TextEdit::new(""),
@@ -844,38 +848,7 @@ impl State {
             self.chess_loading = false;
             match event.body {
                 engineroom_backend::imports::EventBody::Completed { result } => {
-                    self.chess_searched = true;
-                    self.preferences.chess_username = self.chess_username.text.trim().to_owned();
-                    self.chess_games.extend(
-                        result
-                            .items
-                            .into_iter()
-                            .take(100usize.saturating_sub(self.chess_games.len())),
-                    );
-                    self.chess_cursor = if self.chess_games.len() < 100 {
-                        result.next_cursor
-                    } else {
-                        None
-                    };
-                    self.chess_warning = result.warning.map(|e| e.to_string());
-                    if self.chess_games.len() >= 100 && self.chess_warning.is_none() {
-                        self.chess_warning =
-                            Some("Limite de 100 partidas carregadas atingido.".into());
-                    }
-                    if self.chess_warning.is_none()
-                        && (result.skipped_invalid > 0 || result.skipped_unsupported > 0)
-                    {
-                        self.chess_warning = Some(format!(
-                            "Algumas partidas foram ignoradas: {} inválidas e {} não suportadas.",
-                            result.skipped_invalid, result.skipped_unsupported
-                        ));
-                    }
-                    if result.stop_reason == engineroom_backend::imports::StopReason::Limit
-                        && self.chess_warning.is_none()
-                    {
-                        self.chess_warning =
-                            Some("Busca parcial: limite de arquivos atingido.".into());
-                    }
+                    self.append_chess_page(result);
                 }
                 engineroom_backend::imports::EventBody::Error { error } => {
                     self.import_error = Some(error.to_string())
@@ -1448,8 +1421,10 @@ impl State {
         self.chess_selected_key = None;
         self.cancel_chesscom();
         self.chess_games.clear();
+        self.chess_offset = 0;
         self.chess_cursor = None;
         self.chess_warning = None;
+        self.chess_skipped = None;
         self.import_error = None;
     }
     pub fn forget_chesscom(&mut self) {
@@ -1463,10 +1438,43 @@ impl State {
         self.chess_selected = None;
         self.chess_selected_key = None;
         self.chess_games.clear();
+        self.chess_offset = 0;
         self.chess_cursor = None;
         self.start_chess_search(None);
     }
+    fn append_chess_page(&mut self, result: engineroom_backend::imports::SearchResult) {
+        // Keep PGN memory and the number of Rune rows bounded independently
+        // of how far the user has paged. The cursor always follows the last
+        // game examined by the backend, including skipped variants.
+        const WINDOW: usize = 100;
+        self.chess_searched = true;
+        self.preferences.chess_username = self.chess_username.text.trim().to_owned();
+        self.chess_games.extend(result.items);
+        let removed = self.chess_games.len().saturating_sub(WINDOW);
+        if removed > 0 {
+            self.chess_games.drain(..removed);
+            self.chess_offset += removed;
+            self.chess_selected = self.chess_selected.and_then(|i| i.checked_sub(removed));
+            // A filter can hide the selection while its game is still in the window.
+            if let Some(key) = &self.chess_selected_key
+                && !self
+                    .chess_games
+                    .iter()
+                    .any(|game| chess_game_key(game) == *key)
+            {
+                self.chess_selected_key = None;
+            }
+        }
+        self.chess_cursor = result.next_cursor;
+        self.chess_skipped = (result.skipped_invalid > 0 || result.skipped_unsupported > 0)
+            .then(|| format!("Partidas ignoradas nesta busca · Inválidas: {} · Modalidades não suportadas: {}", result.skipped_invalid, result.skipped_unsupported));
+        self.chess_warning = result.warning.map(|e| e.to_string());
+    }
+
     pub fn next_chesscom(&mut self) {
+        if self.chess_loading {
+            return;
+        }
         // Keep the cursor while the request is pending: a cancel or an error must
         // leave "Mais partidas" available to retry the same page. A successful
         // completion replaces it with the next cursor.
@@ -1482,6 +1490,7 @@ impl State {
         // erase what the loaded games already reported.
         if cursor.is_none() {
             self.chess_warning = None;
+            self.chess_skipped = None;
         }
         let request = engineroom_backend::imports::SearchRequest {
             owner: "window".into(),

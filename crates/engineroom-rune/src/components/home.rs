@@ -300,7 +300,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .checked(selected)
                     .h(64.0)
                     .w_full()
-                    .key(format!("chess-game-{index}"));
+                    .key(format!("chess-game-{}", s.chess_offset + index));
                 let row_button = if selected {
                     row_button.border(2.0, k.c.border_focus)
                 } else {
@@ -364,6 +364,8 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                         "chess-search",
                         if s.chess_loading {
                             "Buscando…"
+                        } else if s.chess_offset > 0 {
+                            "Mais recentes"
                         } else {
                             "Buscar partidas"
                         },
@@ -385,6 +387,11 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
             } else if let Some(warning) = &s.chess_warning {
                 search_block =
                     search_block.child(ui::warning_callout(warning, k).w_full().key("chess-warning"));
+            } else if s.chess_searched && s.chess_games.is_empty() && s.chess_cursor.is_some() && !s.chess_loading {
+                search_block = search_block.child(
+                    ui::label("Nenhuma partida disponível neste período. Busque nos meses anteriores.", 12.0, k.c.text_muted)
+                        .wrap().w_full().key("chess-older-hint"),
+                );
             } else if s.chess_searched
                 && s.chess_games.is_empty()
                 && s.chess_cursor.is_none()
@@ -393,12 +400,17 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 search_block = search_block.child(
                     ui::empty_state(
                         "Nenhuma partida encontrada",
-                        Some("Confira o nome de usuário e tente de novo."),
+                        s.chess_skipped.is_none().then_some("Confira o nome de usuário e tente de novo."),
                         None,
                         None,
                         k,
                     )
                     .key("chess-empty"),
+                );
+            }
+            if !s.chess_loading && let Some(info) = &s.chess_skipped {
+                search_block = search_block.child(
+                    ui::label(info, 12.0, k.c.text_muted).wrap().w_full().key("chess-skipped"),
                 );
             }
             let mut chess_content = col()
@@ -449,7 +461,12 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .child(
                         ui::label(
                             format!(
-                                "{} de {} partidas · {}{}",
+                                "{}{} de {} partidas · {}{}",
+                                if s.chess_offset > 0 {
+                                    format!("Partidas {}–{} · ", s.chess_offset + 1, s.chess_offset + s.chess_games.len())
+                                } else {
+                                    String::new()
+                                },
                                 visible,
                                 s.chess_games.len(),
                                 if selected_visible.is_some() {
@@ -499,7 +516,13 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
             }
             if s.chess_cursor.is_some() {
                 chess_content = chess_content.child(row().w_full().key("chess-next-row").child(
-                    ui::secondary_button("chess-next", "Mais partidas", k)
+                    ui::secondary_button("chess-next", if s.chess_loading {
+                        "Carregando…"
+                    } else if s.import_error.is_some() || s.chess_warning.is_some() {
+                        "Tentar novamente"
+                    } else {
+                        "Mais partidas"
+                    }, k)
                         .disabled(s.chess_loading)
                         .opacity(if s.chess_loading { 0.45 } else { 1.0 })
                         .on_press(State::next_chesscom),
