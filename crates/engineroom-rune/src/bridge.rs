@@ -1,124 +1,40 @@
-//! Tokio ownership and event delivery for the native session API.
-use engineroom_backend::review::{
-    engine::EngineFactory,
-    native_engine::NativeEngineFactory,
-    repository::{BypassCacheRepository, CacheMode, Repository, SqliteRepository},
-    session::{Resources, ReviewSessions, SchedulerMode},
-    types::{Envelope, LiveRequest, LiveSettings, ReviewConfig, ReviewError},
+//! Rune adapter over the backend runtime (`engineroom_backend::runtime`).
+//!
+//! The Tokio runtime, session/import/history/file actors, play and probe
+//! tasks, generation registry, cancellation and ordered shutdown now live
+//! in `engineroom-backend`. This module keeps only Rune/desktop concerns:
+//! converting the Rune [`rune::Waker`], resolving the engine/database
+//! paths and CLI/environment modes, wiring the SQLite history port, the
+//! PGN export file dialog, and adapting play jobs (which use Rune's
+//! match types) to the typed backend job interface. The public API is
+//! unchanged for the rest of the crate.
+use engineroom_backend::{
+    imports,
+    review::{
+        engine::EngineFactory,
+        native_engine::NativeEngineFactory,
+        repository::{BypassCacheRepository, CacheMode, Repository, SqliteRepository},
+        session::{Resources, SchedulerMode},
+        types::{LiveRequest, LiveSettings, ReviewConfig},
+    },
+    runtime::{Backend, Config as BackendConfig, Library},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    sync::Arc,
 };
+// Test modules in `bridge/` historically imported these through `super::*`.
+#[cfg(test)]
+use engineroom_backend::review::types::ReviewError;
+#[cfg(test)]
+use std::sync::{atomic::Ordering, mpsc};
 
-// Integration contract: drain() retains the existing analysis stream; drain_lifecycle()
-// reports asynchronous open/close acknowledgements and typed failures. Consumers should
-// associate these with session IDs and ignore superseded opens.
-/// The operation that produced a [`BridgeLifecycle::Error`].
-///
-/// Failures of live requests are recoverable: the session itself may still be
-/// running. Keeping the origin explicit lets the UI avoid closing a healthy
-/// session while still honoring a genuine `SessionClosed` failure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LifecycleOrigin {
-    Open,
-    Analyze,
-    Cancel,
-    Close,
-}
-
-#[derive(Debug, Clone)]
-pub enum BridgeLifecycle {
-    Opened {
-        id: String,
-    },
-    Closed {
-        id: String,
-    },
-    Error {
-        id: String,
-        error: ReviewError,
-        origin: LifecycleOrigin,
-    },
-}
-
-enum ImportIntent {
-    Search(engineroom_backend::imports::SearchRequest),
-    Cancel(String),
-}
-
-enum Intent {
-    Open {
-        id: String,
-        config: ReviewConfig,
-        generation: u64,
-    },
-    Analyze {
-        id: String,
-        request_id: u64,
-        request: LiveRequest,
-        settings: LiveSettings,
-    },
-    Cancel {
-        id: String,
-        request_id: u64,
-    },
-    Close {
-        id: String,
-    },
-    ReadFile(PathBuf),
-    ListGames(Option<engineroom_backend::db::games::GameCursor>),
-    StorageStats,
-    ClearCache,
-    ClearHistory,
-    LoadGame(i64, bool, u64),
-    DeleteGame(i64),
-}
-
-pub enum DataEvent {
-    PlayAid(u64, Result<Vec<(usize, i32)>, String>),
-    PlayMove(u64, Result<String, String>),
-    Games(
-        Result<engineroom_backend::db::games::GamePage, String>,
-        bool,
-    ),
-    Deleted(i64, Result<(), String>),
-    Probe(Result<Option<String>, String>),
-    PgnExport(Result<Option<()>, String>),
-    Storage(Result<engineroom_backend::db::stats::StorageStats, String>),
-    Cleared(Result<(), String>, bool),
-    Game(Result<Option<Box<ReviewConfig>>, String>, bool, u64),
-}
+pub use engineroom_backend::runtime::{DataEvent, Lifecycle as BridgeLifecycle, LifecycleOrigin};
 
 pub struct Bridge {
     scheduler: SchedulerMode,
-    runtime: tokio::runtime::Runtime,
-    import_actor: Option<tokio::task::JoinHandle<()>>,
-    import_intents: Option<tokio::sync::mpsc::UnboundedSender<ImportIntent>>,
-    import_events: mpsc::Receiver<engineroom_backend::imports::Event>,
-    actor: Option<tokio::task::JoinHandle<()>>,
-    intents: Option<tokio::sync::mpsc::UnboundedSender<Intent>>,
-    generation: Arc<AtomicU64>,
-    registrations: Arc<std::sync::Mutex<HashMap<String, u64>>>,
-    events: mpsc::Receiver<(u64, Envelope)>,
-    lifecycle: mpsc::Receiver<BridgeLifecycle>,
-    files: mpsc::Receiver<Result<String, String>>,
-    data: mpsc::Receiver<DataEvent>,
-    play_tasks: std::sync::Mutex<HashMap<u64, PlayTask>>,
-    probe_cancel: tokio::sync::watch::Sender<bool>,
-    probe_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-    probe_factory: Arc<dyn EngineFactory>,
-    data_sender: mpsc::Sender<DataEvent>,
-    data_wake: Arc<dyn Fn() + Send + Sync>,
-}
-struct PlayTask {
-    cancel: tokio::sync::watch::Sender<bool>,
-    task: tokio::task::JoinHandle<()>,
+    core: Backend,
 }
 
 impl Bridge {
@@ -140,10 +56,9 @@ impl Bridge {
             .map_err(|e| format!("Não foi possível criar {}: {e}", base.display()))?;
         crate::desktop_paths::migrate_databases(&base)
             .map_err(|e| format!("Não foi possível importar os dados anteriores: {e}"))?;
-        let db = base.join("engineroom.db");
-        let repository = Arc::new(SqliteRepository::new(db.clone()));
-        let http =
-            Arc::new(engineroom_backend::imports::ChessComHttp::new().map_err(|e| e.to_string())?);
+        let repository = Arc::new(SqliteRepository::new(base.join("engineroom.db")));
+        let history: Arc<dyn Library> = repository.clone();
+        let http = Arc::new(imports::ChessComHttp::new().map_err(|e| e.to_string())?);
         Self::with_data_ports(
             Arc::new(NativeEngineFactory::with_concurrency(
                 engine,
@@ -153,10 +68,9 @@ impl Bridge {
                 CacheMode::Enabled => repository.clone(),
                 CacheMode::Bypass => Arc::new(BypassCacheRepository::new(repository.clone())),
             },
-            Some(repository),
+            Some(history),
             Arc::new(move || (wake)()),
             http,
-            Some(db),
             detect_resources(),
             scheduler,
         )
@@ -189,391 +103,70 @@ impl Bridge {
             repository,
             None,
             wake,
-            Arc::new(engineroom_backend::imports::ChessComHttp::new().map_err(|e| e.to_string())?),
-            None,
+            Arc::new(imports::ChessComHttp::new().map_err(|e| e.to_string())?),
             resources,
             scheduler,
         )
     }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal bridge constructor wires all injected native ports"
-    )]
+
     fn with_data_ports(
         factory: Arc<dyn EngineFactory>,
         repository: Arc<dyn Repository>,
-        data_repo: Option<Arc<SqliteRepository>>,
+        history: Option<Arc<dyn Library>>,
         wake: Arc<dyn Fn() + Send + Sync>,
-        http: Arc<dyn engineroom_backend::imports::Http>,
-        db_path: Option<PathBuf>,
+        http: Arc<dyn imports::Http>,
         resources: Option<Resources>,
         scheduler: SchedulerMode,
     ) -> Result<Self, String> {
-        let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-        let (import_tx, import_events) = mpsc::channel();
-        let (import_intents, mut import_rx) = tokio::sync::mpsc::unbounded_channel();
-        let import_wake = wake.clone();
-        let import_actor = runtime.spawn(async move {
-            use engineroom_backend::imports::{Event, EventBody, ImportTasks};
-            let tasks = ImportTasks::new(http);
-            while let Some(intent) = import_rx.recv().await {
-                match intent {
-                    ImportIntent::Search(request) => {
-                        let id = request.request_id.clone();
-                        let tx = import_tx.clone();
-                        let wake = import_wake.clone();
-                        if let Err(error) = tasks
-                            .replace(request, move |event| {
-                                let _ = tx.send(event);
-                                wake();
-                            })
-                            .await
-                        {
-                            let _ = import_tx.send(Event {
-                                request_id: id,
-                                body: EventBody::Error { error },
-                            });
-                            import_wake();
-                        }
-                    }
-                    ImportIntent::Cancel(id) => {
-                        let _ = tasks.cancel("window", &id).await;
-                    }
-                }
-            }
-            if let Some(shutdown) = tasks.begin_shutdown() {
-                shutdown.await;
-            }
-        });
-        let sessions = Arc::new(
-            ReviewSessions::new(factory.clone(), repository, resources).with_scheduler(scheduler),
-        );
-        let (sender, events) = mpsc::channel();
-        let (lifecycle_tx, lifecycle) = mpsc::channel();
-        let (files_tx, files) = mpsc::channel();
-        let (data_tx, data) = mpsc::channel();
-        let (intents, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let generation = Arc::new(AtomicU64::new(0));
-        let data_wake = wake.clone();
-        let data_sender = data_tx.clone();
-        let registrations = Arc::new(std::sync::Mutex::new(HashMap::<String, u64>::new()));
-        let current_registrations = registrations.clone();
-        let (probe_cancel, _) = tokio::sync::watch::channel(false);
-        let actor = runtime.spawn(async move {
-            while let Some(intent) = receiver.recv().await {
-                match intent {
-                    Intent::Open {
-                        id,
-                        config,
-                        generation,
-                    } => {
-                        if current_registrations
-                            .lock()
-                            .expect("session registrations lock")
-                            .get(&id)
-                            != Some(&generation)
-                        {
-                            continue;
-                        }
-                        let event_sender = sender.clone();
-                        let event_wake = wake.clone();
-                        let event_registrations = current_registrations.clone();
-                        match sessions.open(&id, "window", config, move |event| {
-                            if event_registrations
-                                .lock()
-                                .expect("session registrations lock")
-                                .get(&event.session_id)
-                                != Some(&generation)
-                            {
-                                return true;
-                            }
-                            let sent = event_sender.send((generation, event)).is_ok();
-                            event_wake();
-                            sent
-                        }) {
-                            Ok(()) => {
-                                publish_lifecycle(
-                                    &lifecycle_tx,
-                                    &wake,
-                                    BridgeLifecycle::Opened { id },
-                                );
-                            }
-                            Err(error) => {
-                                let mut registrations = current_registrations
-                                    .lock()
-                                    .expect("session registrations lock");
-                                if registrations.get(&id) == Some(&generation) {
-                                    registrations.remove(&id);
-                                }
-                                drop(registrations);
-                                publish_lifecycle(
-                                    &lifecycle_tx,
-                                    &wake,
-                                    BridgeLifecycle::Error {
-                                        id,
-                                        error,
-                                        origin: LifecycleOrigin::Open,
-                                    },
-                                );
-                            }
-                        }
-                    }
-                    Intent::Analyze {
-                        id,
-                        request_id,
-                        request,
-                        settings,
-                    } => {
-                        if let Err(error) =
-                            sessions.analyze_position(&id, "window", request_id, request, settings)
-                        {
-                            publish_lifecycle(
-                                &lifecycle_tx,
-                                &wake,
-                                BridgeLifecycle::Error {
-                                    id,
-                                    error,
-                                    origin: LifecycleOrigin::Analyze,
-                                },
-                            );
-                        }
-                    }
-                    Intent::Cancel { id, request_id } => {
-                        if let Err(error) = sessions.enqueue_live_cancel(&id, "window", request_id)
-                        {
-                            publish_lifecycle(
-                                &lifecycle_tx,
-                                &wake,
-                                BridgeLifecycle::Error {
-                                    id,
-                                    error,
-                                    origin: LifecycleOrigin::Cancel,
-                                },
-                            );
-                        }
-                    }
-                    Intent::ListGames(cursor) => {
-                        let append = cursor.is_some();
-                        let result = match &data_repo {
-                            Some(repo) => repo
-                                .list_games(100, cursor)
-                                .await
-                                .map_err(|e| e.to_string()),
-                            None => Err("Histórico indisponível".into()),
-                        };
-                        let _ = data_tx.send(DataEvent::Games(result, append));
-                        wake();
-                    }
-                    Intent::LoadGame(id, reanalyze, request_id) => {
-                        let result = match &data_repo {
-                            Some(repo) => repo
-                                .review_config(id)
-                                .await
-                                .map(|config| config.map(Box::new))
-                                .map_err(|e| e.to_string()),
-                            None => Err("Histórico indisponível".into()),
-                        };
-                        let _ = data_tx.send(DataEvent::Game(result, reanalyze, request_id));
-                        wake();
-                    }
-                    Intent::DeleteGame(id) => {
-                        let result = match &data_repo {
-                            Some(repo) => repo
-                                .delete_game(id)
-                                .await
-                                .map_err(|error| error.to_string()),
-                            None => Err("Histórico indisponível".into()),
-                        };
-                        let _ = data_tx.send(DataEvent::Deleted(id, result));
-                        wake();
-                    }
-                    Intent::StorageStats => {
-                        let result = match &data_repo {
-                            Some(repo) => repo
-                                .storage_stats()
-                                .await
-                                .map(|mut stats| {
-                                    // The repository reports table sizes; the file
-                                    // size is owned by the desktop bridge.
-                                    if let Some(path) = &db_path {
-                                        stats.db_bytes = std::fs::metadata(path)
-                                            .map(|metadata| metadata.len())
-                                            .unwrap_or(0);
-                                    }
-                                    stats
-                                })
-                                .map_err(|e| e.to_string()),
-                            None => Err("Armazenamento indisponível".into()),
-                        };
-                        let _ = data_tx.send(DataEvent::Storage(result));
-                        wake();
-                    }
-                    Intent::ClearCache | Intent::ClearHistory => {
-                        let history = matches!(intent, Intent::ClearHistory);
-                        let result = match &data_repo {
-                            Some(repo) if history => {
-                                repo.clear_games().await.map_err(|e| e.to_string())
-                            }
-                            Some(repo) => repo.clear_cache().await.map_err(|e| e.to_string()),
-                            None => Err("Armazenamento indisponível".into()),
-                        };
-                        let _ = data_tx.send(DataEvent::Cleared(result, history));
-                        wake();
-                    }
-                    Intent::ReadFile(path) => {
-                        let result = tokio::task::spawn_blocking(move || {
-                            std::fs::read_to_string(&path)
-                                .map_err(|e| format!("Não foi possível ler o arquivo: {e}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("Falha ao ler arquivo: {e}")));
-                        let _ = files_tx.send(result);
-                        wake();
-                    }
-                    Intent::Close { id } => {
-                        let result = sessions.close(&id, "window").await;
-                        publish_lifecycle(
-                            &lifecycle_tx,
-                            &wake,
-                            match result {
-                                Ok(()) => BridgeLifecycle::Closed { id },
-                                Err(error) => BridgeLifecycle::Error {
-                                    id,
-                                    error,
-                                    origin: LifecycleOrigin::Close,
-                                },
-                            },
-                        );
-                    }
-                }
-            }
-            sessions.shutdown().await;
-        });
+        let mut config = BackendConfig::new(factory, repository, wake, http);
+        config.scheduler = scheduler;
+        config.resources = resources;
+        config.history = history;
         Ok(Self {
             scheduler,
-            play_tasks: std::sync::Mutex::new(HashMap::new()),
-            runtime,
-            import_actor: Some(import_actor),
-            import_intents: Some(import_intents),
-            import_events,
-            actor: Some(actor),
-            intents: Some(intents),
-            generation,
-            registrations,
-            events,
-            lifecycle,
-            files,
-            data,
-            probe_cancel,
-            probe_task: std::sync::Mutex::new(None),
-            probe_factory: factory,
-            data_sender,
-            data_wake,
+            core: Backend::new(config)?,
         })
     }
 
-    pub fn cancel_play(&self, request: u64) {
-        if let Some(job) = self
-            .play_tasks
-            .lock()
-            .expect("play tasks lock")
-            .get(&request)
-        {
-            job.cancel.send_replace(true);
-        }
+    /// Runs `future` on the backend runtime (used by tests to await port
+    /// operations such as seeding storage).
+    #[cfg(test)]
+    pub fn block_on<F: std::future::Future>(&self, future: F) -> F::Output {
+        self.core.block_on(future)
     }
+
+    pub fn cancel_play(&self, request: u64) {
+        self.core.cancel_play(request);
+    }
+
     #[cfg(test)]
     pub fn play_move(&self, request: u64, rating: u32, position: String) {
         self.play_opponent_move(request, crate::play::Opponent::Rated(rating), position);
     }
+
     pub fn play_opponent_move(
         &self,
         request: u64,
         opponent: crate::play::Opponent,
         position: String,
     ) {
-        let mut tasks = self.play_tasks.lock().expect("play tasks lock");
-        tasks.retain(|_, job| !job.task.is_finished());
-        if tasks.contains_key(&request) {
-            return;
-        }
-        let (cancel_tx, closed) = tokio::sync::watch::channel(false);
-        let factory = self.probe_factory.clone();
-        let cancel = engineroom_backend::review::engine::Cancellation {
-            closed,
-            revision: None,
-        };
-        let events = self.data_sender.clone();
-        let wake = self.data_wake.clone();
-        let task = self.runtime.spawn(async move {
-            let result =
-                crate::play::opponent_move(factory.as_ref(), &cancel, opponent, &position).await;
-            if cancel.check().is_ok() {
-                let _ = events.send(DataEvent::PlayMove(request, result));
-                wake();
-            }
-        });
-        tasks.insert(
-            request,
-            PlayTask {
-                cancel: cancel_tx,
-                task,
-            },
-        );
+        self.core
+            .spawn_play_move(request, move |factory, cancel| async move {
+                crate::play::opponent_move(factory.as_ref(), &cancel, opponent, &position).await
+            });
     }
 
     pub fn play_aid(&self, request: u64, positions: Vec<(usize, crate::play::AidPosition)>) {
-        let mut tasks = self.play_tasks.lock().expect("play tasks lock");
-        tasks.retain(|_, job| !job.task.is_finished());
-        let (cancel_tx, closed) = tokio::sync::watch::channel(false);
-        let factory = self.probe_factory.clone();
-        let events = self.data_sender.clone();
-        let wake = self.data_wake.clone();
-        let task = self.runtime.spawn(async move {
-            let cancel = engineroom_backend::review::engine::Cancellation {
-                closed,
-                revision: None,
-            };
-            let result = crate::play::evaluate_aids(factory.as_ref(), &cancel, positions).await;
-            if cancel.check().is_ok() {
-                let _ = events.send(DataEvent::PlayAid(request, result));
-                wake();
-            }
-        });
-        tasks.insert(
-            request,
-            PlayTask {
-                cancel: cancel_tx,
-                task,
-            },
-        );
+        self.core
+            .spawn_play_aid(request, move |factory, cancel| async move {
+                crate::play::evaluate_aids(factory.as_ref(), &cancel, positions).await
+            });
     }
 
-    fn send(&self, intent: Intent) -> Result<(), String> {
-        self.intents
-            .as_ref()
-            .ok_or("bridge encerrada")?
-            .send(intent)
-            .map_err(|_| "bridge encerrada".into())
-    }
     pub fn open(&self, id: &str, config: ReviewConfig) -> Result<(), String> {
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        {
-            let mut registrations = self
-                .registrations
-                .lock()
-                .expect("session registrations lock");
-            if registrations.contains_key(id) {
-                return Err("Uma sessão com este identificador já está aberta.".into());
-            }
-            registrations.insert(id.to_owned(), generation);
-        }
-        self.send(Intent::Open {
-            id: id.into(),
-            config,
-            generation,
-        })
+        self.core.open(id, config)
     }
+
     pub fn analyze(
         &self,
         id: &str,
@@ -586,66 +179,59 @@ impl Bridge {
             .threads
             .min((threads / engine_slots()).max(1) as u32);
         settings.memory_mb = settings.memory_mb.min(512);
-        self.send(Intent::Analyze {
-            id: id.into(),
-            request_id,
-            request,
-            settings,
-        })
+        self.core.analyze(id, request_id, request, settings)
     }
+
     pub fn cancel_live(&self, id: String, request_id: u64) {
-        let _ = self.send(Intent::Cancel { id, request_id });
+        self.core.cancel_live(id, request_id);
     }
+
     pub fn close(&self, id: String) {
-        self.registrations
-            .lock()
-            .expect("session registrations lock")
-            .remove(&id);
-        let _ = self.send(Intent::Close { id });
+        self.core.close(id);
     }
-    pub fn search_chesscom(
-        &self,
-        request: engineroom_backend::imports::SearchRequest,
-    ) -> Result<(), String> {
-        self.import_intents
-            .as_ref()
-            .ok_or("bridge encerrada")?
-            .send(ImportIntent::Search(request))
-            .map_err(|_| "bridge encerrada".into())
+
+    pub fn search_chesscom(&self, request: imports::SearchRequest) -> Result<(), String> {
+        self.core.search_chesscom(request)
     }
+
     pub fn cancel_chesscom(&self, id: String) {
-        if let Some(sender) = &self.import_intents {
-            let _ = sender.send(ImportIntent::Cancel(id));
-        }
+        self.core.cancel_chesscom(id);
     }
-    pub fn drain_imports(&self) -> Vec<engineroom_backend::imports::Event> {
-        self.import_events.try_iter().collect()
+
+    pub fn drain_imports(&self) -> Vec<imports::Event> {
+        self.core.drain_imports()
     }
+
     pub fn list_games(
         &self,
         cursor: Option<engineroom_backend::db::games::GameCursor>,
     ) -> Result<(), String> {
-        self.send(Intent::ListGames(cursor))
+        self.core.list_games(cursor)
     }
+
     pub fn storage_stats(&self) -> Result<(), String> {
-        self.send(Intent::StorageStats)
+        self.core.storage_stats()
     }
+
     pub fn clear_cache(&self) -> Result<(), String> {
-        self.send(Intent::ClearCache)
+        self.core.clear_cache()
     }
+
     pub fn clear_history(&self) -> Result<(), String> {
-        self.send(Intent::ClearHistory)
+        self.core.clear_history()
     }
+
     pub fn load_game(&self, id: i64, reanalyze: bool, request_id: u64) -> Result<(), String> {
-        self.send(Intent::LoadGame(id, reanalyze, request_id))
+        self.core.load_game(id, reanalyze, request_id)
     }
+
     pub fn delete_game(&self, id: i64) -> Result<(), String> {
-        self.send(Intent::DeleteGame(id))
+        self.core.delete_game(id)
     }
+
     pub fn export_pgn(&self, pgn: String, review: engineroom_backend::review::types::ReviewResult) {
-        let events = self.data_sender.clone();
-        let wake = self.data_wake.clone();
-        self.runtime.spawn(async move {
+        let publisher = self.core.data_publisher();
+        self.core.spawn_detached(async move {
             let result = async {
                 let Some(file) = rfd::AsyncFileDialog::new()
                     .add_filter("PGN", &["pgn"])
@@ -666,60 +252,35 @@ impl Bridge {
                 .map_err(|error| error.to_string())?
             }
             .await;
-            let _ = events.send(DataEvent::PgnExport(result));
-            wake();
+            publisher.publish(DataEvent::PgnExport(result));
         });
     }
 
     pub fn start_probe(&self) {
-        // Lock the slot before spawning: a second start while one is in flight
-        // must be rejected, otherwise its JoinHandle would replace (detach) the
-        // first one and Drop could no longer await that probe's teardown.
-        let mut slot = self.probe_task.lock().expect("probe task lock");
-        if slot.as_ref().is_some_and(|task| !task.is_finished()) {
-            return;
-        }
-        let factory = self.probe_factory.clone();
-        let cancel = engineroom_backend::review::engine::Cancellation {
-            closed: self.probe_cancel.subscribe(),
-            revision: None,
-        };
-        let events = self.data_sender.clone();
-        let wake = self.data_wake.clone();
-        let task = self.runtime.spawn(async move {
-            let result = crate::engine_probe::run(factory.as_ref(), &cancel).await;
-            let _ = events.send(DataEvent::Probe(result));
-            wake();
-        });
-        *slot = Some(task);
+        self.core.start_probe();
     }
+
     pub fn drain_data(&self) -> Vec<DataEvent> {
-        self.data.try_iter().collect()
+        self.core.drain_data()
     }
+
     pub fn read_file(&self, path: PathBuf) -> Result<(), String> {
-        self.send(Intent::ReadFile(path))
+        self.core.read_file(path)
     }
+
     pub fn drain_files(&self) -> Vec<Result<String, String>> {
-        self.files.try_iter().collect()
+        self.core.drain_files()
     }
-    pub fn drain(&self) -> Vec<Envelope> {
-        self.events
-            .try_iter()
-            .filter_map(|(generation, event)| {
-                let current = self
-                    .registrations
-                    .lock()
-                    .expect("session registrations lock")
-                    .get(&event.session_id)
-                    .copied();
-                (current == Some(generation)).then_some(event)
-            })
-            .collect()
+
+    pub fn drain(&self) -> Vec<engineroom_backend::review::types::Envelope> {
+        self.core.drain()
     }
+
     pub fn drain_lifecycle(&self) -> Vec<BridgeLifecycle> {
-        self.lifecycle.try_iter().collect()
+        self.core.drain_lifecycle()
     }
 }
+
 /// Resolves the review scheduler mode from CLI arguments or `ENGINE_ROOM_SCHEDULER`.
 ///
 /// Uses [`SchedulerMode::Native`] when no mode is selected.
@@ -989,38 +550,6 @@ fn engine_path() -> PathBuf {
 fn engine_fallback(override_path: Option<PathBuf>) -> PathBuf {
     override_path
         .unwrap_or_else(|| crate::desktop_paths::workspace_root().join("resources/stockfish"))
-}
-
-fn publish_lifecycle(
-    sender: &mpsc::Sender<BridgeLifecycle>,
-    wake: &Arc<dyn Fn() + Send + Sync>,
-    event: BridgeLifecycle,
-) {
-    let _ = sender.send(event);
-    wake();
-}
-impl Drop for Bridge {
-    fn drop(&mut self) {
-        let _ = self.probe_cancel.send(true);
-        if let Some(task) = self.probe_task.get_mut().expect("probe task lock").take() {
-            let _ = self.runtime.block_on(task);
-        }
-        let tasks = self.play_tasks.get_mut().expect("play tasks lock");
-        for job in tasks.values() {
-            job.cancel.send_replace(true);
-        }
-        for (_, job) in tasks.drain() {
-            let _ = self.runtime.block_on(job.task);
-        }
-        self.import_intents.take();
-        if let Some(actor) = self.import_actor.take() {
-            let _ = self.runtime.block_on(actor);
-        }
-        self.intents.take();
-        if let Some(actor) = self.actor.take() {
-            let _ = self.runtime.block_on(actor);
-        }
-    }
 }
 
 #[cfg(test)]

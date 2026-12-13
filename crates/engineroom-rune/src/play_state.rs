@@ -12,8 +12,7 @@ impl State {
             return;
         }
         self.park_play();
-        self.park_review();
-        self.active_workspace = None;
+        self.clear_active_review();
         let draw = self.play.setup == crate::play::PlaySetup::Draw;
         let human = match if draw {
             self.play.draw_side
@@ -50,13 +49,13 @@ impl State {
             self.play.show_feedback
         };
         self.play.game = Some(game);
-        self.active_variation = None;
-        self.compact_panel = false;
+        self.play.active_variation = None;
+        self.play.compact_panel = false;
         self.review_sidebar.set_open(true);
         self.play.error = None;
-        self.selected_square = None;
-        self.promotion_pending = None;
-        self.flipped = human.is_black();
+        self.play.selected_square = None;
+        self.play.promotion_pending = None;
+        self.play.flipped = human.is_black();
         self.page = Page::Play;
         self.save_play();
         self.sync_play();
@@ -76,7 +75,7 @@ impl State {
             self.play.error = game.push(m).err();
             self.play.cursor = game.moves.len();
         }
-        self.selected_square = None;
+        self.play.selected_square = None;
         self.sync_play();
     }
     pub(super) fn stop_play_search(&mut self) {
@@ -163,7 +162,7 @@ impl State {
             self.play.thinking = false;
             self.play.error = entry.error.clone();
             if self.page == Page::Play {
-                self.selected_square = None;
+                self.play.selected_square = None;
             }
         }
         self.sync_play_aids();
@@ -277,8 +276,8 @@ impl State {
         if let Some(game) = &mut self.play.game {
             game.resign();
         }
-        self.selected_square = None;
-        self.promotion_pending = None;
+        self.play.selected_square = None;
+        self.play.promotion_pending = None;
     }
     pub fn reset_play(&mut self) {
         self.park_play();
@@ -287,8 +286,8 @@ impl State {
         self.play.cursor = 0;
         self.play.game = None;
         self.play.error = None;
-        self.selected_square = None;
-        self.promotion_pending = None;
+        self.play.selected_square = None;
+        self.play.promotion_pending = None;
     }
     pub(super) fn save_play(&mut self) {
         if self.page != Page::Play {
@@ -302,9 +301,9 @@ impl State {
         if self.play.sessions.iter().any(|entry| {
             entry.key == key
                 && entry.cursor == self.play.cursor
-                && entry.flipped == self.flipped
+                && entry.flipped == self.play.flipped
                 && entry.error == self.play.error
-                && entry.promotion == self.promotion_pending
+                && entry.promotion == self.play.promotion_pending
                 && entry.game.moves.len() == game.moves.len()
                 && entry.game.result == game.result
                 && entry.game.game.positions().len() == game.game.positions().len()
@@ -329,9 +328,9 @@ impl State {
             folder_id,
             game: game.clone(),
             cursor: self.play.cursor,
-            flipped: self.flipped,
+            flipped: self.play.flipped,
             error: self.play.error.clone(),
-            promotion: self.promotion_pending,
+            promotion: self.play.promotion_pending,
         };
         if let Some(entry) = self.play.sessions.iter_mut().find(|entry| entry.key == key) {
             *entry = saved;
@@ -346,8 +345,7 @@ impl State {
     }
     pub fn open_play_setup(&mut self) {
         if self.page != Page::Play {
-            self.park_review();
-            self.active_workspace = None;
+            self.clear_active_review();
         }
         self.reset_play();
         self.play.setup = crate::play::PlaySetup::Normal;
@@ -367,8 +365,7 @@ impl State {
         if self.page == Page::Play {
             self.park_play();
         } else {
-            self.park_review();
-            self.active_workspace = None;
+            self.clear_active_review();
         }
         let Some(saved) = self
             .play
@@ -384,13 +381,13 @@ impl State {
         self.play.game = Some(saved.game);
         self.play.cursor = saved.cursor;
         self.play.error = saved.error;
-        self.flipped = saved.flipped;
-        self.promotion_pending = saved.promotion;
-        self.selected_square = None;
-        self.active_variation = None;
+        self.play.flipped = saved.flipped;
+        self.play.promotion_pending = saved.promotion;
+        self.play.selected_square = None;
+        self.play.active_variation = None;
         self.playing = false;
         self.page = Page::Play;
-        self.compact_panel = false;
+        self.play.compact_panel = false;
         self.sync_play();
     }
     pub fn close_play(&mut self, key: u64) {
@@ -415,8 +412,8 @@ impl State {
             self.play.game = None;
             self.play.thinking = false;
             if self.page == Page::Play {
-                self.selected_square = None;
-                self.promotion_pending = None;
+                self.play.selected_square = None;
+                self.play.promotion_pending = None;
             }
         }
         if let Some(entry) = self.play.sessions.iter().find(|entry| entry.key == key)
@@ -435,7 +432,7 @@ impl State {
         }
     }
     pub(super) fn restore_play_promotion(&mut self) {
-        self.promotion_pending = self
+        self.play.promotion_pending = self
             .play
             .sessions
             .iter()
@@ -446,8 +443,8 @@ impl State {
         if let Some(game) = &self.play.game {
             self.play.cursor = ply.min(game.moves.len());
         }
-        self.selected_square = None;
-        self.promotion_pending = None;
+        self.play.selected_square = None;
+        self.play.promotion_pending = None;
         self.save_play();
         self.sync_play_aids();
     }
@@ -471,9 +468,9 @@ mod tests {
         let mut state = State::default();
         state.play.side = Side::Black;
         state.start_play();
-        assert!(state.flipped);
+        assert!(state.flipped());
         state.click_square(52); // e2 belongs to the engine
-        assert!(state.selected_square.is_none());
+        assert!(state.selected_square().is_none());
         let key = state.play.active.expect("match key");
         let (request, _, _) = state.queue_play(key).expect("engine turn");
         state.receive_play_move(request + 1, Ok("e2e4".into()));
@@ -483,14 +480,14 @@ mod tests {
         state.click_square(12); // e7
         state.click_square(28); // e5
         assert_eq!(state.play.game.as_ref().expect("match").moves.len(), 2);
-        assert!(state.game.moves.is_empty());
+        assert!(state.game().moves.is_empty());
         let (old, _, _) = state.queue_play(key).expect("engine turn");
         state.resign_play();
         state.receive_play_move(old, Ok("g1f3".into()));
         assert_eq!(state.play.game.as_ref().expect("match").moves.len(), 2);
         state.analyze_play();
         assert_eq!(state.page, Page::Configure);
-        assert_eq!(state.game.moves, ["e4", "e5"]);
+        assert_eq!(state.game().moves, ["e4", "e5"]);
     }
     #[test]
     fn navigation_preserves_search_and_applies_the_background_move() {
@@ -543,7 +540,7 @@ mod workspace_tests {
             s.activate_play(key);
             assert_eq!(s.play.cursor, 0);
             assert_eq!(s.play.game.as_ref().expect("game").game.moves, ["e4"]);
-            assert_eq!(s.flipped, key % 2 == 0);
+            assert_eq!(s.flipped(), key % 2 == 0);
             assert!(
                 !s.play_can_move(),
                 "historical positions cannot change the match"
@@ -583,11 +580,11 @@ mod workspace_tests {
         let key = s.play.active.expect("play session");
         s.click_square(52);
         s.click_square(36);
-        s.flipped = true;
+        *s.flipped_mut() = true;
         s.activate_review(review);
-        assert_eq!(s.game.moves.len(), 16);
+        assert_eq!(s.game().moves.len(), 16);
         s.activate_play(key);
-        assert!(s.flipped);
+        assert!(s.flipped());
         assert_eq!(s.displayed_game().moves, ["e4"]);
         s.resign_play();
         s.analyze_play();

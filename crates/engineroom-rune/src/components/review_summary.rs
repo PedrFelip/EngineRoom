@@ -4,7 +4,7 @@ use crate::{review_data::CLASSES, state::State};
 use rune::{Color, El, col, el, row};
 use rune_kit::Kit;
 pub fn view(s: &State, k: &Kit) -> El {
-    if let Some(result) = &s.real_result {
+    if let Some(result) = &s.real_result() {
         let mut counts = col().gap(8.0);
         let totals = classification_counts(&result.moves);
         for (index, class) in CLASSES.into_iter().enumerate() {

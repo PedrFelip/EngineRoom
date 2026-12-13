@@ -627,9 +627,9 @@ mod tests {
         }
         let mut lines = Variations::default();
         for i in 0..2 {
-            let saved = SavedVariation::capture(&s.variations, i);
+            let saved = SavedVariation::capture(s.variations(), i);
             let bytes = serde_json::to_vec(&saved).unwrap();
-            saved.restore(&s.game, i, &mut lines).unwrap();
+            saved.restore(s.game(), i, &mut lines).unwrap();
             assert_eq!(
                 serde_json::to_vec(&SavedVariation::capture(&lines, i)).unwrap(),
                 bytes
@@ -638,7 +638,7 @@ mod tests {
         assert!(std::ptr::eq(lines.node(0, 1), lines.node(1, 1)));
         let mut bad = SavedVariation::capture(&lines, 1);
         bad.moves[0] = "d2d4".into();
-        assert!(bad.restore(&s.game, 2, &mut lines).is_err());
+        assert!(bad.restore(s.game(), 2, &mut lines).is_err());
     }
     #[test]
     fn restores_fifteen_games_review_variations_selection_and_draft() {
@@ -648,9 +648,9 @@ mod tests {
         s.go_to(4);
         s.explore_candidate();
         let variation = s
-            .variations
-            .san(s.active_variation.expect("candidate variation"));
-        s.review_tab = ReviewTab::Analysis;
+            .variations()
+            .san(s.active_variation().expect("candidate variation"));
+        *s.review_tab_mut() = ReviewTab::Analysis;
         for i in 0..15 {
             s.open_play_setup();
             s.play.rating = 1400 + i * 50;
@@ -687,14 +687,14 @@ mod tests {
         restored.activate_play(2);
         assert_eq!(restored.play.cursor, 1);
         restored.activate_review(key);
-        assert_eq!(restored.review_tab, ReviewTab::Analysis);
+        assert_eq!(restored.review_tab(), ReviewTab::Analysis);
         assert_eq!(
             restored
-                .variations
-                .san(restored.active_variation.expect("variation restored")),
+                .variations()
+                .san(restored.active_variation().expect("variation restored")),
             variation
         );
-        assert!(restored.real_result.is_some());
+        assert!(restored.real_result().is_some());
     }
     #[test]
     fn restores_promotion_and_resignation_without_persisting_process_requests() {
@@ -714,12 +714,12 @@ mod tests {
         }
         s.click_square(9);
         s.click_square(0);
-        assert_eq!(s.promotion_pending, Some((9, 0)));
+        assert_eq!(s.promotion_pending(), Some((9, 0)));
         s.open_settings();
         let mut restored = roundtrip(&mut s);
         assert_eq!(restored.page, Page::Settings);
         restored.navigate(Page::Play);
-        assert_eq!(restored.promotion_pending, Some((9, 0)));
+        assert_eq!(restored.promotion_pending(), Some((9, 0)));
         restored.promote(shakmaty::Role::Knight);
         assert!(
             restored
@@ -744,14 +744,14 @@ mod tests {
     fn restores_incomplete_analysis_as_resumable_not_completed() {
         let mut s = State::fixture();
         s.activate_review(s.active_workspace.expect("review"));
-        s.real_result = None;
-        s.real_progress = Some((4, 17));
+        *s.real_result_mut() = None;
+        *s.real_progress_mut() = Some((4, 17));
         s.bridge_error = None;
         let restored = roundtrip(&mut s);
-        assert!(restored.real_result.is_none());
-        assert_eq!(restored.real_progress, Some((0, 17)));
-        // The active entry is hollow after restore; its packed sidebar
-        // status must still come from the live progress in `State`.
+        assert!(restored.real_result().is_none());
+        assert_eq!(restored.real_progress(), Some((0, 17)));
+        // After restore the entry packs its own resumed progress into
+        // the sidebar status.
         let packed = restored
             .session_groups()
             .into_iter()
@@ -851,9 +851,9 @@ mod perf_fixture {
         let path = std::env::var_os("ENGINE_ROOM_PERF_REVIEW").expect("set fixture output path");
         let mut state = crate::state::State::fixture();
         let pgn = format!("{} *", "Nf3 Nf6 Ng1 Ng8 ".repeat(50));
-        state.game = crate::game::parse(&pgn).expect("long headless game is legal");
-        state.real_result = None;
-        state.real_progress = None;
+        *state.game_mut() = crate::game::parse(&pgn).expect("long headless game is legal");
+        *state.real_result_mut() = None;
+        *state.real_progress_mut() = None;
         state.pgn.replace_text(pgn);
         state.prepare();
         state.start_review();
