@@ -1218,9 +1218,11 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
                     mods: Default::default(),
                 });
                 rt.frame(0.0);
+                // The frame also polls the bridge. A fast response can already
+                // have cleared history_loading before the assertion runs.
                 assert!(
-                    rt.state.history_loading,
-                    "keyboard retry must enqueue a request"
+                    rt.state.history_error.is_none(),
+                    "retry must clear the previous error"
                 );
                 return;
             }
@@ -1251,10 +1253,14 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
         rt.state.history_error.is_some(),
         "missing directory must fail initial load"
     );
+    // A stale total proves a response was actually applied even if the
+    // worker completed within the same frame as the key press.
+    rt.state.history_total = 42;
     std::fs::create_dir(&data_dir).expect("restore database directory");
     retry(&mut rt);
     settle(&mut rt, &wake);
     assert!(rt.state.history_error.is_none());
+    assert_eq!(rt.state.history_total, 0);
     assert!(rt.state.history.is_empty());
 
     let saved = config(false);
@@ -1288,6 +1294,8 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
     retry(&mut rt);
     settle(&mut rt, &wake);
     assert!(rt.state.history_error.is_none());
+    assert_eq!(rt.state.history_total, 1);
+    assert!(rt.state.history_cursor.is_none());
     assert_eq!(
         rt.state.history.len(),
         1,

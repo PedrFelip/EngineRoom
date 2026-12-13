@@ -52,7 +52,7 @@ pub fn current(s: &State, k: &Kit) -> El {
         Some(i) => s.variations[i]
             .cursor
             .checked_sub(1)
-            .map(|j| s.variations[i].san[j].as_str())
+            .map(|j| s.variations.node(i, j + 1).san.as_str())
             .or_else(|| {
                 s.game
                     .moves

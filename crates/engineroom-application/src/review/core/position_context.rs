@@ -5,8 +5,8 @@
 //! starting FEN and the full UCI path, together with the prefix that is known
 //! from the PGN mainline, so callers can send the history to the engine.
 use super::{Game, fen, invalid, position as parse_position};
-use crate::review::types::Result;
-use shakmaty::{Chess, Position, uci::UciMove};
+use crate::review::types::{PackedMove, Result};
+use shakmaty::{Chess, Position};
 
 /// A position identified by the FEN it started from and the moves played since.
 ///
@@ -19,7 +19,7 @@ pub struct PositionContext {
     /// FEN of the game's starting position (PGN `FEN` tag or the standard setup).
     pub initial_fen: String,
     /// Full UCI path from `initial_fen` to the position being evaluated.
-    pub uci_path: Vec<String>,
+    pub uci_path: Vec<PackedMove>,
     /// Number of leading `uci_path` moves known from the PGN mainline.
     pub known_history: usize,
 }
@@ -35,7 +35,7 @@ impl PositionContext {
         known_history: usize,
     ) -> Result<Self> {
         let initial_fen = initial_fen.into();
-        let uci_path = uci_path.into();
+        let uci_path = Self::pack(&uci_path.into())?;
         if known_history > uci_path.len() {
             return Err(invalid("História conhecida excede o caminho UCI."));
         }
@@ -47,6 +47,14 @@ impl PositionContext {
         })
     }
 
+    fn pack(path: &[String]) -> Result<Vec<PackedMove>> {
+        path.iter()
+            .map(|text| {
+                text.parse()
+                    .map_err(|_| invalid(format!("UCI inválido '{text}'")))
+            })
+            .collect()
+    }
     /// FEN-only context: no history is supplied to the engine.
     pub fn from_fen(fen: &str) -> Result<Self> {
         Self::new(fen, Vec::new(), 0)
@@ -61,18 +69,24 @@ impl PositionContext {
         if ply > game.moves.len() {
             return Err(invalid("Ply além do fim da partida."));
         }
-        let uci_path = game.moves[..ply]
-            .iter()
-            .map(|m| m.uci.clone())
-            .collect::<Vec<_>>();
-        Self::new(game.fens[0].clone(), uci_path, ply)
+        let uci_path = game.moves[..ply].iter().map(|m| m.uci).collect::<Vec<_>>();
+        Ok(Self {
+            initial_fen: game.fens[0].clone(),
+            uci_path,
+            known_history: ply,
+        })
     }
 
     /// Appends UCI moves to the path, keeping the known PGN history unchanged.
     pub fn extend(&self, extra: &[String]) -> Result<Self> {
         let mut uci_path = self.uci_path.clone();
-        uci_path.extend_from_slice(extra);
-        Self::new(self.initial_fen.clone(), uci_path, self.known_history)
+        uci_path.extend(Self::pack(extra)?);
+        Self::replay(&self.initial_fen, &uci_path)?;
+        Ok(Self {
+            uci_path,
+            initial_fen: self.initial_fen.clone(),
+            known_history: self.known_history,
+        })
     }
 
     /// Parses the initial FEN and replays every UCI move, returning the target position.
@@ -86,12 +100,12 @@ impl PositionContext {
     }
 
     /// Moves from the PGN mainline prefix.
-    pub fn known_history_moves(&self) -> &[String] {
+    pub fn known_history_moves(&self) -> &[PackedMove] {
         &self.uci_path[..self.known_history]
     }
 
     /// Moves beyond the known PGN history, played in a variation.
-    pub fn variation_moves(&self) -> &[String] {
+    pub fn variation_moves(&self) -> &[PackedMove] {
         &self.uci_path[self.known_history..]
     }
 
@@ -100,13 +114,11 @@ impl PositionContext {
         (self.known_history > 0).then_some(self.known_history)
     }
 
-    fn replay(initial_fen: &str, path: &[String]) -> Result<Chess> {
+    fn replay(initial_fen: &str, path: &[PackedMove]) -> Result<Chess> {
         let mut pos = parse_position(initial_fen)?;
         for uci in path {
-            let parsed = uci
-                .parse::<UciMove>()
-                .map_err(|e| invalid(format!("UCI inválido '{uci}': {e}")))?;
-            let move_ = parsed
+            let move_ = uci
+                .uci()
                 .to_move(&pos)
                 .map_err(|e| invalid(format!("Lance ilegal '{uci}': {e}")))?;
             pos = pos
@@ -150,7 +162,10 @@ mod tests {
 
         let castled = extract("1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. O-O").expect("valid game");
         let context = PositionContext::from_game(&castled, 7).expect("valid context");
-        assert_eq!(context.uci_path.last().map(String::as_str), Some("e1g1"));
+        assert_eq!(
+            context.uci_path.last().map(ToString::to_string).as_deref(),
+            Some("e1g1")
+        );
         assert_eq!(context.target_fen().unwrap(), castled.fens[7]);
 
         let promoted =

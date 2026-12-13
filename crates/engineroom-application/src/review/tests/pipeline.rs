@@ -8,14 +8,14 @@ async fn unrestricted_refinement_discovers_new_root_and_keeps_triage_separate() 
         let mut before = core::terminal_raw(&game.fens[0], 700);
         before.depth = 10;
         before.lines[0].depth = Some(10);
-        before.lines[0].pv = vec!["a1a2".into()];
+        before.lines[0].pv = vec!["a1a2".parse().unwrap()];
         before.pv = before.lines[0].pv.clone();
         let mut refined = before.clone();
         refined.cp = 800;
         refined.depth = refined_depth;
         refined.lines[0].depth = Some(refined_depth);
         refined.lines[0].cp = 800;
-        refined.lines[0].pv = vec!["a1a8".into()];
+        refined.lines[0].pv = vec!["a1a8".parse().unwrap()];
         refined.pv = refined.lines[0].pv.clone();
         let after = core::terminal_raw(&game.fens[1], 0);
         let f = factory(FakeState {
@@ -39,8 +39,8 @@ async fn unrestricted_refinement_discovers_new_root_and_keeps_triage_separate() 
         assert!(evidence.best_move_available);
         assert_eq!(evidence.played_move_value_ply, 1);
         assert_eq!(
-            review.moves[0].best_uci.as_ref(),
-            review.positions[0].pv.first()
+            review.moves[0].best_uci,
+            review.positions[0].pv.first().map(ToString::to_string)
         );
         if refined_depth < 10 {
             assert_eq!(review.moves[0].best_uci.as_deref(), Some("a1a2"));
@@ -468,4 +468,14 @@ async fn cancellation_interrupts_a_blocked_cache_lookup() {
     assert_eq!(error.code, ReviewErrorCode::Cancelled);
     cancel_task.await.unwrap();
     assert_eq!(f.acquired.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn malformed_pv_tokens_never_splice_disconnected_moves() {
+    for bad in ["0000", "N@d5", "e9e5", "info", "quit"] {
+        let line = parse_info(&format!("info depth 12 score cp 31 pv e2e4 {bad} e7e5")).unwrap();
+        assert_eq!(line.pv, ["e2e4"], "token {bad}");
+        let missing = parse_info(&format!("info depth 12 score cp 31 pv {bad} e2e4")).unwrap();
+        assert!(missing.pv.is_empty(), "token {bad}");
+    }
 }

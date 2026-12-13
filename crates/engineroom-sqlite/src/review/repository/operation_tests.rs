@@ -17,7 +17,7 @@ async fn cache_advertises_only_produced_lines_and_their_common_depth() {
     let mut raw = core::terminal_raw(&fen, 15);
     raw.depth = 20;
     raw.lines[0].depth = Some(20);
-    raw.lines[0].pv = vec!["e2e4".into()];
+    raw.lines[0].pv = vec!["e2e4".parse().unwrap()];
     repo.put(&[raw.clone()], Mode::Time, 1000, 3).await.unwrap();
     assert!(
         repo.lookup(std::slice::from_ref(&fen), Mode::Time, 500, 3)
@@ -37,7 +37,7 @@ async fn cache_advertises_only_produced_lines_and_their_common_depth() {
                 multipv,
                 depth: Some(depth),
                 cp: 10,
-                pv: vec![root.into()],
+                pv: vec![root.parse().unwrap()],
                 san: None,
                 unstable: false,
             });
@@ -85,7 +85,7 @@ async fn cache_advertises_only_produced_lines_and_their_common_depth() {
     let mut raw = core::terminal_raw(forced, -500);
     raw.depth = 10;
     raw.lines[0].depth = Some(10);
-    raw.lines[0].pv = vec!["h8h7".into()];
+    raw.lines[0].pv = vec!["h8h7".parse().unwrap()];
     repo.put(&[raw], Mode::Time, 500, 5).await.unwrap();
     let hit = repo
         .lookup(&[forced.into()], Mode::Time, 500, 5)
@@ -301,14 +301,14 @@ async fn contextual_cache_roundtrip_preserves_evidence_and_validates_key() {
     let key = "mainline-unrestricted-v1|stockfish-19|e2e4".to_string();
     let mut raw = core::terminal_raw(&fen, 35);
     raw.depth = 20;
-    raw.pv = vec!["e2e4".into()];
+    raw.pv = vec!["e2e4".parse().unwrap()];
     raw.lines[0].depth = Some(20);
-    raw.lines[0].pv = vec!["e2e4".into()];
+    raw.lines[0].pv = vec!["e2e4".parse().unwrap()];
     for (multipv, root, depth) in [(2, "d2d4", 20), (3, "g1f3", 19)] {
         raw.lines.push(RawLine {
             multipv,
             cp: 30,
-            pv: vec![root.into()],
+            pv: vec![root.parse().unwrap()],
             san: None,
             depth: Some(depth),
             unstable: false,
@@ -417,4 +417,27 @@ async fn contextual_cache_ignora_payload_corrompido_e_clear_cache_limpa_ambos() 
                 .is_none()
         );
     }
+}
+
+#[tokio::test]
+async fn legacy_cache_row_keeps_all_uci_tokens_and_exact_json() {
+    let path = temp_path();
+    let fen = core::fen(&shakmaty::Chess::default());
+    // Literal payload from the string-based schema, independent of the current encoder.
+    let json = r#"[{"unstable":false,"multipv":1,"cp":25,"pv":["e2e4","e7e5","g1f3"],"san":"e4","depth":18},{"unstable":true,"multipv":2,"cp":15,"pv":["d2d4","g8f6"],"san":"d4","depth":18}]"#;
+    {
+        let conn = crate::db::open_file(&path).unwrap();
+        Cache::new(&conn)
+            .store(&fen, Mode::Depth, 18, 2, 18, 25, json)
+            .unwrap();
+    }
+    let repo = SqliteRepository::new(path.clone());
+    let hits = repo.lookup(&[fen], Mode::Depth, 18, 2).await.unwrap();
+    let raw = hits[0]
+        .as_ref()
+        .expect("legacy row should satisfy two lines");
+    assert_eq!(raw.pv, ["e2e4", "e7e5", "g1f3"]);
+    assert_eq!(serde_json::to_string(&raw.lines).unwrap(), json);
+    drop(repo);
+    std::fs::remove_file(path).unwrap();
 }

@@ -45,7 +45,7 @@ fn playback_intent_restarts_finished_variation_and_clears_selection() {
     state.explore_candidate();
     let index = state.active_variation.expect("fixture has a candidate");
     state.playing = false;
-    state.variations[index].cursor = state.variations[index].moves.len();
+    state.variations[index].cursor = state.variations[index].len();
     state.selected_square = Some(1);
     state.selected_candidate = 1;
     state.clock = 4.0;

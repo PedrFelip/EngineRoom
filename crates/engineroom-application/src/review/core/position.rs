@@ -1,9 +1,7 @@
 //! FEN, terminal positions and SAN conversion.
 use super::invalid;
 use crate::review::types::*;
-use shakmaty::{
-    Bitboard, CastlingMode, Chess, EnPassantMode, Position, fen::Fen, san, uci::UciMove,
-};
+use shakmaty::{Bitboard, CastlingMode, Chess, EnPassantMode, Position, fen::Fen, san};
 
 pub fn position(fen: &str) -> Result<Chess> {
     let fen: Fen = fen
@@ -53,7 +51,7 @@ pub fn observed_coverage(raw: &RawPosition, limit: usize) -> Option<(usize, u32,
         let Some(root) = line
             .pv
             .first()
-            .and_then(|uci| uci.parse::<UciMove>().ok())
+            .map(|uci| uci.uci())
             .and_then(|uci| uci.to_move(&position).ok())
             .filter(|root| !roots.contains(root))
         else {
@@ -71,7 +69,7 @@ pub fn add_san(raw: &mut RawPosition) {
     for line in &mut raw.lines {
         line.san = line.pv.first().and_then(|uci| {
             let p = position.clone();
-            let m = uci.parse::<UciMove>().ok()?.to_move(&p).ok()?;
+            let m = uci.uci().to_move(&p).ok()?;
             Some(san::SanPlus::from_move(p, m).to_string())
         });
     }

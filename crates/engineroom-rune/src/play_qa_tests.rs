@@ -55,7 +55,7 @@ fn closing_parked_play_does_not_clear_review_promotion() {
         "closing a parked match must not mutate the active review"
     );
     state.promote(Role::Knight);
-    assert_eq!(state.variations[0].san, ["a8=N"]);
+    assert_eq!(state.variations.san(0), ["a8=N"]);
 }
 
 #[test]

@@ -83,7 +83,7 @@ async fn native_review_reuses_exact_fen_before_flush_and_publishes_both_plies() 
             multipv: i as u32 + 1,
             cp: 0,
             depth: Some(10),
-            pv: vec![uci.into()],
+            pv: vec![uci.parse().unwrap()],
             unstable: false,
             san: None,
         })
@@ -180,7 +180,7 @@ async fn native_refinement_shares_stronger_evidence_without_overwriting_triage()
                 multipv: index as u32 + 1,
                 cp,
                 depth: Some(depth),
-                pv: vec![uci.into()],
+                pv: vec![uci.parse().unwrap()],
                 unstable: false,
                 san: None,
             })
@@ -604,12 +604,12 @@ async fn refinement_records_effective_multipv_without_repeating_partial_searches
     let single_pv = |fen: &str, uci: &str, cp, depth| {
         let mut raw = core::terminal_raw(fen, cp);
         raw.depth = depth;
-        raw.pv = vec![uci.into()];
+        raw.pv = vec![uci.parse().unwrap()];
         raw.lines = vec![RawLine {
             multipv: 1,
             cp,
             depth: Some(depth),
-            pv: vec![uci.into()],
+            pv: vec![uci.parse().unwrap()],
             unstable: false,
             san: None,
         }];

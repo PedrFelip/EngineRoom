@@ -82,7 +82,10 @@ impl EnginePort for FakePort {
                                     "info depth {depth} multipv {} score cp {} pv {}",
                                     l.multipv,
                                     l.cp,
-                                    l.pv.join(" ")
+                                    l.pv.iter()
+                                        .map(ToString::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
                                 ));
                             }
                         }

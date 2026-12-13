@@ -397,8 +397,11 @@ fn spec() -> AppSpec<State> {
                 s.click_square(52);
                 s.click_square(36);
                 if let Some(i) = s.active_variation {
-                    s.variations[i].classifications[0] =
-                        Some(engineroom_backend::review::types::Classification::Bom);
+                    s.variations.set_class(
+                        i,
+                        1,
+                        Some(engineroom_backend::review::types::Classification::Bom),
+                    );
                 }
             }),
             ("review-avatars", |s| {

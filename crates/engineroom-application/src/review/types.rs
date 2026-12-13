@@ -1,4 +1,6 @@
+mod packed_move;
 use crate::db::mode::Mode;
+pub use packed_move::PackedMove;
 use serde::{Deserialize, Serialize};
 
 /// Default movetime budget, in milliseconds, for manual time reviews that do not
@@ -127,7 +129,7 @@ pub struct RawLine {
     pub unstable: bool,
     pub multipv: u32,
     pub cp: i32,
-    pub pv: Vec<String>,
+    pub pv: Vec<PackedMove>,
     #[serde(default)]
     pub san: Option<String>,
     #[serde(default)]
@@ -138,17 +140,44 @@ pub struct RawPosition {
     pub fen: String,
     pub cp: i32,
     pub depth: u32,
-    pub pv: Vec<String>,
+    pub pv: Vec<PackedMove>,
     pub lines: Vec<RawLine>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", remote = "Self")]
 pub struct PlayedMove {
     pub ply: usize,
     pub color: String,
     pub san: String,
-    pub uci: String,
+    pub uci: PackedMove,
     pub fen_before: String,
+}
+impl Serialize for PlayedMove {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+impl<'de> Deserialize<'de> for PlayedMove {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        use shakmaty::Position;
+        let mut played = Self::deserialize(deserializer)?;
+        // The wire contains only UCI. Reconstruct board-dependent bits once.
+        let mut position = super::core::position(&played.fen_before)
+            .map_err(|e| serde::de::Error::custom(e.message))?;
+        let m = played
+            .uci
+            .uci()
+            .to_move(&position)
+            .map_err(serde::de::Error::custom)?;
+        position.play_unchecked(m);
+        played.uci = PackedMove::played(m, position.is_check());
+        Ok(played)
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Eco {
@@ -208,7 +237,7 @@ pub struct PvLine {
     pub san: Option<String>,
     pub cp: i32,
     pub win_pct: f64,
-    pub pv: Vec<String>,
+    pub pv: Vec<PackedMove>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -317,7 +346,7 @@ pub struct PositionAnalysis {
     pub depth: u32,
     pub cp: i32,
     pub win_pct: f64,
-    pub pv: Vec<String>,
+    pub pv: Vec<PackedMove>,
     pub lines: Vec<PvLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<Search>,

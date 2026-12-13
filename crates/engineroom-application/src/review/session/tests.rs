@@ -527,7 +527,7 @@ async fn native_and_pipeline_schedulers_produce_identical_reviews_while_native_s
         fen: fen.into(),
         cp,
         depth: 12,
-        pv: vec!["e2e4".into()],
+        pv: vec!["e2e4".parse().unwrap()],
         lines: ["e2e4", "d2d4", "g1f3"]
             .into_iter()
             .enumerate()
@@ -535,7 +535,7 @@ async fn native_and_pipeline_schedulers_produce_identical_reviews_while_native_s
                 multipv: i as u32 + 1,
                 cp: cp - (i as i32 * 10),
                 depth: Some(12),
-                pv: vec![mv.into()],
+                pv: vec![mv.parse().unwrap()],
                 unstable: false,
                 san: None,
             })

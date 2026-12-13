@@ -15,7 +15,7 @@ fn cache_rejects_incomplete_duplicate_or_missing_principal_slots() {
             .map(|multipv| RawLine {
                 multipv,
                 cp: 15,
-                pv: vec!["e2e4".into()],
+                pv: vec!["e2e4".parse().unwrap()],
                 san: None,
                 depth: Some(10),
                 unstable: false,
@@ -109,7 +109,7 @@ fn cache_shape_corruption_and_covering_queries_are_preserved() {
             multipv,
             cp: 15,
             depth: Some(14),
-            pv: vec!["e2e4".into()],
+            pv: vec!["e2e4".parse().unwrap()],
             san: None,
         })
         .collect();

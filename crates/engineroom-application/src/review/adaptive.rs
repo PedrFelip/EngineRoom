@@ -185,9 +185,9 @@ pub fn rank_move(
         .filter(|(_, piece)| piece.role != Role::Pawn && piece.role != Role::King)
         .count();
     let in_check = position.is_check();
-    let capture = m.san.contains('x');
-    let check = m.san.contains('+') || m.san.contains('#');
-    let promotion = m.san.contains('=');
+    let capture = m.uci.is_capture();
+    let check = m.uci.is_check();
+    let promotion = m.uci.is_promotion();
     let mate = before.cp.unsigned_abs() >= 90000 || after.cp.unsigned_abs() >= 90000;
     let mut score =
         ((loss / 20.0) * 24.0).clamp(0.0, 24.0) + ((swing / 20.0) * 11.0).clamp(0.0, 11.0);
@@ -325,10 +325,9 @@ pub fn review_targets(game: &Game, raw: &[RawPosition], profile: Profile) -> Vec
     for (i, m) in game.moves.iter().enumerate() {
         forcing.set(
             i,
-            m.san.contains('x')
-                || m.san.contains('+')
-                || m.san.contains('#')
-                || m.san.contains('=')
+            m.uci.is_capture()
+                || m.uci.is_check()
+                || m.uci.is_promotion()
                 || (positions[i].is_check() || positions[i].legal_moves().len() == 1),
         );
     }
@@ -350,7 +349,7 @@ pub fn review_targets(game: &Game, raw: &[RawPosition], profile: Profile) -> Vec
                 - (material(after, color) - material(after, !color))
                 >= 200
             && win_pct(raw[i].cp) - win_pct(raw[i + 2].cp) <= 5.0
-            && game.moves[i + 1].san.contains('x');
+            && game.moves[i + 1].uci.is_capture();
         if is_sacrifice {
             sacrifices.insert(i);
             if candidate.ply > book {
@@ -639,6 +638,16 @@ mod profile_tests {
         game.moves = (1..=66)
             .map(|ply| PlayedMove {
                 ply,
+                uci: match ply {
+                    62 | 65 => "e7e8q".parse().unwrap(),
+                    63 | 64 => {
+                        super::super::core::extract("1. e4 d5 2. exd5 *")
+                            .unwrap()
+                            .moves[2]
+                            .uci
+                    }
+                    _ => "e2e4".parse().unwrap(),
+                },
                 san: match ply {
                     62 | 65 => "e8=Q",
                     63 | 64 => "exd5",
