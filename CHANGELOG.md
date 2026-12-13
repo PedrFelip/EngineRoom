@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.2.1](https://github.com/PedrFelip/EngineRoom/compare/v3.2.0...v3.2.1) (2026-12-13)
+
+
+### Correções
+
+* **desktop:** enable Rune tooling in release builds ([85e34d8](https://github.com/PedrFelip/EngineRoom/commit/85e34d832777fb272b5c86a43c96302cda30e242))
+* **desktop:** enable Rune tooling in release builds ([1b1ded2](https://github.com/PedrFelip/EngineRoom/commit/1b1ded2e18bf6956a66b1bc0bc877280791ba4ab))
+
 ## [3.2.0](https://github.com/PedrFelip/EngineRoom/compare/v3.1.1...v3.2.0) (2026-12-09)
 
 
