@@ -362,7 +362,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     back,
                     ui::secondary_button(
                         "chess-search",
-                        if s.chess_loading && s.chess_cursor.is_none() {
+                        if s.chess_loading {
                             "Buscando…"
                         } else if s.chess_offset > 0 {
                             "Mais recentes"
@@ -400,12 +400,17 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 search_block = search_block.child(
                     ui::empty_state(
                         "Nenhuma partida encontrada",
-                        Some("Confira o nome de usuário e tente de novo."),
+                        s.chess_skipped.is_none().then_some("Confira o nome de usuário e tente de novo."),
                         None,
                         None,
                         k,
                     )
                     .key("chess-empty"),
+                );
+            }
+            if !s.chess_loading && let Some(info) = &s.chess_skipped {
+                search_block = search_block.child(
+                    ui::label(info, 12.0, k.c.text_muted).wrap().w_full().key("chess-skipped"),
                 );
             }
             let mut chess_content = col()

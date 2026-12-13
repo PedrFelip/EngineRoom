@@ -912,6 +912,9 @@ impl engineroom_backend::imports::Http for PagedImports {
                         .to_vec(),
                 );
             }
+            if url.ends_with("/09") {
+                return Ok(br#"{"games":[{}]}"#.to_vec());
+            }
             if !url.ends_with("/06") {
                 return Ok(br#"{"games":[]}"#.to_vec());
             }
@@ -953,6 +956,7 @@ fn chess_controller_fetches_next_page() {
             state.import_error
         );
         assert!(state.chess_warning.is_none());
+        assert_eq!(state.chess_skipped.is_some(), expected == 0);
         assert!(state.import_error.is_none());
         assert_eq!(state.chess_offset, expected.saturating_sub(100));
         for (i, game) in state.chess_games.iter().enumerate() {
@@ -969,6 +973,12 @@ fn chess_controller_fetches_next_page() {
         }
         if expected < 121 {
             assert!(state.chess_cursor.is_some());
+            if expected == 100 {
+                state.next_chesscom();
+                state.cancel_chesscom();
+                assert_eq!(state.chess_games.len(), 100);
+                assert!(state.chess_cursor.is_some());
+            }
             state.next_chesscom();
             assert!(
                 state.chess_cursor.is_some(),

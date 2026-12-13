@@ -289,6 +289,15 @@ async fn full_pages_at_month_boundaries_skip_finished_archives_and_end_without_a
     let cursor = first.next_cursor.unwrap();
     assert_eq!(cursor.month, 8);
     assert!(cursor.before.is_none());
+    let failed = FakeHttp::new(vec![
+        index(&["08", "09"]),
+        Err(ImportError::new(ErrorCode::RateLimited, "Aguarde.")),
+    ]);
+    let error = run(&failed, Some(cursor.clone()), limits.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RateLimited);
+    assert_eq!(failed.requests.lock().unwrap()[1], archive("08"));
     let http = FakeHttp::new(vec![
         index(&["08", "09"]),
         bytes(json!({"games": [game(2), game(1)]})),

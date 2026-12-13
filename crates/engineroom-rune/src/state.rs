@@ -225,6 +225,7 @@ pub struct State {
     pub chess_speed: usize,
     pub chess_cursor: Option<engineroom_backend::imports::Cursor>,
     pub chess_warning: Option<String>,
+    pub chess_skipped: Option<String>,
     chess_request: u64,
     pub engine_probe: crate::engine_probe::Status,
     pub history_filter: TextEdit,
@@ -313,6 +314,7 @@ impl Default for State {
             chess_speed: 0,
             chess_cursor: None,
             chess_warning: None,
+            chess_skipped: None,
             chess_request: 0,
             engine_probe: crate::engine_probe::Status::Idle,
             history_filter: TextEdit::new(""),
@@ -1422,6 +1424,7 @@ impl State {
         self.chess_offset = 0;
         self.chess_cursor = None;
         self.chess_warning = None;
+        self.chess_skipped = None;
         self.import_error = None;
     }
     pub fn forget_chesscom(&mut self) {
@@ -1463,6 +1466,8 @@ impl State {
             }
         }
         self.chess_cursor = result.next_cursor;
+        self.chess_skipped = (result.skipped_invalid > 0 || result.skipped_unsupported > 0)
+            .then(|| format!("Partidas ignoradas nesta busca · Inválidas: {} · Modalidades não suportadas: {}", result.skipped_invalid, result.skipped_unsupported));
         self.chess_warning = result.warning.map(|e| e.to_string());
     }
 
@@ -1485,6 +1490,7 @@ impl State {
         // erase what the loaded games already reported.
         if cursor.is_none() {
             self.chess_warning = None;
+            self.chess_skipped = None;
         }
         let request = engineroom_backend::imports::SearchRequest {
             owner: "window".into(),
