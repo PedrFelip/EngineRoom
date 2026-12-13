@@ -53,7 +53,7 @@ fn imports_configures_reviews_and_returns_to_the_draft() {
     tap(&mut rt, "review-tabs/segment2");
     assert_eq!(rt.state.review_tab(), state::ReviewTab::Summary);
     tap(&mut rt, "home-nav");
-    assert_eq!(rt.state.pgn.text, game::DEMO_PGN);
+    assert_eq!(rt.state.import.pgn.text, game::DEMO_PGN);
 }
 #[test]
 fn settings_change_theme_and_remember_preferences_across_navigation() {
@@ -106,10 +106,10 @@ fn invalid_import_stays_on_the_form() {
 #[test]
 fn chesscom_empty_first_page_with_cursor_still_offers_more_games() {
     let mut rt = runtime();
-    rt.state.import_source = ImportSource::ChessCom;
-    rt.state.chess_searched = true;
-    rt.state.chess_skipped = Some("Uma partida inválida.".into());
-    rt.state.chess_cursor = Some(engineroom_backend::imports::Cursor {
+    rt.state.import.source = ImportSource::ChessCom;
+    rt.state.import.chess.searched = true;
+    rt.state.import.chess.skipped = Some("Uma partida inválida.".into());
+    rt.state.import.chess.cursor = Some(engineroom_backend::imports::Cursor {
         username: "jogador".into(),
         year: 2026,
         month: 11,
@@ -128,7 +128,7 @@ fn chesscom_empty_first_page_with_cursor_still_offers_more_games() {
         rt.find("chess-empty").is_none(),
         "the exhausted-search empty state must not replace the pagination retry"
     );
-    rt.state.chess_cursor = None;
+    rt.state.import.chess.cursor = None;
     rt.invalidate();
     rt.frame(0.0);
     assert!(
@@ -504,7 +504,7 @@ fn candidates_play_legal_variations_without_changing_the_mainline() {
         rt.state.variations()[i].cursor,
         rt.state.variations()[i].len()
     );
-    assert!(!rt.state.playing);
+    assert!(!rt.state.review.playing);
     assert_eq!(rt.state.game().board(8), original);
     tap(&mut rt, "return-mainline");
     assert!(rt.state.active_variation().is_none());
@@ -543,7 +543,7 @@ fn variation_moves_navigate_directly_and_restore_their_origin() {
     assert_eq!(rt.state.active_variation(), Some(index));
     assert_eq!(rt.state.variations()[index].cursor, 1);
     assert_eq!(rt.state.ply(), 8);
-    assert!(!rt.state.playing);
+    assert!(!rt.state.review.playing);
     tap(&mut rt, "return-mainline");
     assert_eq!(rt.state.ply(), 8);
     assert_eq!(rt.state.active_variation(), None);
@@ -592,15 +592,15 @@ fn playback_waits_for_feedback_but_manual_navigation_remains_available() {
     state.click_square(36);
     let i = state.active_variation().unwrap();
     state.first();
-    state.playing = true;
-    state.next_step = 0.0;
+    state.review.playing = true;
+    state.review.next_step = 0.0;
     *state.live_running_mut() = true;
     state.preferences.live_engine = true;
     assert!(!state.tick(1.0));
     assert_eq!(state.variations()[i].cursor, 0);
     state.next();
     assert_eq!(state.variations()[i].cursor, 1);
-    assert!(!state.playing);
+    assert!(!state.review.playing);
 }
 #[test]
 fn board_squares_accept_keyboard_activation() {
@@ -738,7 +738,7 @@ fn sidebar_navigation_preserves_draft_and_settings_return_target() {
     assert_eq!(rt.state.page, Page::Configure);
     tap(&mut rt, "home-nav");
     assert_eq!(rt.state.page, Page::Home);
-    assert_eq!(rt.state.pgn.text, game::DEMO_PGN);
+    assert_eq!(rt.state.import.pgn.text, game::DEMO_PGN);
     tap(&mut rt, "continue");
     tap(&mut rt, "settings-nav");
     tap(&mut rt, "settings-nav");
@@ -746,7 +746,7 @@ fn sidebar_navigation_preserves_draft_and_settings_return_target() {
     assert_eq!(rt.state.page, Page::Configure);
     tap(&mut rt, "history-nav");
     tap(&mut rt, "home-nav");
-    assert_eq!(rt.state.pgn.text, game::DEMO_PGN);
+    assert_eq!(rt.state.import.pgn.text, game::DEMO_PGN);
 }
 
 #[test]
@@ -878,7 +878,7 @@ fn toggling_review_panels_keeps_the_active_variation() {
     tap(&mut rt, "move-8");
     tap(&mut rt, "review-tabs/segment1");
     rt.state.explore_candidate();
-    rt.state.playing = false;
+    rt.state.review.playing = false;
     let active = rt
         .state
         .active_variation()
@@ -924,8 +924,8 @@ fn history_actions_remain_available_at_desktop_and_small_sizes() {
             },
         );
         rt.state.page = Page::History;
-        rt.state.history.push(summary(1));
-        rt.state.history_total = 1;
+        rt.state.history.items.push(summary(1));
+        rt.state.history.total = 1;
         rt.invalidate();
         rt.frame(0.0);
         for key in ["open-1", "reanalyze-1", "delete-1"] {
@@ -944,8 +944,8 @@ fn history_actions_remain_available_at_desktop_and_small_sizes() {
 fn history_pages_append_without_duplicates_and_track_total() {
     use engineroom_backend::db::games::{GameCursor, GamePage};
     let mut state = State::default();
-    state.history_loading = true;
-    state.apply_history_page(
+    state.history.loading = true;
+    state.history.apply_page(
         GamePage {
             games: vec![summary(2), summary(1)],
             total: 3,
@@ -956,14 +956,14 @@ fn history_pages_append_without_duplicates_and_track_total() {
         },
         false,
     );
-    assert_eq!(state.history_total, 3);
+    assert_eq!(state.history.total, 3);
     assert_eq!(
-        state.history.iter().map(|g| g.id).collect::<Vec<_>>(),
+        state.history.items.iter().map(|g| g.id).collect::<Vec<_>>(),
         [2, 1]
     );
-    assert!(state.history_cursor.is_some());
-    assert!(!state.history_loading);
-    state.apply_history_page(
+    assert!(state.history.cursor.is_some());
+    assert!(!state.history.loading);
+    state.history.apply_page(
         GamePage {
             games: vec![summary(1), summary(0)],
             total: 3,
@@ -972,12 +972,12 @@ fn history_pages_append_without_duplicates_and_track_total() {
         true,
     );
     assert_eq!(
-        state.history.iter().map(|g| g.id).collect::<Vec<_>>(),
+        state.history.items.iter().map(|g| g.id).collect::<Vec<_>>(),
         [2, 1, 0],
         "appending a page must not duplicate a boundary review"
     );
-    assert!(state.history_cursor.is_none());
-    assert_eq!(state.history_total, 3);
+    assert!(state.history.cursor.is_none());
+    assert_eq!(state.history.total, 3);
 }
 
 #[test]
@@ -990,7 +990,7 @@ fn file_drop_zone_works_at_desktop_and_small_sizes() {
                 scale: 1.0,
             },
         );
-        rt.state.import_source = state::ImportSource::File;
+        rt.state.import.source = state::ImportSource::File;
         rt.invalidate();
         rt.frame(0.0);
         let at = rt
@@ -1003,15 +1003,16 @@ fn file_drop_zone_works_at_desktop_and_small_sizes() {
         rt.drag_files(vec!["game.txt".into()], Some(at));
         rt.frame(0.02);
         assert!(
-            rt.state.file_drag_over,
+            rt.state.import.file.drag_over,
             "drag must highlight zone at {size:?}"
         );
         rt.drop_files(vec!["game.txt".into()], Some(at));
         rt.frame(0.02);
-        assert!(!rt.state.file_drag_over);
+        assert!(!rt.state.import.file.drag_over);
         assert!(
             rt.state
-                .import_error
+                .import
+                .error
                 .as_deref()
                 .unwrap()
                 .contains("indisponível")
@@ -1022,14 +1023,15 @@ fn file_drop_zone_works_at_desktop_and_small_sizes() {
 #[test]
 fn file_drop_without_pointer_position_reaches_import_screen() {
     let mut rt = runtime();
-    rt.state.import_source = state::ImportSource::File;
+    rt.state.import.source = state::ImportSource::File;
     rt.invalidate();
     rt.frame(0.0);
     rt.drop_files(vec!["game.txt".into()], None);
     rt.frame(0.02);
     assert!(
         rt.state
-            .import_error
+            .import
+            .error
             .as_deref()
             .is_some_and(|e| e.contains("indisponível"))
     );
@@ -1041,13 +1043,14 @@ fn dropped_files_require_one_pgn() {
     state.drop_pgn_files(&["game.txt".into()]);
     assert!(
         state
-            .import_error
+            .import
+            .error
             .as_deref()
             .unwrap()
             .contains("indisponível")
     );
     state.drop_pgn_files(&["one.pgn".into(), "two.pgn".into()]);
-    assert!(state.import_error.as_deref().unwrap().contains("apenas um"));
+    assert!(state.import.error.as_deref().unwrap().contains("apenas um"));
 }
 
 #[test]
@@ -1056,7 +1059,7 @@ fn native_file_picker_is_available_before_its_worker_starts() {
     assert!(!state.file_picker_available());
     state.startup.wake = Some(std::sync::Arc::new(|| {}));
     assert!(state.file_picker_available());
-    assert!(state.file_dialog.is_none());
+    assert!(state.import.file.dialog.is_none());
 }
 
 #[test]
@@ -1065,7 +1068,8 @@ fn missing_file_picker_is_reported_without_io() {
     state.pick_pgn_file();
     assert!(
         state
-            .import_error
+            .import
+            .error
             .as_deref()
             .is_some_and(|error| error.contains("Seletor de arquivos")),
         "headless scenes have no native picker"
@@ -1076,9 +1080,9 @@ fn missing_file_picker_is_reported_without_io() {
 fn history_clear_confirmation_is_dismissed_by_navigation() {
     let mut state = State::default();
     state.request_clear_history();
-    assert!(state.confirm_clear_history);
+    assert!(state.storage.confirm_clear_history);
     state.navigate(Page::History);
-    assert!(!state.confirm_clear_history);
+    assert!(!state.storage.confirm_clear_history);
 }
 
 #[test]
@@ -1086,24 +1090,24 @@ fn production_starts_without_sample_or_synthetic_analysis() {
     let state = State::default();
     assert!(state.game().moves.is_empty());
     assert!(state.real_result().is_none());
-    assert!(state.workspace.is_empty());
+    assert!(state.workspace.reviews.is_empty());
     assert!(state.candidates().is_empty());
 }
 
 #[test]
 fn workspace_switch_restores_board_variations_and_result_without_losing_other_reviews() {
     let mut state = State::fixture();
-    let first = state.workspace[0].key;
+    let first = state.workspace.reviews[0].key;
     state.go_to(8);
     state.explore_candidate();
-    state.playing = false;
+    state.review.playing = false;
     let variations = state.variations().len();
     state.page = Page::Review;
     state.navigate(Page::Home);
-    state.pgn.replace_text("1. d4 d5 2. c4 e6 *");
+    state.import.pgn.replace_text("1. d4 d5 2. c4 e6 *");
     state.prepare();
     state.start_review();
-    let second = state.active_workspace.unwrap();
+    let second = state.workspace.active.unwrap();
     assert_ne!(first, second);
     state.go_to(3);
     *state.flipped_mut() = true;
@@ -1117,9 +1121,9 @@ fn workspace_switch_restores_board_variations_and_result_without_losing_other_re
     assert!(state.flipped());
     assert_eq!(state.game().moves.len(), 4);
     state.close_review(first);
-    assert_eq!(state.active_workspace, Some(second));
+    assert_eq!(state.workspace.active, Some(second));
     state.close_review(second);
-    assert!(state.workspace.is_empty());
+    assert!(state.workspace.reviews.is_empty());
     assert!(state.real_result().is_none());
     assert_eq!(state.page, Page::Home);
 }
@@ -1136,7 +1140,7 @@ fn production_ui_has_no_demo_controls_and_session_close_is_keyboard_accessible()
     }
     assert!(rt.presented("close-session-1").is_some());
     tap(&mut rt, "close-session-1");
-    assert!(rt.state.workspace.is_empty());
+    assert!(rt.state.workspace.reviews.is_empty());
     assert_eq!(rt.state.page, Page::Home);
 }
 
@@ -1151,7 +1155,7 @@ fn session_close_requires_explicit_keyboard_activation() {
         });
         rt.frame(1.0 / 60.0);
         assert_eq!(
-            rt.state.workspace.len(),
+            rt.state.workspace.reviews.len(),
             1,
             "focusing an action must not close the review"
         );
@@ -1165,7 +1169,7 @@ fn session_close_requires_explicit_keyboard_activation() {
                 mods: Default::default(),
             });
             rt.frame(1.0 / 60.0);
-            assert!(rt.state.workspace.is_empty());
+            assert!(rt.state.workspace.reviews.is_empty());
             return;
         }
     }
@@ -1272,7 +1276,7 @@ fn review_shortcuts_work_from_inspector_and_respect_dialogs() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.ply(), rt.state.game().moves.len());
     tap(&mut rt, "review-settings");
-    assert!(rt.state.analysis_settings_open);
+    assert!(rt.state.review.settings_open);
     let ply = rt.state.ply();
     rt.key(key(rune::Key::Left));
     rt.frame(1.0 / 60.0);
@@ -1288,9 +1292,9 @@ fn history_filter_and_delete_confirmation_handle_errors_and_escape() {
     rt.state.page = Page::History;
     let mut game = summary(1);
     game.white = "José".into();
-    rt.state.history.push(game);
-    rt.state.history_total = 1;
-    rt.state.history_filter.replace_text("JOSE");
+    rt.state.history.items.push(game);
+    rt.state.history.total = 1;
+    rt.state.history.filter.replace_text("JOSE");
     rt.invalidate();
     rt.frame(0.0);
     assert!(
@@ -1298,25 +1302,25 @@ fn history_filter_and_delete_confirmation_handle_errors_and_escape() {
         "accent-insensitive filter finds the player"
     );
     tap(&mut rt, "delete-1");
-    assert_eq!(rt.state.history_confirm_delete, Some(1));
+    assert_eq!(rt.state.history.confirm_delete, Some(1));
     tap(&mut rt, "history-delete-confirm");
-    assert!(rt.state.history_delete_error.is_some());
-    assert_eq!(rt.state.history_confirm_delete, Some(1));
+    assert!(rt.state.history.delete_error.is_some());
+    assert_eq!(rt.state.history.confirm_delete, Some(1));
     rt.key(rune::KeyEvent {
         key: rune::Key::Escape,
         mods: Default::default(),
     });
     rt.frame(0.0);
-    assert_eq!(rt.state.history_confirm_delete, None);
+    assert_eq!(rt.state.history.confirm_delete, None);
     rt.state.request_history_delete(1);
-    rt.state.history_delete_pending = true;
+    rt.state.history.delete_pending = true;
     rt.key(rune::KeyEvent {
         key: rune::Key::Escape,
         mods: Default::default(),
     });
     rt.frame(0.0);
     assert_eq!(
-        rt.state.history_confirm_delete,
+        rt.state.history.confirm_delete,
         Some(1),
         "pending deletion cannot be cancelled"
     );
@@ -1332,8 +1336,8 @@ fn history_delete_confirmation_and_error_are_visible_at_minimum_size() {
         },
     );
     rt.state.page = Page::History;
-    rt.state.history.push(summary(1));
-    rt.state.history_total = 1;
+    rt.state.history.items.push(summary(1));
+    rt.state.history.total = 1;
     rt.state.request_history_delete(1);
     rt.invalidate();
     rt.frame(0.0);
@@ -1342,13 +1346,13 @@ fn history_delete_confirmation_and_error_are_visible_at_minimum_size() {
         assert!(y < 540.0, "{key} must be visible at minimum height: {y}");
     }
     tap(&mut rt, "history-delete-confirm");
-    assert!(rt.state.history_delete_error.is_some());
+    assert!(rt.state.history.delete_error.is_some());
     for key in ["history-delete-cancel", "history-delete-confirm"] {
         let (_, y) = rt.find(key).expect("confirmation action remains available");
         assert!(y < 540.0, "{key} must remain visible after an error: {y}");
     }
     tap(&mut rt, "history-delete-cancel");
-    assert!(rt.state.history_confirm_delete.is_none());
+    assert!(rt.state.history.confirm_delete.is_none());
 }
 
 #[test]
@@ -1356,13 +1360,14 @@ fn text_file_drop_accepts_extension_and_rejects_other_formats() {
     let mut state = State::default();
     state.drop_pgn_files(&["game.TXT".into()]);
     assert_eq!(
-        state.import_error.as_deref(),
+        state.import.error.as_deref(),
         Some("Serviço de importação indisponível.")
     );
     state.drop_pgn_files(&["game.pdf".into()]);
     assert!(
         state
-            .import_error
+            .import
+            .error
             .as_deref()
             .is_some_and(|error| error.contains(".txt"))
     );
@@ -1444,15 +1449,12 @@ fn plays_stockfish_and_opens_the_completed_game_for_review_at_minimum_size() {
     tap(&mut rt, "play-start");
     tap(&mut rt, "square-e2");
     tap(&mut rt, "square-e4");
-    assert_eq!(
-        rt.state.play.game.as_ref().expect("match").game.moves,
-        ["e4"]
-    );
+    assert_eq!(rt.state.play.game().expect("match").game.moves, ["e4"]);
     tap(&mut rt, "play-resign");
     tap(&mut rt, "play-analyze");
     assert_eq!(rt.state.page, Page::Configure);
     assert_eq!(rt.state.game().moves, ["e4"]);
-    assert!(rt.state.pgn.text.contains("[BlackElo \"1500\"]"));
+    assert!(rt.state.import.pgn.text.contains("[BlackElo \"1500\"]"));
     assert!(rt.find("start-review").is_some());
 }
 
@@ -1473,20 +1475,17 @@ fn play_move_list_navigates_without_overwriting_the_match_in_small_and_large_win
             tap(&mut rt, "play-panels/segment1");
         }
         tap(&mut rt, "move-2");
-        assert_eq!(rt.state.play.cursor, 2);
+        assert_eq!(rt.state.play.cursor(), 2);
         assert!(!rt.state.play_can_move());
-        assert_eq!(rt.state.play.game.as_ref().expect("game").moves.len(), 8);
+        assert_eq!(rt.state.play.game().expect("game").moves.len(), 8);
         tap(&mut rt, "play-current");
-        assert_eq!(rt.state.play.cursor, 8);
+        assert_eq!(rt.state.play.cursor(), 8);
         assert!(rt.state.play_can_move());
         tap(&mut rt, "play-add");
         tap(&mut rt, "play-start");
         assert_eq!(rt.state.play.sessions.len(), 2);
         tap(&mut rt, "play-session-1");
-        assert_eq!(
-            rt.state.play.game.as_ref().expect("first game").moves.len(),
-            8
-        );
+        assert_eq!(rt.state.play.game().expect("first game").moves.len(), 8);
         tap(&mut rt, "close-play-2");
         assert_eq!(rt.state.play.sessions.len(), 1);
         assert_eq!(rt.state.play.active, Some(1));
@@ -1526,8 +1525,7 @@ fn play_aids_are_opt_in_and_locked_to_each_match() {
     assert!(
         rt.state
             .play
-            .game
-            .as_ref()
+            .game()
             .is_some_and(|g| g.show_eval && g.show_feedback)
     );
     assert!(rt.presented("evaluation-meter").is_some());
@@ -1575,10 +1573,10 @@ fn consulting_an_old_move_offers_a_return_to_the_live_position() {
     }
     assert!(rt.presented("play-history-banner").is_none());
     tap(&mut rt, "move-2");
-    assert_eq!(rt.state.play.cursor, 2);
+    assert_eq!(rt.state.play.cursor(), 2);
     assert!(rt.presented("play-history-banner").is_some());
     tap(&mut rt, "play-return-live");
-    assert_eq!(rt.state.play.cursor, 8);
+    assert_eq!(rt.state.play.cursor(), 8);
     assert!(rt.presented("play-history-banner").is_none());
 }
 
@@ -1600,7 +1598,7 @@ fn assisted_feedback_and_retry_stay_inside_the_inspector() {
     for (width, height) in [(720.0, 560.0), (1440.0, 1080.0)] {
         let mut rt = runtime();
         rt.state = fixtures::play_scene(1);
-        let game = rt.state.play.game.as_mut().expect("fixture match");
+        let game = rt.state.play.game_mut().expect("fixture match");
         game.show_feedback = true;
         game.evaluations = vec![Some(0); game.game.positions().len()];
         game.aid_error = Some("temporary failure".into());
@@ -1627,16 +1625,8 @@ fn assisted_feedback_and_retry_stay_inside_the_inspector() {
             );
         }
         tap(&mut rt, "play-retry-aids");
-        assert!(
-            rt.state
-                .play
-                .game
-                .as_ref()
-                .expect("match")
-                .aid_error
-                .is_none()
-        );
-        assert!(rt.state.play.game.as_ref().expect("match").show_feedback);
+        assert!(rt.state.play.game().expect("match").aid_error.is_none());
+        assert!(rt.state.play.game().expect("match").show_feedback);
         assert!(rt.find("play-show-feedback").is_none());
     }
 }
@@ -1698,7 +1688,7 @@ fn special_mode_starts_a_draw_seeking_match_without_elo() {
     );
     assert!(rt.find("play-color").is_some());
     tap(&mut rt, "play-start");
-    let game = rt.state.play.game.as_ref().expect("special match starts");
+    let game = rt.state.play.game().expect("special match starts");
     assert_eq!(game.mode, play::PlayMode::Draw);
     assert!(!game.show_eval && !game.show_feedback);
     assert!(game.game.black.contains("Busca pelo empate"));
@@ -1741,7 +1731,7 @@ fn draw_preview_choices_stay_demonstrative_and_preserve_the_normal_setup() {
     tap(&mut rt, "play-normal-back");
     assert_eq!(rt.state.play.setup, play::PlaySetup::Normal);
     rt.state.start_play();
-    let game = rt.state.play.game.as_ref().expect("normal match starts");
+    let game = rt.state.play.game().expect("normal match starts");
     assert_eq!(game.human, shakmaty::Color::Black);
     assert!(game.show_eval && !game.show_feedback);
 }

@@ -145,6 +145,14 @@ pub(crate) struct SavedPlay {
     promotion: Option<(usize, usize)>,
 }
 impl SavedPlay {
+    #[cfg(test)]
+    pub fn key(&self) -> u64 {
+        self.key
+    }
+    #[cfg(test)]
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
     pub fn capture(s: &PlaySession) -> Self {
         Self {
             folder_id: s.folder_id.clone(),
@@ -211,6 +219,8 @@ impl SavedPlay {
             flipped: self.flipped,
             error: None,
             promotion,
+            selected_square: None,
+            compact_panel: false,
         })
     }
 }
@@ -573,9 +583,9 @@ mod tests {
                 crate::session_style::InsertSide::Before,
             ),
         );
-        let order = state.session_order.clone();
+        let order = state.sessions.order.clone();
         let restored = roundtrip(&mut state);
-        assert_eq!(restored.session_order, order);
+        assert_eq!(restored.sessions.order, order);
         let filed = |key: u64| {
             restored
                 .play
@@ -593,7 +603,7 @@ mod tests {
 
     #[test]
     fn legacy_workspace_without_play_folders_or_order_still_restores() {
-        let mut state = crate::fixtures::play_scene(2);
+        let state = crate::fixtures::play_scene(2);
         let doc = state.workspace_document();
         let mut value = serde_json::to_value(&doc).expect("encode document");
         value
@@ -643,7 +653,7 @@ mod tests {
     #[test]
     fn restores_fifteen_games_review_variations_selection_and_draft() {
         let mut s = State::fixture();
-        let key = s.active_workspace.expect("review");
+        let key = s.workspace.active.expect("review");
         s.activate_review(key);
         s.go_to(4);
         s.explore_candidate();
@@ -665,7 +675,8 @@ mod tests {
         }
         s.sidebar.set_open(false);
         s.review_sidebar.set_width(376.0);
-        s.pgn
+        s.import
+            .pgn
             .replace_text("[Event \"Unsaved draft\"]\n\n1. d4 d5 *");
         let mut restored = roundtrip(&mut s);
         assert_eq!(restored.play.sessions.len(), 15);
@@ -675,17 +686,14 @@ mod tests {
             assert!(entry.game.aid_request.is_none());
         }
         assert_eq!(restored.play.active, Some(15));
-        assert_eq!(restored.play.cursor, 0);
-        assert_eq!(
-            restored.play.game.as_ref().expect("game").game.moves,
-            ["e4"]
-        );
+        assert_eq!(restored.play.cursor(), 0);
+        assert_eq!(restored.play.game().expect("game").game.moves, ["e4"]);
         assert!(!restored.sidebar.is_open());
         assert_eq!(restored.review_sidebar.width(), 376.0);
-        assert!(restored.pgn.text.contains("Unsaved draft"));
+        assert!(restored.import.pgn.text.contains("Unsaved draft"));
         assert!(restored.play.sessions.iter().all(|v| v.request.is_none()));
         restored.activate_play(2);
-        assert_eq!(restored.play.cursor, 1);
+        assert_eq!(restored.play.cursor(), 1);
         restored.activate_review(key);
         assert_eq!(restored.review_tab(), ReviewTab::Analysis);
         assert_eq!(
@@ -703,14 +711,14 @@ mod tests {
         for text in [
             "a2a4", "h7h5", "a4a5", "h5h4", "a5a6", "h4h3", "a6b7", "h3g2",
         ] {
-            let g = s.play.game.as_mut().expect("game");
+            let g = s.play.game_mut().expect("game");
             let m = text
                 .parse::<UciMove>()
                 .expect("UCI")
                 .to_move(g.position())
                 .expect("legal move");
             g.push(m).expect("match move");
-            s.play.cursor = g.moves.len();
+            s.play.current_mut().expect("selected match").cursor = g.moves.len();
         }
         s.click_square(9);
         s.click_square(0);
@@ -724,8 +732,7 @@ mod tests {
         assert!(
             restored
                 .play
-                .game
-                .as_ref()
+                .game()
                 .expect("game")
                 .game
                 .moves
@@ -735,15 +742,12 @@ mod tests {
         );
         restored.resign_play();
         let again = roundtrip(&mut restored);
-        assert_eq!(
-            again.play.game.as_ref().expect("game").reason,
-            Some("Desistência")
-        );
+        assert_eq!(again.play.game().expect("game").reason, Some("Desistência"));
     }
     #[test]
     fn restores_incomplete_analysis_as_resumable_not_completed() {
         let mut s = State::fixture();
-        s.activate_review(s.active_workspace.expect("review"));
+        s.activate_review(s.workspace.active.expect("review"));
         *s.real_result_mut() = None;
         *s.real_progress_mut() = Some((4, 17));
         s.bridge_error = None;
@@ -766,7 +770,7 @@ mod tests {
     #[test]
     fn closing_a_session_keeps_it_closed_after_reopening() {
         let mut s = State::fixture();
-        let review = s.active_workspace.expect("review");
+        let review = s.workspace.active.expect("review");
         s.open_play_setup();
         s.start_play();
         s.open_play_setup();
@@ -774,7 +778,7 @@ mod tests {
         s.close_play(1);
         s.close_review(review);
         let restored = roundtrip(&mut s);
-        assert!(restored.workspace.is_empty());
+        assert!(restored.workspace.reviews.is_empty());
         assert_eq!(restored.play.sessions.len(), 1);
         assert_eq!(restored.play.sessions[0].key, 2);
     }
@@ -854,7 +858,7 @@ mod perf_fixture {
         *state.game_mut() = crate::game::parse(&pgn).expect("long headless game is legal");
         *state.real_result_mut() = None;
         *state.real_progress_mut() = None;
-        state.pgn.replace_text(pgn);
+        state.import.pgn.replace_text(pgn);
         state.prepare();
         state.start_review();
         state.bridge_error = None;

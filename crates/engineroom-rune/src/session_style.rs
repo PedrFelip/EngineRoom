@@ -451,51 +451,53 @@ fn play_slot(plays: &[PlaySession], key: u64) -> Option<usize> {
 impl State {
     pub fn session_groups(&self) -> Vec<SessionGroup<'_>> {
         display_groups(
-            &self.workspace,
+            &self.workspace.reviews,
             &self.play.sessions,
             &self.preferences.sessions,
-            &self.session_order,
+            &self.sessions.order,
         )
     }
 
     /// Rebuilds the global order after a restore, dropping stale keys and
     /// appending sessions a saved order does not mention yet.
     pub(crate) fn normalize_session_order(&mut self) {
-        let existing = std::mem::take(&mut self.session_order);
+        let existing = std::mem::take(&mut self.sessions.order);
         let mut seen = BTreeSet::new();
         for key in existing {
             let exists = match key {
-                SessionKey::Review(key) => workspace_slot(&self.workspace, key).is_some(),
+                SessionKey::Review(key) => workspace_slot(&self.workspace.reviews, key).is_some(),
                 SessionKey::Play(key) => play_slot(&self.play.sessions, key).is_some(),
             };
             if exists && seen.insert(key) {
-                self.session_order.push(key);
+                self.sessions.order.push(key);
             }
         }
-        for entry in &self.workspace {
+        for entry in &self.workspace.reviews {
             let key = SessionKey::Review(entry.key);
             if seen.insert(key) {
-                self.session_order.push(key);
+                self.sessions.order.push(key);
             }
         }
         for entry in &self.play.sessions {
             let key = SessionKey::Play(entry.key);
             if seen.insert(key) {
-                self.session_order.push(key);
+                self.sessions.order.push(key);
             }
         }
     }
 
     pub(crate) fn contains_session(&self, key: SessionKey) -> bool {
         match key {
-            SessionKey::Review(key) => workspace_entry(&self.workspace, key).is_some(),
+            SessionKey::Review(key) => workspace_entry(&self.workspace.reviews, key).is_some(),
             SessionKey::Play(key) => play_slot(&self.play.sessions, key).is_some(),
         }
     }
 
     fn session_folder_id(&self, key: SessionKey) -> Option<&str> {
         match key {
-            SessionKey::Review(key) => workspace_entry(&self.workspace, key)?.folder_id.as_deref(),
+            SessionKey::Review(key) => workspace_entry(&self.workspace.reviews, key)?
+                .folder_id
+                .as_deref(),
             SessionKey::Play(key) => play_slot(&self.play.sessions, key)
                 .and_then(|slot| self.play.sessions[slot].folder_id.as_deref()),
         }
@@ -503,7 +505,8 @@ impl State {
 
     fn order_rank(&self, key: SessionKey) -> (usize, SessionKey) {
         (
-            self.session_order
+            self.sessions
+                .order
                 .iter()
                 .position(|entry| *entry == key)
                 .unwrap_or(usize::MAX),
@@ -597,7 +600,7 @@ impl State {
                 }
                 self.normalize_session_order();
                 move_to(
-                    &mut self.session_order,
+                    &mut self.sessions.order,
                     |key| *key == source,
                     |key| *key == target,
                 );
@@ -607,7 +610,7 @@ impl State {
     }
 
     pub fn forget_session_order(&mut self, key: SessionKey) {
-        self.session_order.retain(|entry| *entry != key);
+        self.sessions.order.retain(|entry| *entry != key);
     }
 
     pub fn session_folder(&self, key: SessionKey) -> Option<&SessionFolder> {
@@ -619,7 +622,7 @@ impl State {
             .find(|folder| folder.id == id)
     }
     pub fn move_session(&mut self, key: SessionKey, folder: Option<String>) {
-        self.session_menu = None;
+        self.sessions.menu = None;
         if folder.as_ref().is_some_and(|id| {
             !self
                 .preferences
@@ -632,11 +635,16 @@ impl State {
         }
         let previous = match key {
             SessionKey::Review(key) => {
-                let Some(index) = self.workspace.iter().position(|entry| entry.key == key) else {
+                let Some(index) = self
+                    .workspace
+                    .reviews
+                    .iter()
+                    .position(|entry| entry.key == key)
+                else {
                     return;
                 };
-                let previous = self.workspace[index].folder_id.clone();
-                self.workspace[index].folder_id = folder.clone();
+                let previous = self.workspace.reviews[index].folder_id.clone();
+                self.workspace.reviews[index].folder_id = folder.clone();
                 previous
             }
             SessionKey::Play(key) => {
@@ -651,15 +659,15 @@ impl State {
         };
         if previous != folder {
             self.forget_session_order(key);
-            self.session_order.push(key);
+            self.sessions.order.push(key);
         }
         if let Some(id) = &folder {
             self.preferences.sessions.collapsed_folders.remove(id);
         }
     }
     pub fn edit_folder(&mut self, id: Option<String>, session: Option<SessionKey>) {
-        self.session_menu = None;
-        self.folder_menu = None;
+        self.sessions.menu = None;
+        self.sessions.folder_menu = None;
         let folder = id.as_ref().and_then(|id| {
             self.preferences
                 .sessions
@@ -669,18 +677,18 @@ impl State {
         });
         let color = folder.map_or(SessionColor::Blue, |folder| folder.color);
         let initial_name = folder.map_or(String::new(), |folder| folder.name.clone());
-        self.folder_name.replace_text(&initial_name);
-        self.folder_editor = Some(FolderEditor { id, session, color });
+        self.sessions.folder_name.replace_text(&initial_name);
+        self.sessions.folder_editor = Some(FolderEditor { id, session, color });
     }
     pub fn save_folder(&mut self) {
-        if self.folder_editor.is_none() {
+        if self.sessions.folder_editor.is_none() {
             return;
         }
-        let name = self.folder_name.text.trim().to_string();
+        let name = self.sessions.folder_name.text.trim().to_string();
         if name.is_empty() || name.chars().count() > 80 {
             return;
         }
-        let editor = self.folder_editor.take().expect("editor exists");
+        let editor = self.sessions.folder_editor.take().expect("editor exists");
         let id = if let Some(id) = editor.id {
             let Some(folder) = self
                 .preferences
@@ -721,12 +729,12 @@ impl State {
         }
     }
     pub fn delete_folder(&mut self, id: &str) {
-        self.folder_menu = None;
+        self.sessions.folder_menu = None;
         self.preferences
             .sessions
             .folders
             .retain(|folder| folder.id != id);
-        for entry in &mut self.workspace {
+        for entry in &mut self.workspace.reviews {
             if entry.folder_id.as_deref() == Some(id) {
                 entry.folder_id = None;
             }
@@ -737,7 +745,7 @@ impl State {
             }
         }
         self.preferences.sessions.collapsed_folders.remove(id);
-        self.folder_editor = None;
+        self.sessions.folder_editor = None;
     }
     pub fn toggle_folder(&mut self, id: String) {
         if !self.preferences.sessions.collapsed_folders.remove(&id) {
@@ -745,8 +753,8 @@ impl State {
         }
     }
     pub fn open_session_menu(&mut self, key: SessionKey, press: PointerPress) {
-        self.folder_menu = None;
-        self.session_menu = Some((key, press));
+        self.sessions.folder_menu = None;
+        self.sessions.menu = Some((key, press));
     }
     /// Closes whichever kind of session the sidebar menu targets.
     pub fn close_session(&mut self, key: SessionKey) {
@@ -756,11 +764,11 @@ impl State {
         }
     }
     pub fn open_folder_menu(&mut self, id: String, press: PointerPress) {
-        self.session_menu = None;
-        self.folder_menu = Some((id, press));
+        self.sessions.menu = None;
+        self.sessions.folder_menu = Some((id, press));
     }
     pub fn close_session_menu(&mut self) {
-        self.session_menu = None;
+        self.sessions.menu = None;
     }
 }
 
@@ -770,8 +778,8 @@ mod tests {
 
     fn create(state: &mut State, name: &str, color: SessionColor) -> String {
         state.edit_folder(None, None);
-        state.folder_name.replace_text(name);
-        state.folder_editor.as_mut().unwrap().color = color;
+        state.sessions.folder_name.replace_text(name);
+        state.sessions.folder_editor.as_mut().unwrap().color = color;
         state.save_folder();
         state
             .preferences
@@ -787,7 +795,9 @@ mod tests {
         entries
             .iter()
             .filter_map(|slot| match slot {
-                SessionEntry::Review(slot) => slot.get(&state.workspace).map(|entry| entry.key),
+                SessionEntry::Review(slot) => {
+                    slot.get(&state.workspace.reviews).map(|entry| entry.key)
+                }
                 SessionEntry::Play(_) => None,
             })
             .collect()
@@ -816,8 +826,13 @@ mod tests {
         let first = create(&mut state, "Aberturas", SessionColor::Blue);
         let second = create(&mut state, "Torneio", SessionColor::Blue);
         assert_ne!(first, second);
-        let key = state.workspace[0].key;
-        let original: Vec<_> = state.workspace.iter().map(|entry| entry.key).collect();
+        let key = state.workspace.reviews[0].key;
+        let original: Vec<_> = state
+            .workspace
+            .reviews
+            .iter()
+            .map(|entry| entry.key)
+            .collect();
         state.move_session(SessionKey::Review(key), Some(first.clone()));
         state.toggle_folder(second.clone());
         state.move_session(SessionKey::Review(key), Some(second.clone()));
@@ -844,6 +859,7 @@ mod tests {
         assert_eq!(
             state
                 .workspace
+                .reviews
                 .iter()
                 .map(|entry| entry.key)
                 .collect::<Vec<_>>(),
@@ -857,8 +873,8 @@ mod tests {
     fn explicit_order_tracks_moves_and_closes() {
         let mut state = crate::fixtures::workspace_scene();
         let folder = create(&mut state, "Estudos", SessionColor::Blue);
-        let first = state.workspace[0].key;
-        let second = state.workspace[1].key;
+        let first = state.workspace.reviews[0].key;
+        let second = state.workspace.reviews[1].key;
         state.move_session(SessionKey::Review(first), Some(folder.clone()));
         state.move_session(SessionKey::Review(second), Some(folder.clone()));
         state.apply_session_drop(
@@ -877,18 +893,18 @@ mod tests {
         assert_eq!(keys(&state), [first, second]);
         state.close_review(first);
         assert_eq!(keys(&state), [second]);
-        assert_eq!(state.workspace[0].key, second);
+        assert_eq!(state.workspace.reviews[0].key, second);
     }
 
     #[test]
     fn grouping_keeps_sessions_visible_and_reorderable_when_order_is_incomplete() {
         let mut state = crate::fixtures::workspace_scene();
         let folder = create(&mut state, "Estudos", SessionColor::Blue);
-        let first = state.workspace[0].key;
-        let second = state.workspace[1].key;
+        let first = state.workspace.reviews[0].key;
+        let second = state.workspace.reviews[1].key;
         state.move_session(SessionKey::Review(first), Some(folder.clone()));
         state.move_session(SessionKey::Review(second), Some(folder.clone()));
-        state.session_order = vec![
+        state.sessions.order = vec![
             SessionKey::Review(second),
             SessionKey::Review(second),
             SessionKey::Review(u64::MAX),
@@ -915,24 +931,25 @@ mod tests {
     fn editing_and_deleting_folder_preserve_sessions() {
         let mut state = State::fixture();
         let id = create(&mut state, "  Aberturas  ", SessionColor::Blue);
-        let key = state.workspace[0].key;
+        let key = state.workspace.reviews[0].key;
         state.move_session(SessionKey::Review(key), Some(id.clone()));
         state.edit_folder(Some(id.clone()), None);
-        state.folder_name.replace_text("Estudos");
-        state.folder_editor.as_mut().unwrap().color = SessionColor::Red;
+        state.sessions.folder_name.replace_text("Estudos");
+        state.sessions.folder_editor.as_mut().unwrap().color = SessionColor::Red;
         state.save_folder();
         let folder = state.session_folder(SessionKey::Review(key)).unwrap();
         assert_eq!(folder.name, "Estudos");
         assert_eq!(folder.color, SessionColor::Red);
         state.toggle_folder(id.clone());
-        let count = state.workspace.len();
+        let count = state.workspace.reviews.len();
         state.delete_folder(&id);
         assert!(state.session_folder(SessionKey::Review(key)).is_none());
-        assert_eq!(state.workspace.len(), count);
+        assert_eq!(state.workspace.reviews.len(), count);
         assert!(state.preferences.sessions.collapsed_folders.is_empty());
         assert!(
             state
                 .workspace
+                .reviews
                 .iter()
                 .all(|entry| entry.folder_id.is_none())
         );
@@ -943,18 +960,19 @@ mod tests {
         let mut state = State::fixture();
         for name in ["   ".to_string(), "a".repeat(81)] {
             state.edit_folder(None, None);
-            state.folder_name.replace_text(&name);
+            state.sessions.folder_name.replace_text(&name);
             state.save_folder();
-            assert!(state.folder_editor.is_some());
+            assert!(state.sessions.folder_editor.is_some());
             assert!(state.preferences.sessions.folders.is_empty());
         }
         state.move_session(
-            SessionKey::Review(state.workspace[0].key),
+            SessionKey::Review(state.workspace.reviews[0].key),
             Some("missing".into()),
         );
         assert!(
             state
                 .workspace
+                .reviews
                 .iter()
                 .all(|entry| entry.folder_id.is_none())
         );
@@ -964,11 +982,11 @@ mod tests {
     fn newly_opened_sessions_are_unfiled_even_for_the_same_pgn() {
         let mut state = State::fixture();
         let id = create(&mut state, "Estudos", SessionColor::Violet);
-        let first = state.workspace[0].key;
-        let config = state.workspace[0].config.clone();
+        let first = state.workspace.reviews[0].key;
+        let config = state.workspace.reviews[0].config.clone();
         state.move_session(SessionKey::Review(first), Some(id.clone()));
         state.register_review(config.clone());
-        let second = state.active_workspace.unwrap();
+        let second = state.workspace.active.unwrap();
         assert!(state.session_folder(SessionKey::Review(second)).is_none());
         assert_eq!(
             state.session_folder(SessionKey::Review(first)).unwrap().id,
@@ -985,7 +1003,7 @@ mod tests {
         state.register_review(config);
         assert!(
             state
-                .session_folder(SessionKey::Review(state.active_workspace.unwrap()))
+                .session_folder(SessionKey::Review(state.workspace.active.unwrap()))
                 .is_none()
         );
     }
@@ -1012,12 +1030,13 @@ mod tests {
         let in_range = GroupSlot::new(0, RenderStatus::Preview).expect("slot 0");
         assert!(
             in_range
-                .get(&state.workspace)
-                .is_some_and(|entry| entry.key == state.workspace[0].key)
+                .get(&state.workspace.reviews)
+                .is_some_and(|entry| entry.key == state.workspace.reviews[0].key)
         );
-        let out_of_range = GroupSlot::new(state.workspace.len() + 1000, RenderStatus::Preview)
-            .expect("index still fits the packed field");
-        assert!(out_of_range.get(&state.workspace).is_none());
+        let out_of_range =
+            GroupSlot::new(state.workspace.reviews.len() + 1000, RenderStatus::Preview)
+                .expect("index still fits the packed field");
+        assert!(out_of_range.get(&state.workspace.reviews).is_none());
     }
 
     #[test]
@@ -1052,7 +1071,10 @@ mod tests {
     fn grouping_packs_each_render_status_from_the_workspace() {
         let mut state = crate::fixtures::workspace_scene();
         let folder = create(&mut state, "Estudos", SessionColor::Blue);
-        state.move_session(SessionKey::Review(state.workspace[0].key), Some(folder));
+        state.move_session(
+            SessionKey::Review(state.workspace.reviews[0].key),
+            Some(folder),
+        );
         let mut seen = 0;
         for group in state.session_groups() {
             for slot in group.entries {
@@ -1060,7 +1082,7 @@ mod tests {
                     continue;
                 };
                 let entry = slot
-                    .get(&state.workspace)
+                    .get(&state.workspace.reviews)
                     .expect("grouped slot resolves in the same workspace");
                 assert_eq!(slot.status(), state.render_status_for(entry));
                 seen += 1;
@@ -1068,7 +1090,7 @@ mod tests {
         }
         assert_eq!(
             seen,
-            state.workspace.len(),
+            state.workspace.reviews.len(),
             "every session grouped exactly once"
         );
     }
@@ -1078,8 +1100,8 @@ mod tests {
         let mut state = crate::fixtures::workspace_scene();
         let first_folder = create(&mut state, "Primeira", SessionColor::Blue);
         let second_folder = create(&mut state, "Segunda", SessionColor::Amber);
-        let first = state.workspace[0].key;
-        let second = state.workspace[1].key;
+        let first = state.workspace.reviews[0].key;
+        let second = state.workspace.reviews[1].key;
         state.move_session(SessionKey::Review(first), Some(first_folder.clone()));
         state.move_session(SessionKey::Review(second), Some(second_folder.clone()));
         // Invert presentation order so the flat folder index cannot rely on ids
@@ -1104,7 +1126,7 @@ mod tests {
         let mut state = crate::fixtures::play_scene(2);
         let folder = create(&mut state, "Aberturas", SessionColor::Blue);
         let games: Vec<u64> = state.play.sessions.iter().map(|entry| entry.key).collect();
-        let review = state.workspace[0].key;
+        let review = state.workspace.reviews[0].key;
         state.move_session(SessionKey::Review(review), Some(folder.clone()));
         state.move_session(SessionKey::Play(games[0]), Some(folder.clone()));
         state.move_session(SessionKey::Play(games[1]), Some(folder.clone()));
@@ -1120,7 +1142,7 @@ mod tests {
                 .iter()
                 .map(|entry| match entry {
                     SessionEntry::Review(slot) => {
-                        SessionKey::Review(state.workspace[slot.index()].key)
+                        SessionKey::Review(state.workspace.reviews[slot.index()].key)
                     }
                     SessionEntry::Play(slot) => SessionKey::Play(state.play.sessions[*slot].key),
                 })

@@ -28,6 +28,10 @@ e `bun install --frozen-lockfile && bun run test` em `.github/scripts/`.
   Preserve consultas de cobertura, tratamento de corrupção e erros de I/O.
 - O aplicativo Rune fica em `crates/engineroom-rune/src`, com manifesto na raiz.
   I/O e tarefas pertencem às portas e à bridge, não aos componentes visuais.
+  O estado por funcionalidade e suas transições puras ficam em `features/`;
+  os efeitos de I/O ficam nos módulos `*_actions.rs` de `State`. Cada revisão
+  (`Workspace`) e cada partida (`Play`) é a única dona dos seus dados e é
+  selecionada por chave, sem cópia para a sessão ativa.
   Chess.com usa HTTP nativo com limites e cancelamento no backend.
 - Rune, rune-kit e rune-theme-opencode usam o mesmo `rev` do `dev` em todos os
   manifestos, mais o bloco `[patch.crates-io]` do manifesto raiz com o mesmo `rev`.

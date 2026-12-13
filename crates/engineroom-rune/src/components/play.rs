@@ -329,12 +329,12 @@ fn special_modes(k: &Kit, layout: Layout) -> El {
     )
 }
 fn status(s: &State) -> String {
-    let Some(game) = &s.play.game else {
+    let Some(game) = s.play.game() else {
         return String::new();
     };
     if let Some(result) = game.result {
         format!("{} · {result}", game.reason.unwrap_or("Partida encerrada"))
-    } else if s.play.thinking {
+    } else if s.play.thinking() {
         "Stockfish está pensando…".into()
     } else if game.human_turn() {
         if game.position().is_check() {
@@ -347,9 +347,9 @@ fn status(s: &State) -> String {
     }
 }
 fn turn_dot(s: &State, k: &Kit) -> El {
-    let color = match s.play.game.as_ref() {
+    let color = match s.play.game() {
         Some(game) if game.result.is_some() => k.c.text_faint,
-        Some(_) if s.play.thinking => k.c.bg_accent,
+        Some(_) if s.play.thinking() => k.c.bg_accent,
         Some(game) if game.human_turn() => k.c.success.fg,
         _ => k.c.text_faint,
     };
@@ -371,8 +371,8 @@ fn outcome(game: &Match) -> &'static str {
 
 fn actions(s: &State, k: &Kit) -> El {
     let mut actions = col().gap(8.0).w_full();
-    if let Some(game) = &s.play.game {
-        if let Some(error) = &s.play.error
+    if let Some(game) = s.play.game() {
+        if let Some(error) = s.play.error()
             && game.result.is_none()
         {
             actions = actions.child(
@@ -421,7 +421,7 @@ fn actions(s: &State, k: &Kit) -> El {
                     .on_press(|s: &mut State| s.open_play_setup()),
             );
         } else {
-            if s.play.cursor < game.moves.len() {
+            if s.play.cursor() < game.moves.len() {
                 actions = actions.child(
                     Button::new("Voltar à posição atual")
                         .build(k)
@@ -470,7 +470,7 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
                         .key("play-status"),
                 ),
         )
-        .children(s.play.game.as_ref().and_then(|game| {
+        .children(s.play.game().and_then(|game| {
             game.result.map(|result| {
                 let mut banner = match outcome(game) {
                     "Vitória" => Callout::success(),
@@ -486,9 +486,8 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
         }))
         .children(
             (s.play
-                .game
-                .as_ref()
-                .is_some_and(|game| game.result.is_none() && s.play.cursor < game.moves.len()))
+                .game()
+                .is_some_and(|game| game.result.is_none() && s.play.cursor() < game.moves.len()))
             .then(|| {
                 Callout::neutral()
                     .description("Consultando um lance anterior.")
@@ -503,20 +502,14 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
                     .w_full()
             }),
         )
-        .children(
-            s.play
-                .game
-                .as_ref()
-                .and_then(|g| g.rating_notice())
-                .map(|notice| {
-                    ui::label(notice, 12.0, k.c.text_muted)
-                        .wrap()
-                        .w_full()
-                        .key("play-rating-notice")
-                }),
-        )
-        .children(s.play.game.as_ref().filter(|g| g.show_feedback).map(|g| {
-            if let Some(class) = g.training_classification(s.play.cursor) {
+        .children(s.play.game().and_then(|g| g.rating_notice()).map(|notice| {
+            ui::label(notice, 12.0, k.c.text_muted)
+                .wrap()
+                .w_full()
+                .key("play-rating-notice")
+        }))
+        .children(s.play.game().filter(|g| g.show_feedback).map(|g| {
+            if let Some(class) = g.training_classification(s.play.cursor()) {
                 row()
                     .gap(8.0)
                     .center_y()
@@ -528,7 +521,7 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
                                 "{} · {}",
                                 g.game
                                     .moves
-                                    .get(s.play.cursor.saturating_sub(1))
+                                    .get(s.play.cursor().saturating_sub(1))
                                     .map_or("—", String::as_str),
                                 class.label()
                             ),
@@ -549,7 +542,7 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
                 ui::label(
                     if g.aid_error.is_some() {
                         "Feedback indisponível."
-                    } else if s.play.cursor == 0 {
+                    } else if s.play.cursor() == 0 {
                         "Jogue um lance para ver o feedback."
                     } else {
                         "Analisando o lance…"
@@ -590,7 +583,7 @@ pub fn view(
     layers: &mut Vec<El>,
     frame: &crate::state::FrameAnalysis<'_>,
 ) -> El {
-    if s.play.game.is_none() {
+    if s.play.game().is_none() {
         return setup(s, k, layout);
     }
     review::promotion_dialog(s, k, layers);

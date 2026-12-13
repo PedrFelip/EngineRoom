@@ -77,8 +77,8 @@ impl State {
         state
     }
     pub fn load_fixture(&mut self) {
-        self.pgn.replace_text(game::DEMO_PGN);
-        self.import_error = None;
+        self.import.pgn.replace_text(game::DEMO_PGN);
+        self.import.error = None;
     }
 }
 
@@ -145,10 +145,10 @@ pub fn candidates(position: &Chess, ply: usize) -> Vec<Candidate> {
 
 pub fn workspace_scene() -> State {
     let mut state = State::fixture();
-    let first = state.workspace[0].key;
+    let first = state.workspace.reviews[0].key;
     state.page = crate::state::Page::Review;
     state.navigate(crate::state::Page::Home);
-    state.pgn.replace_text(
+    state.import.pgn.replace_text(
         game::DEMO_PGN
             .replace("Jogador de brancas", "Alex")
             .replace("Jogador de pretas", "Marina"),
@@ -217,14 +217,14 @@ pub fn play_scene(count: usize) -> State {
         for text in [
             "e2e4", "c7c6", "d2d4", "d7d5", "e4e5", "c8f5", "b1c3", "e7e6",
         ] {
-            let game = s.play.game.as_mut().expect("fixture match");
+            let game = s.play.game_mut().expect("fixture match");
             let m = text
                 .parse::<shakmaty::uci::UciMove>()
                 .expect("fixture move")
                 .to_move(game.position())
                 .expect("legal fixture move");
             game.push(m).expect("fixture match accepts move");
-            s.play.cursor = game.moves.len();
+            s.play.current_mut().expect("selected match").cursor = game.moves.len();
         }
     }
     s

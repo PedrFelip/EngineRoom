@@ -10,33 +10,31 @@ fn activating_missing_workspace_keeps_current_session_and_history_request() {
     let mut state = State::fixture();
     state.session_mut().open("active".into());
     *state.real_progress_mut() = Some((2, 10));
-    let history_load_id = state.history_load_id;
-    let active = state.active_workspace;
+    let history_load_id = state.history.load_id;
+    let active = state.workspace.active;
 
     state.activate_review(u64::MAX);
 
-    assert_eq!(state.active_workspace, active);
+    assert_eq!(state.workspace.active, active);
     assert_eq!(state.session().id(), Some("active"));
     assert_eq!(state.session().phase, crate::review_session::Phase::Opening);
     assert_eq!(state.real_progress(), Some((2, 10)));
-    assert_eq!(state.history_load_id, history_load_id);
+    assert_eq!(state.history.load_id, history_load_id);
 }
 
 #[test]
 fn import_source_change_cancels_request_and_clears_transient_ui() {
-    let mut state = State {
-        chess_loading: true,
-        import_error: Some("old error".into()),
-        file_drag_over: true,
-        ..State::default()
-    };
-    let request = state.chess_request;
+    let mut state = State::default();
+    state.import.chess.loading = true;
+    state.import.error = Some("old error".into());
+    state.import.file.drag_over = true;
+    let request = state.import.chess.request;
     state.select_import_source(ImportSource::File);
-    assert_eq!(state.import_source, ImportSource::File);
-    assert_eq!(state.chess_request, request + 1);
-    assert!(!state.chess_loading);
-    assert!(!state.file_drag_over);
-    assert!(state.import_error.is_none());
+    assert_eq!(state.import.source, ImportSource::File);
+    assert_eq!(state.import.chess.request, request + 1);
+    assert!(!state.import.chess.loading);
+    assert!(!state.import.file.drag_over);
+    assert!(state.import.error.is_none());
 }
 
 #[test]
@@ -44,20 +42,20 @@ fn playback_intent_restarts_finished_variation_and_clears_selection() {
     let mut state = State::fixture();
     state.explore_candidate();
     let index = state.active_variation().expect("fixture has a candidate");
-    state.playing = false;
+    state.review.playing = false;
     let len = state.variations()[index].len();
     state.variations_mut()[index].cursor = len;
     *state.selected_square_mut() = Some(1);
     *state.selected_candidate_mut() = 1;
-    state.clock = 4.0;
+    state.review.clock = 4.0;
     state.toggle_playback();
-    assert!(state.playing);
+    assert!(state.review.playing);
     assert_eq!(state.variations()[index].cursor, 0);
     assert_eq!(state.selected_square(), None);
     assert_eq!(state.selected_candidate(), 0);
-    assert_eq!(state.next_step, 4.65);
+    assert_eq!(state.review.next_step, 4.65);
     state.toggle_playback();
-    assert!(!state.playing);
+    assert!(!state.review.playing);
     state.set_appearance(Appearance::Light);
     state.toggle_live_engine();
     assert_eq!(state.preferences.appearance, Appearance::Light);
@@ -66,40 +64,38 @@ fn playback_intent_restarts_finished_variation_and_clears_selection() {
 
 #[test]
 fn history_retry_keeps_the_failed_operation_and_cursor() {
-    let mut state = State {
-        history_cursor: Some(engineroom_backend::db::games::GameCursor {
-            created_at: "2025-01-01".into(),
-            id: 42,
-        }),
-        ..State::default()
-    };
+    let mut state = State::default();
+    state.history.cursor = Some(engineroom_backend::db::games::GameCursor {
+        created_at: "2025-01-01".into(),
+        id: 42,
+    });
     state.next_history();
     let page = HistoryOperation::Page {
         created_at: "2025-01-01".into(),
         id: 42,
     };
-    assert_eq!(state.history_operation, Some(page.clone()));
-    state.history_cursor.as_mut().unwrap().id = 99;
+    assert_eq!(state.history.operation, Some(page.clone()));
+    state.history.cursor.as_mut().unwrap().id = 99;
     state.retry_history();
-    assert_eq!(state.history_operation, Some(page));
-    assert_eq!(state.history_cursor.as_ref().unwrap().id, 99);
+    assert_eq!(state.history.operation, Some(page));
+    assert_eq!(state.history.cursor.as_ref().unwrap().id, 99);
     for reanalyze in [false, true] {
         state.history_open(7, reanalyze);
         state.apply_history_load(
-            state.history_load_id,
+            state.history.load_id,
             Err("database failed".into()),
             reanalyze,
         );
-        assert_eq!(state.history_error.as_deref(), Some("database failed"));
+        assert_eq!(state.history.error.as_deref(), Some("database failed"));
         state.retry_history();
         assert_eq!(
-            state.history_operation,
+            state.history.operation,
             Some(HistoryOperation::Open { id: 7, reanalyze })
         );
     }
     state.refresh_history();
     state.retry_history();
-    assert_eq!(state.history_operation, Some(HistoryOperation::List));
+    assert_eq!(state.history.operation, Some(HistoryOperation::List));
 }
 
 /// A live Analyze/Cancel failure is recoverable: it must surface through the
@@ -115,7 +111,7 @@ fn recoverable_live_error_keeps_session_banner_and_results() {
     state.bridge = Some(bridge);
     // The fixture carries a completed result, so resuming its workspace opens a
     // session that immediately completes and stays Running for live requests.
-    let key = state.active_workspace.expect("fixture workspace");
+    let key = state.workspace.active.expect("fixture workspace");
     state.activate_review(key);
 
     let settle = |state: &mut State| {
@@ -257,7 +253,7 @@ fn preference_checkpoint_advances_only_on_ack_without_ui_retry_loop() {
     let mut state = State::default();
     state.set_preference_store(store);
     // setup_preferences normally applies the synchronous initial read.
-    state.preference_saved = Some(super::Preferences::default());
+    state.preference_sync.saved = Some(super::Preferences::default());
     let desired = super::Preferences {
         hash_mb: 512,
         ..super::Preferences::default()
@@ -267,19 +263,19 @@ fn preference_checkpoint_advances_only_on_ack_without_ui_retry_loop() {
     // Enqueue alone must not advance the checkpoint.
     state.poll_preferences();
     assert_eq!(
-        state.preference_saved.as_ref(),
+        state.preference_sync.saved.as_ref(),
         Some(&super::Preferences::default())
     );
-    assert_eq!(state.preference_queued.as_ref(), Some(&desired));
+    assert_eq!(state.preference_sync.queued.as_ref(), Some(&desired));
 
     // The worker fails once, then retries the same snapshot and acknowledges it.
     wake_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("worker wake");
     state.poll_preferences();
-    assert_eq!(state.preference_saved.as_ref(), Some(&desired));
-    assert_eq!(state.preference_error, None);
-    assert_eq!(state.preference_queued, None);
+    assert_eq!(state.preference_sync.saved.as_ref(), Some(&desired));
+    assert_eq!(state.preference_sync.error, None);
+    assert_eq!(state.preference_sync.queued, None);
     assert_eq!(
         attempts.load(Ordering::SeqCst),
         2,
@@ -311,7 +307,7 @@ fn reverting_preferences_while_a_save_is_pending_persists_the_latest_value() {
     let original = super::Preferences::default();
     let mut state = State::default();
     state.set_preference_store(store);
-    state.preference_saved = Some(original.clone());
+    state.preference_sync.saved = Some(original.clone());
     state.preferences.hash_mb = 512;
     state.poll_preferences();
     first_write
@@ -319,7 +315,7 @@ fn reverting_preferences_while_a_save_is_pending_persists_the_latest_value() {
         .expect("pending write started");
     state.preferences = original.clone();
     state.poll_preferences();
-    let queued = state.preference_queued.clone();
+    let queued = state.preference_sync.queued.clone();
     release.send(()).unwrap();
     drop(state);
     let saved: Vec<_> = snapshots.try_iter().collect();
@@ -339,16 +335,16 @@ fn reverting_preferences_while_a_save_is_pending_persists_the_latest_value() {
 fn new_and_history_reviews_start_unfiled_without_changing_existing_sessions() {
     use crate::{session_style::SessionColor, state::Page};
     let mut state = State::fixture();
-    let first = state.workspace[0].key;
-    let config = state.workspace[0].config.clone();
+    let first = state.workspace.reviews[0].key;
+    let config = state.workspace.reviews[0].config.clone();
     crate::fixtures::file_session(&mut state, first, SessionColor::Blue);
     state.navigate(Page::Home);
-    state.pgn.replace_text(&config.pgn);
+    state.import.pgn.replace_text(&config.pgn);
     state.prepare();
     state.start_review();
     assert!(
         state
-            .session_folder(SessionKey::Review(state.active_workspace.unwrap()))
+            .session_folder(SessionKey::Review(state.workspace.active.unwrap()))
             .is_none()
     );
     assert_eq!(
@@ -359,13 +355,13 @@ fn new_and_history_reviews_start_unfiled_without_changing_existing_sessions() {
         state.navigate(Page::History);
         state.history_open(7, reanalyze);
         state.apply_history_load(
-            state.history_load_id,
+            state.history.load_id,
             Ok(Some(Box::new(config.clone()))),
             reanalyze,
         );
         assert!(
             state
-                .session_folder(SessionKey::Review(state.active_workspace.unwrap()))
+                .session_folder(SessionKey::Review(state.workspace.active.unwrap()))
                 .is_none()
         );
         assert_eq!(
@@ -378,17 +374,17 @@ fn new_and_history_reviews_start_unfiled_without_changing_existing_sessions() {
 #[test]
 fn starting_a_prepared_review_moves_the_imported_game_and_keeps_its_avatar() {
     let mut state = State::fixture();
-    let previous = state.active_workspace.unwrap();
+    let previous = state.workspace.active.unwrap();
     state.navigate(crate::state::Page::Home);
-    state.pgn.replace_text("1. d4 d5 2. c4 e6 *");
+    state.import.pgn.replace_text("1. d4 d5 2. c4 e6 *");
     state.prepare();
     state.game_mut().avatar_key = Some("imported".into());
     let moves = state.game().moves.as_ptr();
     state.start_review();
-    let current = state.active_workspace.unwrap();
+    let current = state.workspace.active.unwrap();
     assert_ne!(current, previous);
     state.close_review(previous);
-    assert_eq!(state.active_workspace, Some(current));
+    assert_eq!(state.workspace.active, Some(current));
     assert_eq!(state.game().moves.as_ptr(), moves);
     assert_eq!(state.game().avatar_key.as_deref(), Some("imported"));
 }
@@ -400,13 +396,13 @@ fn closing_last_review_keeps_analysis_settings_for_checkpoint_and_next_game() {
     *state.profile_mut() = super::Profile::Manual;
     *state.depth_mut() = 27;
     *state.manual_time_mut() = true;
-    state.close_review(state.active_workspace.unwrap());
+    state.close_review(state.workspace.active.unwrap());
     let saved = state.workspace_document();
     assert_eq!(saved.active_review, None);
     assert_eq!(saved.profile, super::Profile::Manual);
     assert_eq!(saved.depth, 27);
     assert!(saved.manual_time);
-    state.pgn.replace_text("1. d4 d5 *");
+    state.import.pgn.replace_text("1. d4 d5 *");
     state.prepare();
     state.start_review();
     assert_eq!(state.profile(), super::Profile::Manual);

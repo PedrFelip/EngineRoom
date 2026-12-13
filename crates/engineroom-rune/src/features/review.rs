@@ -1,0 +1,41 @@
+//! Review page view state that belongs to the page, not to a review.
+use crate::state::LearningSide;
+
+/// Playback clock and review-page toggles. Per-review state (board, ply,
+/// variations, results) lives in each `WorkspaceReview` instead.
+pub struct ReviewUi {
+    /// Automatic variation playback is running.
+    pub playing: bool,
+    pub clock: f64,
+    pub next_step: f64,
+    pub learning_side: LearningSide,
+    /// The analysis settings popover is open.
+    pub settings_open: bool,
+    pub select_open: bool,
+    /// Drop focus once after entering Review so the opening control's
+    /// successor (a sidebar grip) cannot swallow review shortcuts.
+    pub blur_focus_after_enter: bool,
+}
+
+impl Default for ReviewUi {
+    fn default() -> Self {
+        Self {
+            playing: false,
+            clock: 0.0,
+            next_step: 0.0,
+            learning_side: LearningSide::All,
+            settings_open: false,
+            select_open: false,
+            blur_focus_after_enter: false,
+        }
+    }
+}
+
+impl ReviewUi {
+    /// Closes transient review overlays and stops playback on page change.
+    pub(crate) fn leave(&mut self) {
+        self.playing = false;
+        self.settings_open = false;
+        self.select_open = false;
+    }
+}
