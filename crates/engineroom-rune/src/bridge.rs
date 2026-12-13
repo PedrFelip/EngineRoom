@@ -40,9 +40,6 @@ pub use engineroom_backend::runtime::{
 pub struct Bridge {
     scheduler: SchedulerMode,
     core: Backend,
-    /// Events drained by the per-category test helpers but not yet taken.
-    #[cfg(test)]
-    backlog: std::sync::Mutex<Vec<BackendEvent>>,
 }
 
 impl Bridge {
@@ -133,8 +130,6 @@ impl Bridge {
         Ok(Self {
             scheduler,
             core: Backend::new(config)?,
-            #[cfg(test)]
-            backlog: std::sync::Mutex::default(),
         })
     }
 
@@ -202,14 +197,6 @@ impl Bridge {
 
     /// Drains every pending backend event in processing order.
     pub fn drain(&self) -> Vec<BackendEvent> {
-        #[cfg(test)]
-        {
-            let mut events =
-                std::mem::take(&mut *self.backlog.lock().expect("bridge test backlog"));
-            events.extend(self.core.drain());
-            events
-        }
-        #[cfg(not(test))]
         self.core.drain()
     }
 
@@ -529,6 +516,3 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "bridge/play_qa_tests.rs"]
 mod play_qa_tests;
-#[cfg(test)]
-#[path = "bridge/test_api.rs"]
-mod test_api;
