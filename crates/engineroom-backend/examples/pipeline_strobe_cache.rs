@@ -634,7 +634,7 @@ async fn run(scenario: &str, pgn_path: &Path, override_block_at: Option<usize>) 
                 position.cp == want
                     && position.depth == 12
                     && position.pv.len() == 1
-                    && position.pv[0] == pv
+                    && position.pv[0] == pv.as_str()
                     && position.lines.iter().all(|line| line.cp == line_cp)
             }
         };

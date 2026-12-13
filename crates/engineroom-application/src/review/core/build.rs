@@ -1,7 +1,6 @@
 //! Assemble evaluated positions into a complete review.
 use super::{Game, invalid, opening, phases};
 use crate::review::{scoring::*, types::*};
-use shakmaty::uci::UciMove;
 
 pub fn position_analysis(raw: &RawPosition, ply: usize, phase: Phase) -> PositionAnalysis {
     let white = raw.fen.split_whitespace().nth(1) != Some("b");
@@ -54,13 +53,8 @@ pub fn build(game: &Game, raw: &[RawPosition]) -> Result<ReviewResult> {
             let best_uci = before
                 .pv
                 .first()
-                .filter(|uci| {
-                    uci.parse::<UciMove>()
-                        .ok()
-                        .and_then(|uci| uci.to_move(&game.positions[m.ply - 1]).ok())
-                        .is_some()
-                })
-                .cloned();
+                .filter(|uci| uci.uci().to_move(&game.positions[m.ply - 1]).is_ok())
+                .map(ToString::to_string);
             let best_move_available = best_uci.is_some();
             MoveAnalysis {
                 played: m.clone(),

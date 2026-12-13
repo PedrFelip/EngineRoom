@@ -35,7 +35,8 @@ impl ContextualReview {
                     if ply > 1 {
                         moves.push(' ');
                     }
-                    moves.push_str(&game.moves[ply - 1].uci);
+                    use std::fmt::Write;
+                    write!(moves, "{}", game.moves[ply - 1].uci).unwrap();
                 }
                 // Full payload is the key: matching the key verifies the context.
                 serde_json::json!([
@@ -139,12 +140,12 @@ mod tests {
             fen: fen.into(),
             cp: 12,
             depth: 14,
-            pv: vec!["e2e4".into()],
+            pv: vec!["e2e4".parse().unwrap()],
             lines: vec![RawLine {
                 unstable: false,
                 multipv: 1,
                 cp: 12,
-                pv: vec!["e2e4".into()],
+                pv: vec!["e2e4".parse().unwrap()],
                 san: Some("e4".into()),
                 depth: Some(14),
             }],
@@ -295,7 +296,7 @@ mod tests {
             let value: serde_json::Value = serde_json::from_str(&review.keys[ply]).unwrap();
             let expected = game.moves[..ply]
                 .iter()
-                .map(|m| m.uci.as_str())
+                .map(|m| m.uci.to_string())
                 .collect::<Vec<_>>()
                 .join(" ");
             assert_eq!(value[5].as_str().unwrap(), expected, "ply {ply}");
@@ -308,8 +309,8 @@ mod tests {
         let game = extract("1. e4 e5").unwrap();
         let review = ContextualReview::new(&game, "sf19-aaa", Some((2, 16)));
         let mut position = raw(&game.fens[2]);
-        position.pv[0] = "g1f3".into();
-        position.lines[0].pv[0] = "g1f3".into();
+        position.pv[0] = "g1f3".parse().unwrap();
+        position.lines[0].pv[0] = "g1f3".parse().unwrap();
         let budget = EvidenceBudget {
             mode: Mode::Time,
             value: 250,

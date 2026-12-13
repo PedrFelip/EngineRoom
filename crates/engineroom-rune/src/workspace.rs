@@ -1,6 +1,6 @@
 //! Open review snapshots and their independently running sessions.
 use super::{Page, Profile, ReviewTab, State};
-use crate::{game::Game, variation::Variation};
+use crate::{game::Game, variation::Variations};
 use engineroom_backend::review::types::{ReviewConfig, ReviewResult};
 
 /// Compact render state for one workspace entry.
@@ -70,7 +70,7 @@ pub(crate) struct WorkspaceReview {
     flipped: bool,
     tab: ReviewTab,
     compact_panel: bool,
-    variations: Vec<Variation>,
+    variations: Variations,
     active_variation: Option<usize>,
     selected_candidate: usize,
     selected_square: Option<usize>,
@@ -400,7 +400,8 @@ impl WorkspaceReview {
                 variations: self
                     .variations
                     .iter()
-                    .map(SavedVariation::capture)
+                    .enumerate()
+                    .map(|(i, _)| SavedVariation::capture(&self.variations, i))
                     .collect(),
                 active_variation: self.active_variation,
                 selected_candidate: self.selected_candidate,
@@ -441,9 +442,9 @@ impl WorkspaceReview {
         if !(1..=128).contains(&saved.view.depth) || saved.view.variations.len() > 2000 {
             return Err("Revisão salva fora dos limites.".into());
         }
-        let mut variations = Vec::new();
+        let mut variations = Variations::default();
         for (index, v) in saved.view.variations.into_iter().enumerate() {
-            variations.push(v.restore(&game, index, &variations)?);
+            v.restore(&game, index, &mut variations)?;
         }
         let active_variation = saved
             .view
@@ -451,7 +452,7 @@ impl WorkspaceReview {
             .filter(|i| *i < variations.len());
         let ply = saved.view.ply.min(game.moves.len());
         let position =
-            active_variation.map_or(&game.positions()[ply], |i| variations[i].position());
+            active_variation.map_or(&game.positions()[ply], |i| &variations.current(i).position);
         let promotion_pending =
             crate::session_store::valid_promotion(position, saved.view.promotion);
         let progress = (saved.resume && result.is_none()).then_some((0, game.positions().len()));

@@ -252,7 +252,7 @@ mod tests {
                     ply,
                     color: if ply % 2 == 1 { "w" } else { "b" }.into(),
                     san: String::new(),
-                    uci: String::new(),
+                    uci: "e2e4".parse().unwrap(),
                     fen_before: String::new(),
                 },
                 classification: Classification::Melhor,

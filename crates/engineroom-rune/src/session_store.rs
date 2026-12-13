@@ -3,11 +3,11 @@ use crate::{
     game::Game,
     play::{Match, PlaySession},
     state::{ImportSource, Page, Profile, ReviewTab, SettingsSection, WorkspaceReview},
-    variation::Variation,
+    variation::Variations,
 };
 use engineroom_backend::review::types::{Classification, ReviewConfig};
 use serde::{Deserialize, Serialize};
-use shakmaty::{CastlingMode, Chess, Color, EnPassantMode, Position, fen::Fen, uci::UciMove};
+use shakmaty::{CastlingMode, Chess, Color, Position, fen::Fen, uci::UciMove};
 use std::{
     fs,
     io::Write,
@@ -55,31 +55,36 @@ pub(crate) struct SavedVariation {
     classifications: Vec<Option<Classification>>,
 }
 impl SavedVariation {
-    pub fn capture(v: &Variation) -> Self {
+    pub fn capture(lines: &Variations, i: usize) -> Self {
+        let v = &lines[i];
+        let mut moves = Vec::with_capacity(v.len());
+        let mut classifications = Vec::with_capacity(v.len());
+        for node in lines.ancestors(i, v.len()).take(v.len()) {
+            moves.push(UciMove::from_standard(node.played.expect("non-root move")).to_string());
+            classifications.push(node.class);
+        }
+        moves.reverse();
+        classifications.reverse();
         Self {
             root_ply: v.root_ply,
             branch_from: v.branch_from,
-            fen: Fen::from_position(&v.positions()[0], EnPassantMode::Legal).to_string(),
-            moves: v
-                .moves
-                .iter()
-                .map(|m| UciMove::from_standard(*m).to_string())
-                .collect(),
+            fen: lines.node(i, 0).fen.clone(),
+            moves,
             cursor: v.cursor,
-            classifications: v.classifications.clone(),
+            classifications,
         }
     }
     pub fn restore(
         self,
         game: &Game,
         index: usize,
-        previous: &[Variation],
-    ) -> Result<Variation, String> {
+        previous: &mut Variations,
+    ) -> Result<(), String> {
         if self.root_ply > game.moves.len() || self.moves.len() > 2000 {
             return Err("Variação fora dos limites.".into());
         }
         if let Some((parent, split)) = self.branch_from
-            && (parent >= index || previous.get(parent).is_none_or(|v| split > v.moves.len()))
+            && (parent >= index || previous.get(parent).is_none_or(|v| split > v.len()))
         {
             return Err("Ramo de variação inválido.".into());
         }
@@ -89,21 +94,35 @@ impl SavedVariation {
             .map_err(|e| e.to_string())?
             .into_position(CastlingMode::Standard)
             .map_err(|e| e.to_string())?;
-        let mut v = Variation::new(self.root_ply, p);
-        for text in self.moves {
+        let (i, start) = if let Some((parent, split)) = self.branch_from {
+            if self.root_ply != previous[parent].root_ply
+                || self.fen != previous.node(parent, 0).fen
+                || split > self.moves.len()
+                || self.moves[..split]
+                    .iter()
+                    .rev()
+                    .zip(previous.ancestors(parent, split))
+                    .any(|(text, node)| {
+                        text.parse::<UciMove>().ok() != node.played.map(UciMove::from_standard)
+                    })
+            {
+                return Err("Prefixo de variação inválido.".into());
+            }
+            (previous.branch(parent, split), split)
+        } else {
+            (previous.root(self.root_ply, p), 0)
+        };
+        for (j, text) in self.moves.into_iter().enumerate().skip(start) {
             let m = text
                 .parse::<UciMove>()
                 .map_err(|e| e.to_string())?
-                .to_move(v.position())
+                .to_move(&previous.current(i).position)
                 .map_err(|e| e.to_string())?;
-            v.append(m);
+            previous.append(i, m);
+            previous.set_class(i, j + 1, self.classifications.get(j).copied().flatten());
         }
-        v.cursor = self.cursor.min(v.moves.len());
-        v.branch_from = self.branch_from;
-        v.classifications = self.classifications;
-        v.classifications.resize(v.moves.len(), None);
-        v.classifications.truncate(v.moves.len());
-        Ok(v)
+        previous[i].cursor = self.cursor.min(previous[i].len());
+        Ok(())
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -210,13 +229,15 @@ pub(crate) fn valid_promotion(
     })
 }
 
-pub(crate) fn hash_variations(variations: &[Variation], hash: &mut impl std::hash::Hasher) {
+pub(crate) fn hash_variations(variations: &Variations, hash: &mut impl std::hash::Hasher) {
     use std::hash::Hash;
     variations.len().hash(hash);
-    for v in variations {
+    for (i, v) in variations.iter().enumerate() {
         (v.root_ply, v.branch_from, v.cursor).hash(hash);
-        v.san.hash(hash);
-        for class in &v.classifications {
+        for ply in v.branch_from.map_or(1, |(_, split)| split + 1)..=v.len() {
+            let node = variations.node(i, ply);
+            node.san.hash(hash);
+            let class = &node.class;
             class.as_ref().map(std::mem::discriminant).hash(hash);
         }
     }
@@ -609,15 +630,40 @@ mod tests {
     }
 
     #[test]
+    fn branch_dto_replays_only_suffix_and_rejects_divergent_prefix() {
+        let mut s = State::fixture();
+        for square in [52, 36, 12, 28] {
+            s.click_square(square);
+        }
+        s.previous();
+        for square in [10, 26] {
+            s.click_square(square);
+        }
+        let mut lines = Variations::default();
+        for i in 0..2 {
+            let saved = SavedVariation::capture(&s.variations, i);
+            let bytes = serde_json::to_vec(&saved).unwrap();
+            saved.restore(&s.game, i, &mut lines).unwrap();
+            assert_eq!(
+                serde_json::to_vec(&SavedVariation::capture(&lines, i)).unwrap(),
+                bytes
+            );
+        }
+        assert!(std::ptr::eq(lines.node(0, 1), lines.node(1, 1)));
+        let mut bad = SavedVariation::capture(&lines, 1);
+        bad.moves[0] = "d2d4".into();
+        assert!(bad.restore(&s.game, 2, &mut lines).is_err());
+    }
+    #[test]
     fn restores_fifteen_games_review_variations_selection_and_draft() {
         let mut s = State::fixture();
         let key = s.active_workspace.expect("review");
         s.activate_review(key);
         s.go_to(4);
         s.explore_candidate();
-        let variation = s.variations[s.active_variation.expect("candidate variation")]
-            .san
-            .clone();
+        let variation = s
+            .variations
+            .san(s.active_variation.expect("candidate variation"));
         s.review_tab = ReviewTab::Analysis;
         for i in 0..15 {
             s.open_play_setup();
@@ -657,7 +703,9 @@ mod tests {
         restored.activate_review(key);
         assert_eq!(restored.review_tab, ReviewTab::Analysis);
         assert_eq!(
-            restored.variations[restored.active_variation.expect("variation restored")].san,
+            restored
+                .variations
+                .san(restored.active_variation.expect("variation restored")),
             variation
         );
         assert!(restored.real_result.is_some());

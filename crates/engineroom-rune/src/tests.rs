@@ -428,8 +428,11 @@ fn board_lines_follow_toggle_and_variation_feedback_is_visible() {
     rt.state.click_square(52);
     rt.state.click_square(36);
     let i = rt.state.active_variation.unwrap();
-    rt.state.variations[i].classifications[0] =
-        Some(engineroom_backend::review::types::Classification::Bom);
+    rt.state.variations.set_class(
+        i,
+        1,
+        Some(engineroom_backend::review::types::Classification::Bom),
+    );
     rt.invalidate();
     rt.frame(0.0);
     assert!(
@@ -488,10 +491,7 @@ fn candidates_play_legal_variations_without_changing_the_mainline() {
         .state
         .active_variation
         .expect("candidate creates a variation");
-    assert_eq!(
-        rt.state.variations[i].cursor,
-        rt.state.variations[i].moves.len()
-    );
+    assert_eq!(rt.state.variations[i].cursor, rt.state.variations[i].len());
     assert!(!rt.state.playing);
     assert_eq!(rt.state.game.board(8), original);
     tap(&mut rt, "return-mainline");
@@ -521,7 +521,7 @@ fn variation_moves_navigate_directly_and_restore_their_origin() {
     tap(&mut rt, "review-tabs/segment1");
     tap(&mut rt, "explore-line");
     let index = rt.state.active_variation.expect("candidate variation");
-    assert!(!rt.state.variations[index].moves.is_empty());
+    assert!(rt.state.variations[index].len() > 0);
     tap(&mut rt, "review-tabs/segment0");
     tap(&mut rt, "move-2");
     tap(&mut rt, "variation-0-move-1");
@@ -544,8 +544,8 @@ fn branching_from_variation_preserves_the_original_continuation() {
     state.click_square(10); // c7
     state.click_square(26); // c5
     assert_eq!(state.variations.len(), 2);
-    assert_eq!(state.variations[0].san, ["e4", "e5"]);
-    assert_eq!(state.variations[1].san, ["e4", "c5"]);
+    assert_eq!(state.variations.san(0), ["e4", "e5"]);
+    assert_eq!(state.variations.san(1), ["e4", "c5"]);
     assert_eq!(state.variations[1].branch_from, Some((0, 1)));
     assert_eq!(state.active_variation, Some(1));
     state.selected_square = Some(0);
@@ -553,8 +553,11 @@ fn branching_from_variation_preserves_the_original_continuation() {
     assert_eq!(state.selected_square, None);
     assert_eq!(state.variations[1].cursor, 1);
     assert_eq!(state.visible_variation_cursor(), Some((0, 1)));
-    state.variations[0].classifications[0] =
-        Some(engineroom_backend::review::types::Classification::Bom);
+    state.variations.set_class(
+        0,
+        1,
+        Some(engineroom_backend::review::types::Classification::Bom),
+    );
     assert_eq!(
         state.displayed_classification(),
         Some(crate::review_data::Classification::Good)
@@ -613,7 +616,7 @@ fn board_squares_accept_keyboard_activation() {
         });
         rt.frame(1.0 / 60.0);
     }
-    assert_eq!(rt.state.variations[0].san, ["e4"]);
+    assert_eq!(rt.state.variations.san(0), ["e4"]);
 }
 #[test]
 fn board_drag_still_creates_a_variation() {
@@ -625,7 +628,7 @@ fn board_drag_still_creates_a_variation() {
     rt.pointer_move(to.0, to.1);
     rt.pointer_up(to.0, to.1);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.variations[0].san, ["e4"]);
+    assert_eq!(rt.state.variations.san(0), ["e4"]);
 }
 #[test]
 fn promotion_choice_preserves_all_legal_options_and_cancel_is_safe() {
@@ -646,7 +649,7 @@ fn promotion_choice_preserves_all_legal_options_and_cancel_is_safe() {
         assert_eq!(state.promotion_pending, Some((8, 0)));
         assert!(state.variations.is_empty());
         state.promote(role);
-        assert_eq!(state.variations[0].san, [notation]);
+        assert_eq!(state.variations.san(0), [notation]);
         assert_eq!(state.promotion_pending, None);
     }
     let mut state = State::fixture();
@@ -668,7 +671,7 @@ fn promotion_dialog_applies_selected_piece() {
     rt.invalidate();
     rt.frame(0.0);
     tap(&mut rt, "promote-Cavalo");
-    assert_eq!(rt.state.variations[0].san, ["a8=N"]);
+    assert_eq!(rt.state.variations.san(0), ["a8=N"]);
     assert_eq!(rt.state.promotion_pending, None);
 }
 #[test]
@@ -865,13 +868,13 @@ fn toggling_review_panels_keeps_the_active_variation() {
         .active_variation
         .expect("candidate creates a branch");
     let cursor = rt.state.variations[active].cursor;
-    let moves = rt.state.variations[active].moves.clone();
+    let moves = rt.state.variations.san(active);
     for _ in 0..2 {
         rt.key(toggle_review_key());
         rt.frame(1.0);
         assert_eq!(rt.state.active_variation, Some(active));
         assert_eq!(rt.state.variations[active].cursor, cursor);
-        assert_eq!(rt.state.variations[active].moves, moves);
+        assert_eq!(rt.state.variations.san(active), moves);
         assert_eq!(rt.state.review_tab, state::ReviewTab::Analysis);
     }
 }
@@ -1721,4 +1724,32 @@ fn draw_preview_choices_stay_demonstrative_and_preserve_the_normal_setup() {
     let game = rt.state.play.game.as_ref().expect("normal match starts");
     assert_eq!(game.human, shakmaty::Color::Black);
     assert!(game.show_eval && !game.show_feedback);
+}
+
+#[test]
+fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
+    let mut state = State::fixture();
+    state.go_to(0);
+    state.preferences.lines = 2;
+    let lines = &mut state.real_result.as_mut().unwrap().positions[0].lines;
+    lines[0].pv = ["e2e4", "e7e5", "g1f3"]
+        .map(|s| s.parse().unwrap())
+        .to_vec();
+    lines[1].pv = ["d2d4", "d7d5", "d2d3", "g1f3"]
+        .map(|s| s.parse().unwrap())
+        .to_vec();
+    for selected in 0..2 {
+        state.selected_candidate = selected;
+        let preview = state.candidate_previews();
+        assert_eq!(preview.len(), 2);
+        assert_eq!(preview[1 - selected].moves.len(), 1);
+        if selected == 0 {
+            assert_eq!(preview[0].san, ["e4", "e5", "Nf3"]);
+        } else {
+            assert_eq!(preview[1].san, ["d4", "d5"]);
+        }
+    }
+    state.explore_candidate();
+    assert_eq!(state.variations.san(0), ["d4", "d5"]);
+    assert_eq!(state.variations[0].cursor, 0);
 }

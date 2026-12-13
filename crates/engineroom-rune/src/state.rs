@@ -3,7 +3,7 @@ use crate::{
     game::{self, Game},
     review_data,
     session_style::SessionPresentation,
-    variation::Variation,
+    variation::Variations,
 };
 use rune::{PointerPress, TextEdit};
 use rune_kit::shell::PaneState;
@@ -212,7 +212,7 @@ pub struct State {
     pub review_sidebar: PaneState,
     pub selected_square: Option<usize>,
     pub promotion_pending: Option<(usize, usize)>,
-    pub variations: Vec<Variation>,
+    pub variations: Variations,
     pub active_variation: Option<usize>,
     pub playing: bool,
     pub clock: f64,
@@ -308,7 +308,7 @@ impl Default for State {
             review_sidebar: PaneState::new(352.0).range(304.0, 392.0),
             selected_square: None,
             promotion_pending: None,
-            variations: Vec::new(),
+            variations: Variations::default(),
             active_variation: None,
             playing: false,
             clock: 0.0,
@@ -862,7 +862,9 @@ impl State {
         let node_id = self.variation_node_id();
         let source_fen = self.active_variation.and_then(|i| {
             let v = &self.variations[i];
-            v.cursor.checked_sub(1).map(|j| v.fen_at(j).to_owned())
+            v.cursor
+                .checked_sub(1)
+                .map(|j| self.variations.node(i, j).fen.clone())
         });
         let source_analysis = source_fen
             .as_deref()
@@ -1519,7 +1521,7 @@ impl State {
         let Some(variation) = self.variations.get_mut(index) else {
             return;
         };
-        variation.cursor = cursor.min(variation.moves.len());
+        variation.cursor = cursor.min(variation.len());
         self.ply = variation.root_ply;
         self.active_variation = Some(index);
         self.playing = false;
@@ -1536,7 +1538,7 @@ impl State {
         self.selected_candidate = 0;
         if let Some(index) = self.active_variation {
             let v = &mut self.variations[index];
-            v.cursor = (v.cursor + 1).min(v.moves.len());
+            v.cursor = (v.cursor + 1).min(v.len());
         } else {
             self.go_to(self.ply + 1);
         }
@@ -1592,7 +1594,7 @@ impl State {
         self.selected_candidate = 0;
         self.selected_square = None;
         if let Some(i) = self.active_variation {
-            self.variations[i].cursor = self.variations[i].moves.len();
+            self.variations[i].cursor = self.variations[i].len();
             self.playing = false;
         } else {
             self.go_to(self.game.moves.len());
@@ -1614,14 +1616,14 @@ impl State {
             return &game.game.positions()[self.play.cursor.min(game.moves.len())];
         }
         match self.active_variation {
-            Some(i) => self.variations[i].position(),
+            Some(i) => &self.variations.current(i).position,
             None => &self.game.positions()[self.ply],
         }
     }
     /// FEN of the current position from the flat mainline/variation arrays.
     pub(crate) fn current_fen(&self) -> &str {
         match self.active_variation {
-            Some(i) => self.variations[i].fen(),
+            Some(i) => &self.variations.current(i).fen,
             None => self.game.fen(self.ply),
         }
     }
@@ -1655,7 +1657,7 @@ impl State {
         if let Some(i) = self.active_variation {
             let v = &self.variations[i];
             if let Some(j) = v.cursor.checked_sub(1) {
-                return Some(review_data::squares(v.moves[j]));
+                return Some(review_data::squares(self.variations.node(i, j + 1).played?));
             }
         }
         self.ply
@@ -1680,8 +1682,8 @@ impl State {
             "{}:{}:{}:{}",
             i,
             variation.cursor,
-            variation.fen_at(variation.cursor - 1),
-            variation.fen()
+            self.variations.node(i, variation.cursor - 1).fen,
+            self.variations.current(i).fen
         ))
     }
     fn apply_variation_classification(
@@ -1693,10 +1695,9 @@ impl State {
             return;
         }
         if let Some((i, cursor)) = self.visible_variation_cursor()
-            && let Some(j) = cursor.checked_sub(1)
-            && let Some(slot) = self.variations[i].classifications.get_mut(j)
+            && cursor > 0
         {
-            *slot = Some(classification);
+            self.variations.set_class(i, cursor, Some(classification));
         }
     }
     fn current_mainline_ply(&self) -> Option<usize> {
@@ -1748,11 +1749,9 @@ impl State {
             if cursor == 0 {
                 return self.classification(variation.root_ply);
             }
-            let class = variation
-                .classifications
-                .get(cursor.checked_sub(1)?)?
-                .as_ref()?;
-            Some(display_classification(*class))
+            Some(display_classification(
+                self.variations.node(i, cursor).class?,
+            ))
         } else {
             self.classification(self.ply)
         }
@@ -1775,14 +1774,7 @@ impl State {
             .into_iter()
             .flat_map(|analysis| &analysis.lines)
             .take(self.preferences.lines)
-            .map(|line| {
-                line.pv
-                    .first()?
-                    .parse::<shakmaty::uci::UciMove>()
-                    .ok()?
-                    .to_move(board)
-                    .ok()
-            })
+            .map(|line| line.pv.first()?.uci().to_move(board).ok())
             .collect()
     }
 
@@ -1796,7 +1788,7 @@ impl State {
     }
 
     fn build_candidates(&self, preview: bool) -> Vec<review_data::Candidate> {
-        use shakmaty::{san::SanPlus, uci::UciMove};
+        use shakmaty::san::SanPlus;
         self.candidate_analysis()
             .map(|position| {
                 position
@@ -1818,10 +1810,7 @@ impl State {
                             line.pv.len()
                         };
                         for uci in line.pv.iter().take(depth) {
-                            let Ok(m) = uci.parse::<UciMove>().and_then(|u| {
-                                u.to_move(&board)
-                                    .map_err(|_| shakmaty::uci::ParseUciMoveError)
-                            }) else {
+                            let Ok(m) = uci.uci().to_move(&board) else {
                                 break;
                             };
                             san.push(
@@ -1849,20 +1838,18 @@ impl State {
         if line.moves.is_empty() {
             return;
         }
-        let mut variation = self.active_variation.map_or_else(
-            || Variation::new(self.ply, self.position().clone()),
-            |i| self.variations[i].clone(),
-        );
-        if let Some(parent) = self.active_variation {
-            variation.branch_from = Some((parent, variation.cursor));
-        }
-        let start = variation.cursor;
+        let i = match self.active_variation {
+            Some(parent) => self
+                .variations
+                .branch(parent, self.variations[parent].cursor),
+            None => self.variations.root(self.ply, self.position().clone()),
+        };
+        let start = self.variations[i].cursor;
         for m in &line.moves {
-            variation.append(*m);
+            self.variations.append(i, *m);
         }
-        variation.cursor = start;
-        self.variations.push(variation);
-        self.active_variation = Some(self.variations.len() - 1);
+        self.variations[i].cursor = start;
+        self.active_variation = Some(i);
         self.selected_square = None;
         self.playing = true;
         self.next_step = self.clock + 0.65;
@@ -1872,7 +1859,7 @@ impl State {
         self.selected_candidate = 0;
         if !self.playing
             && let Some(i) = self.active_variation
-            && self.variations[i].cursor == self.variations[i].moves.len()
+            && self.variations[i].cursor == self.variations[i].len()
         {
             self.variations[i].cursor = self.variations[i]
                 .branch_from
@@ -1896,10 +1883,10 @@ impl State {
             return false;
         };
         let v = &mut self.variations[i];
-        v.cursor = (v.cursor + 1).min(v.moves.len());
+        v.cursor = (v.cursor + 1).min(v.len());
         self.selected_square = None;
         self.selected_candidate = 0;
-        self.playing = v.cursor < v.moves.len();
+        self.playing = v.cursor < v.len();
         self.next_step = now + 0.65;
         true
     }
@@ -1952,27 +1939,20 @@ impl State {
             self.play_exploration_move(m);
         }
     }
-    fn play_exploration_move(&mut self, m: shakmaty::Move) {
+    pub(crate) fn play_exploration_move(&mut self, m: shakmaty::Move) {
         if self.page == Page::Play {
             self.push_play_move(m);
             return;
         }
-        if let Some(i) = self.active_variation {
-            if self.variations[i].cursor < self.variations[i].moves.len() {
-                let mut branch = self.variations[i].clone();
-                branch.branch_from = Some((i, branch.cursor));
-                self.variations.push(branch);
-                self.active_variation = Some(self.variations.len() - 1);
+        let i = match self.active_variation {
+            Some(i) if self.variations[i].cursor < self.variations[i].len() => {
+                self.variations.branch(i, self.variations[i].cursor)
             }
-        } else {
-            self.variations
-                .push(Variation::new(self.ply, self.position().clone()));
-            self.active_variation = Some(self.variations.len() - 1);
-        }
-        self.variations[self
-            .active_variation
-            .expect("variation created before append")]
-        .append(m);
+            Some(i) => i,
+            None => self.variations.root(self.ply, self.position().clone()),
+        };
+        self.active_variation = Some(i);
+        self.variations.append(i, m);
         self.selected_square = None;
         self.selected_candidate = 0;
     }
@@ -2084,7 +2064,7 @@ mod council_regressions {
             Some(review_data::Classification::Good)
         );
         assert_eq!(
-            state.variations[0].classifications[0],
+            state.variations.node(0, 1).class,
             Some(engineroom_backend::review::types::Classification::Bom)
         );
     }
@@ -2108,9 +2088,7 @@ mod council_regressions {
         state.live_positions.insert(live.fen.clone(), live);
         assert_eq!(state.position_analysis().unwrap().cp, 99);
         assert_eq!(state.candidates()[0].cp, 99);
-        state
-            .variations
-            .push(Variation::new(1, state.position().clone()));
+        state.variations.root(1, state.position().clone());
         state.active_variation = Some(0);
         state.live_positions.clear();
         assert_eq!(state.position_analysis().unwrap().cp, 42);
@@ -2198,7 +2176,9 @@ mod council_regressions {
             .variation_node_id()
             .expect("variation move has identity");
         let index = state.active_variation.unwrap();
-        state.variations[index].classifications[0] = Some(Classification::Bom);
+        state
+            .variations
+            .set_class(index, 1, Some(Classification::Bom));
         assert_eq!(
             state.displayed_classification(),
             Some(review_data::Classification::Good)
@@ -2278,7 +2258,7 @@ mod council_regressions {
         state.go_to(1);
         state.explore_candidate();
         let index = state.active_variation.expect("fixture has a candidate");
-        for cursor in 0..state.variations[index].moves.len() {
+        for cursor in 0..state.variations[index].len() {
             state.variations[index].cursor = cursor;
             assert_eq!(
                 state.current_fen(),

@@ -9,10 +9,7 @@ use super::{
     types::*,
 };
 use crate::db::mode::Mode;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, watch};
 
 mod owned_engine;
@@ -34,6 +31,33 @@ pub(super) struct NativeLiveClient<'a> {
 enum NativeOutcome {
     Evaluated(RawPosition),
     FallbackToOwnedEngine,
+}
+
+/// Group equal non-terminal FENs once. The last occurrence owns the slot,
+/// so the loop can move out its value on last use. Last cache hit wins.
+fn fen_slots(
+    fens: &[String],
+    terminals: &[Option<i32>],
+    hits: &mut [Option<RawPosition>],
+) -> Vec<usize> {
+    let mut slots: Vec<_> = (0..fens.len()).collect();
+    let mut keys: Vec<_> = fens
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| terminals[*i].is_none())
+        .map(|(i, fen)| (fen_key(fen), i))
+        .collect();
+    keys.sort_unstable();
+    for group in keys.chunk_by(|a, b| a.0 == b.0) {
+        let last = group[group.len() - 1].1;
+        for &(_, i) in group.iter().rev().skip(1) {
+            slots[i] = last;
+            if hits[last].is_none() {
+                hits[last] = hits[i].take();
+            }
+        }
+    }
+    slots
 }
 
 pub struct Pipeline {
@@ -108,7 +132,7 @@ impl Pipeline {
         let mut pending = Vec::new();
         let mut evidence = vec![None; game.fens.len()];
         let run = async {
-            let hits = if let Some(context) = &context {
+            let mut hits = if let Some(context) = &context {
                 let indexes: Vec<_> = (0..game.fens.len()).collect();
                 cancellable(
                     Box::pin(context.lookup(
@@ -150,35 +174,26 @@ impl Pipeline {
                 .iter()
                 .map(core::terminal_position)
                 .collect::<Vec<_>>();
-            let position_key = |i: usize| (context.as_ref().map(|_| i), fen_key(&game.fens[i]));
-            let mut evaluations: HashMap<_, _> = game
-                .fens
-                .iter()
-                .zip(&terminals)
-                .zip(hits)
-                .enumerate()
-                .filter_map(|(i, ((_, terminal), hit))| {
-                    terminal
-                        .is_none()
-                        .then_some(hit)
-                        .flatten()
-                        .map(|raw| (position_key(i), raw))
-                })
-                .collect();
-            let mut remaining = game
-                .fens
-                .iter()
-                .zip(&terminals)
-                .enumerate()
-                .filter_map(|(i, (_, terminal))| terminal.is_none().then_some(position_key(i)))
-                .filter(|key| !evaluations.contains_key(key))
-                .collect::<HashSet<_>>()
-                .len();
-            let mut raw = Vec::new();
+            // Contextual searches are keyed by ply. Only legacy FEN searches
+            // can reuse a result across occurrences, even before cache flush.
+            let slots = context
+                .is_none()
+                .then(|| fen_slots(&game.fens, &terminals, &mut hits));
+            let slot = |i: usize| slots.as_ref().map_or(i, |slots| slots[i]);
+            let mut remaining = (0..hits.len())
+                .filter(|&i| terminals[i].is_none() && slot(i) == i && hits[i].is_none())
+                .count();
+            let mut raw = Vec::with_capacity(hits.len());
             let mut cached = 0;
             let mut searched = 0;
             for (i, fen) in game.fens.iter().enumerate() {
                 cancel.check()?;
+                let index = slot(i);
+                let hit = if index == i {
+                    hits[index].take()
+                } else {
+                    hits[index].clone()
+                };
                 let pos = if let Some(cp) = terminals[i] {
                     let raw = core::terminal_raw(fen, cp);
                     if context.is_some() {
@@ -191,9 +206,8 @@ impl Pipeline {
                         ));
                     }
                     raw
-                } else if let Some(hit) = evaluations.get(&position_key(i)) {
+                } else if let Some(mut pos) = hit {
                     cached += 1;
-                    let mut pos = hit.clone();
                     pos.fen.clone_from(fen);
                     pos
                 } else {
@@ -211,10 +225,9 @@ impl Pipeline {
                         .await?;
                     let mut pos = if context.is_some() {
                         let context = ContextualReview::position(&game, i)?;
-                        engine::evaluate_position(
+                        engine::evaluate_context(
                             port,
-                            Some(&context.initial_fen),
-                            &context.uci_path,
+                            &context,
                             fen,
                             mode,
                             value,
@@ -227,7 +240,9 @@ impl Pipeline {
                             .await?
                     };
                     core::add_san(&mut pos);
-                    evaluations.insert(position_key(i), pos.clone());
+                    if index != i {
+                        hits[index] = Some(pos.clone());
+                    }
                     if let Some(context) = &context {
                         let entry = context.entry(
                             i,
@@ -591,5 +606,27 @@ async fn request_native_live(
     match settled {
         NativePhase::Ready => Ok(NativeOutcome::FallbackToOwnedEngine),
         NativePhase::Failed | NativePhase::Running => Err(ReviewError::cancelled()),
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+
+    #[test]
+    fn last_nonterminal_occurrence_owns_the_latest_hit() {
+        let fens = ["a 1", "b 1", "a 2", "a 3", "a 4", "b 2"].map(String::from);
+        let mut hits = [
+            Some(core::terminal_raw("a 1", 10)),
+            None,
+            Some(core::terminal_raw("a 2", 20)),
+            None,
+            Some(core::terminal_raw("a 4", 30)),
+            None,
+        ];
+        let slots = fen_slots(&fens, &[None, None, None, None, Some(0), None], &mut hits);
+        assert_eq!(slots, [3, 5, 3, 3, 4, 5]);
+        assert_eq!(hits[3].as_ref().unwrap().cp, 20);
+        assert!(hits[5].is_none());
     }
 }

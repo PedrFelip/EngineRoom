@@ -24,7 +24,7 @@ pub fn result() -> ReviewResult {
                     pv: c
                         .moves
                         .iter()
-                        .map(|m| m.to_uci(CastlingMode::Standard).to_string())
+                        .map(|m| engineroom_backend::review::types::PackedMove::played(*m, false))
                         .collect(),
                     san: Some(c.san.join(" ")),
                     depth: Some(c.depth as u32),
