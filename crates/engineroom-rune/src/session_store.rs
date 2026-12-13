@@ -229,20 +229,6 @@ pub(crate) fn valid_promotion(
     })
 }
 
-pub(crate) fn hash_variations(variations: &Variations, hash: &mut impl std::hash::Hasher) {
-    use std::hash::Hash;
-    variations.len().hash(hash);
-    for (i, v) in variations.iter().enumerate() {
-        (v.root_ply, v.branch_from, v.cursor).hash(hash);
-        for ply in v.branch_from.map_or(1, |(_, split)| split + 1)..=v.len() {
-            let node = variations.node(i, ply);
-            node.san.hash(hash);
-            let class = &node.class;
-            class.as_ref().map(std::mem::discriminant).hash(hash);
-        }
-    }
-}
-
 fn default_rating() -> u32 {
     1500
 }
@@ -764,7 +750,18 @@ mod tests {
         let restored = roundtrip(&mut s);
         assert!(restored.real_result.is_none());
         assert_eq!(restored.real_progress, Some((0, 17)));
-        assert_eq!(restored.workspace[0].status(), "Em andamento");
+        // The active entry is hollow after restore; its packed sidebar
+        // status must still come from the live progress in `State`.
+        let packed = restored
+            .session_groups()
+            .into_iter()
+            .flat_map(|group| group.entries)
+            .find_map(|entry| match entry {
+                crate::session_style::SessionEntry::Review(slot) => Some(slot),
+                crate::session_style::SessionEntry::Play(_) => None,
+            })
+            .expect("restored review is grouped");
+        assert_eq!(packed.status().label(), "Em andamento");
     }
     #[test]
     fn closing_a_session_keeps_it_closed_after_reopening() {

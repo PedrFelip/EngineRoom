@@ -2,7 +2,7 @@
 use super::ui;
 use crate::{
     review_data,
-    state::{Appearance, State},
+    state::{Appearance, FrameAnalysis, State},
 };
 use rune::{Color, El, LineCap, Phase, Shape, col, el, oklch, row};
 use rune_kit::Kit;
@@ -209,7 +209,15 @@ fn white_cp(fen: &str, cp: i32) -> i32 {
     }
 }
 
-pub fn evaluation(s: &State) -> Evaluation {
+/// Evaluation from the frame's already-resolved analysis (no new lookup).
+pub fn evaluation_with(s: &State, frame: &FrameAnalysis<'_>) -> Evaluation {
+    evaluation_from(s, frame.position())
+}
+
+fn evaluation_from(
+    s: &State,
+    analysis: Option<&engineroom_backend::review::types::PositionAnalysis>,
+) -> Evaluation {
     if s.page == crate::state::Page::Play {
         return match s.play.game.as_ref() {
             Some(game) => match game.evaluations.get(s.play.cursor).copied().flatten() {
@@ -223,7 +231,7 @@ pub fn evaluation(s: &State) -> Evaluation {
             None => Evaluation::Unavailable,
         };
     }
-    let Some(analysis) = s.position_analysis() else {
+    let Some(analysis) = analysis else {
         return if s.real_progress.is_some() || s.live_running {
             Evaluation::Loading
         } else {
@@ -242,8 +250,8 @@ pub fn evaluation(s: &State) -> Evaluation {
 }
 
 /// Compact, position-level score strip that sits directly above the board.
-pub fn readout(s: &State, k: &Kit, size: f32) -> El {
-    let evaluation = evaluation(s);
+pub fn readout(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
+    let evaluation = evaluation_with(s, frame);
     let status = evaluation.visible_status();
     row()
         .key("evaluation-readout")
@@ -291,8 +299,8 @@ pub fn score(cp: i32) -> String {
     }
 }
 
-pub fn meter(s: &State, _k: &Kit, size: f32) -> El {
-    let evaluation = evaluation(s);
+pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
+    let evaluation = evaluation_with(s, frame);
     let value = if s.page == crate::state::Page::Play {
         match evaluation {
             Evaluation::Scored { white_cp, .. } => {
@@ -301,7 +309,7 @@ pub fn meter(s: &State, _k: &Kit, size: f32) -> El {
             _ => 50.0,
         }
     } else {
-        s.position_analysis().map_or(50.0, |p| p.win_pct as f32)
+        frame.position().map_or(50.0, |p| p.win_pct as f32)
     };
     const PAD: f32 = 1.0;
     const W: f32 = 14.0;

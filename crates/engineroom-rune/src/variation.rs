@@ -39,6 +39,7 @@ impl Variation {
 
 #[derive(Clone, Default)]
 pub struct Variations {
+    revision: u64,
     nodes: Arc<Vec<Node>>,
     lines: Arc<Vec<Variation>>,
 }
@@ -50,13 +51,29 @@ impl Deref for Variations {
 }
 impl DerefMut for Variations {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        self.changed();
         Arc::make_mut(&mut self.lines).as_mut_slice()
     }
 }
 
 impl Variations {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    // Distinct descendants of a cloned arena must never share a revision
+    // after editing, even if the two branches have the same length.
+    fn changed(&mut self) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.revision = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
+        // A cleared arena must not reuse the empty-arena revision (0):
+        // that would alias a previously checkpointed empty signature.
+        self.changed();
     }
     fn insert(
         &mut self,
@@ -66,6 +83,7 @@ impl Variations {
         san: String,
     ) -> NodeId {
         let id = NodeId(u32::try_from(self.nodes.len()).expect("review exceeds u32 nodes"));
+        self.changed();
         Arc::make_mut(&mut self.nodes).push(Node {
             parent,
             fen: core::fen(&position),
@@ -109,6 +127,7 @@ impl Variations {
     }
     pub fn set_class(&mut self, line: usize, ply: usize, class: Option<Classification>) {
         let id = self.id(line, ply);
+        self.changed();
         Arc::make_mut(&mut self.nodes)[id.0 as usize].class = class;
     }
     pub fn branch(&mut self, parent: usize, split: usize) -> usize {
@@ -118,6 +137,7 @@ impl Variations {
             cursor: split,
             suffix: vec![self.id(parent, split)],
         };
+        self.changed();
         Arc::make_mut(&mut self.lines).push(v);
         self.len() - 1
     }
@@ -175,6 +195,35 @@ mod tests {
         assert!(snapshot.current(grandchild).class.is_none());
         arena.clear();
         assert_eq!(snapshot.san(child), ["e4", "e5"]);
+    }
+
+    #[test]
+    fn clear_gets_a_fresh_revision() {
+        let mut arena = Variations::default();
+        let root = arena.root(0, Chess::default());
+        let m = "e2e4"
+            .parse::<shakmaty::uci::UciMove>()
+            .unwrap()
+            .to_move(&arena.current(root).position)
+            .unwrap();
+        arena.append(root, m);
+        let edited = arena.revision();
+        arena.clear();
+        assert!(arena.is_empty());
+        assert_ne!(arena.revision(), 0);
+        assert_ne!(arena.revision(), edited);
+        let first_clear = arena.revision();
+        let root = arena.root(0, Chess::default());
+        let m = "d2d4"
+            .parse::<shakmaty::uci::UciMove>()
+            .unwrap()
+            .to_move(&arena.current(root).position)
+            .unwrap();
+        arena.append(root, m);
+        arena.clear();
+        assert_ne!(arena.revision(), 0);
+        assert_ne!(arena.revision(), edited);
+        assert_ne!(arena.revision(), first_clear);
     }
 
     #[test]

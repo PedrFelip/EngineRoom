@@ -1,6 +1,9 @@
 //! Classification badges and feedback from the analyzed game.
 use super::ui;
-use crate::{review_data::Classification, state::State};
+use crate::{
+    review_data::Classification,
+    state::{FrameAnalysis, State},
+};
 use rune::{Color, El, col, icon, row};
 use rune_kit::Kit;
 pub fn badge(class: Classification) -> El {
@@ -25,9 +28,9 @@ pub fn badge(class: Classification) -> El {
         .fill(class.color())
         .child(glyph.a11y_hidden())
 }
-pub fn current(s: &State, k: &Kit) -> El {
+pub fn current(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
     let ply = s.displayed_ply();
-    if !s.preferences.feedback || ply == 0 || s.displayed_classification().is_none() {
+    if !s.preferences.feedback || ply == 0 || frame.classification().is_none() {
         let message = if !s.preferences.feedback {
             "Feedback desativado nas configurações da revisão."
         } else if ply == 0 {
@@ -45,7 +48,7 @@ pub fn current(s: &State, k: &Kit) -> El {
         };
         return ui::label(message, 12.0, k.c.text_muted).wrap().w_full();
     }
-    let Some(class) = s.displayed_classification() else {
+    let Some(class) = frame.classification() else {
         return ui::label("Feedback indisponível", 12.0, k.c.text_muted);
     };
     let move_name = match s.active_variation {

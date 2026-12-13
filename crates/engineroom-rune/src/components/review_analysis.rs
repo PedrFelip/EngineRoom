@@ -1,6 +1,9 @@
 //! Candidate lines, preliminary triage and legal variation exploration.
 use super::ui;
-use crate::{review_data, state::State};
+use crate::{
+    review_data,
+    state::{FrameAnalysis, State},
+};
 use rune::{Color, El, Icon, ScrollSpec, col, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl};
 
@@ -23,7 +26,7 @@ static CHECK: Icon = Icon {
         "</g>"
     ),
 };
-pub fn view(s: &State, k: &Kit) -> El {
+pub fn view(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
     if !s.live_ready() || !s.preferences.live_engine {
         return col()
             .gap(14.0)
@@ -42,7 +45,7 @@ pub fn view(s: &State, k: &Kit) -> El {
                 .w_full(),
             );
     }
-    let lines = s.candidate_previews();
+    let lines = frame.candidate_previews(s);
     let mut content =
         col()
             .gap(12.0)

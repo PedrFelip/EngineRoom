@@ -1,5 +1,5 @@
 //! Local PGN validation and preview.
-use engineroom_backend::review::core;
+use engineroom_backend::review::{core, types::PackedMove};
 use pgn_reader::{RawTag, Reader, SanPlus, Visitor};
 use shakmaty::{Chess, Position, Square};
 use std::{collections::HashMap, io::Cursor, ops::ControlFlow};
@@ -21,6 +21,11 @@ pub struct Game {
     /// these instead of re-serializing the same board several times per frame.
     fens: Vec<String>,
     pub moves: Vec<String>,
+    /// Decoded played moves, parallel to `moves`, packed at parse time so
+    /// per-frame lookups (e.g. the last-move highlight) never re-parse SAN.
+    /// Games built move-by-move outside the PGN parser may lag `moves`; use
+    /// [`Self::packed_move`] which reports only what was decoded.
+    packed: Vec<PackedMove>,
 }
 impl Game {
     pub fn empty() -> Self {
@@ -34,7 +39,27 @@ impl Game {
             fens: vec![core::fen(&position)],
             positions: vec![position],
             moves: Vec::new(),
+            packed: Vec::new(),
         }
+    }
+
+    /// Decoded packed move for the half-move at `index` (0-based), if this
+    /// game was built through the PGN parser (or [`Self::record_packed_move`]).
+    pub fn packed_move(&self, index: usize) -> Option<PackedMove> {
+        self.packed.get(index).copied()
+    }
+
+    /// Decoded packed moves, parallel to the prefix of `moves` decoded so far.
+    #[cfg(test)]
+    pub fn packed_moves(&self) -> &[PackedMove] {
+        &self.packed
+    }
+
+    /// Records the decoded form of a move about to be appended to `moves`.
+    /// The PGN parser calls this for every half-move; incremental builders
+    /// (play sessions) should call it alongside their `moves.push`.
+    pub(crate) fn record_packed_move(&mut self, m: shakmaty::Move, check: bool) {
+        self.packed.push(PackedMove::played(m, check));
     }
 
     pub(crate) fn push_position(&mut self, position: Chess) {
@@ -118,6 +143,7 @@ impl Visitor for Preview {
             ratings: [tags.remove("WhiteElo"), tags.remove("BlackElo")],
             positions: vec![position],
             moves: Vec::new(),
+            packed: Vec::new(),
         })
     }
     fn san(&mut self, game: &mut Game, san: SanPlus) -> ControlFlow<Self::Output> {
@@ -136,7 +162,9 @@ impl Visitor for Preview {
                 let mut position = previous.clone();
                 position.play_unchecked(m);
                 game.fens.push(core::fen(&position));
+                let check = position.is_check();
                 game.positions.push(position);
+                game.record_packed_move(m, check);
                 game.moves.push(san.to_string());
             }
             Err(error) => {
@@ -185,6 +213,37 @@ mod tests {
         assert!(parse("1. e4 { comment } e5 (1... c5) 2. Nf3!? *").is_ok());
         assert!(parse(&format!("{DEMO_PGN}\n{DEMO_PGN}")).is_err());
     }
+    #[test]
+    fn packed_moves_are_decoded_at_parse_time() {
+        let game = parse(DEMO_PGN).expect("demo PGN is legal");
+        let extracted = core::extract(DEMO_PGN).expect("backend accepts the demo PGN");
+        assert_eq!(game.packed_moves().len(), game.moves.len());
+        for (index, played) in extracted.moves.iter().enumerate() {
+            assert_eq!(
+                game.packed_move(index),
+                Some(played.uci),
+                "half-move {index} should decode to the backend played move"
+            );
+            assert_eq!(game.packed_move(index), Some(played.uci));
+            // Castling and checks keep their decoded identity without SAN.
+            assert_eq!(
+                game.packed_move(index).unwrap().is_check(),
+                played.uci.is_check()
+            );
+            assert_eq!(
+                game.packed_move(index).unwrap().uci().to_string(),
+                played.uci.uci().to_string()
+            );
+        }
+        assert_eq!(game.packed_move(game.moves.len()), None);
+        // Promotion keeps its role in the packed form.
+        let promotion =
+            parse("[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *")
+                .expect("promotion PGN is legal");
+        assert!(promotion.packed_move(0).unwrap().is_promotion());
+        assert!(promotion.packed_move(0).unwrap().is_check());
+    }
+
     #[test]
     fn respects_setup_fen() {
         let game = parse("[SetUp \"1\"]\n[FEN \"8/8/8/8/8/8/4K3/7k w - - 0 1\"]\n\n1. Kf3 *")
