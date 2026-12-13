@@ -50,13 +50,13 @@ pub fn view(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
         col()
             .gap(12.0)
             .child(ui::label("Alternativas da posição", 16.0, k.c.text_base));
-    if let Some(error) = &s.live_error {
+    if let Some(error) = &s.live_error() {
         content = content.child(
             ui::label(format!("Análise ao vivo: {error}"), 12.0, k.c.danger.fg)
                 .wrap()
                 .w_full(),
         );
-    } else if s.live_running {
+    } else if s.live_running() {
         content = content.child(ui::label("Analisando posição…", 12.0, k.c.text_muted));
     }
     for (i, line) in lines.iter().take(s.preferences.lines).enumerate() {
@@ -67,7 +67,7 @@ pub fn view(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
             review_data::eval(line.cp),
             line.depth
         );
-        let selected = i == s.selected_candidate;
+        let selected = i == s.selected_candidate();
         let button = Button::new(title)
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::ExtraLarge);
@@ -96,12 +96,12 @@ pub fn view(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
                     Color::TRANSPARENT
                 })
                 .on_press(move |s: &mut State| {
-                    s.selected_candidate = i;
+                    *s.selected_candidate_mut() = i;
                     s.playing = false;
                 }),
         );
     }
-    if let Some(line) = lines.get(s.selected_candidate) {
+    if let Some(line) = lines.get(s.selected_candidate()) {
         content = content
             .child(
                 ui::mono(line.san.join("  "), 13.0, k.c.text_base)
@@ -130,9 +130,9 @@ pub fn view(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
             );
     } else {
         content = content.child(ui::label(
-            if s.live_running {
+            if s.live_running() {
                 "Analisando posição…"
-            } else if s.live_error.is_some() {
+            } else if s.live_error().is_some() {
                 "Não foi possível analisar esta posição."
             } else {
                 "Nenhuma linha disponível para esta posição."
@@ -181,7 +181,7 @@ pub fn dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
             .label("Quantidade de linhas candidatas")
             .on_pick(|s: &mut State, i, _| {
                 s.preferences.lines = i + 1;
-                s.selected_candidate = 0;
+                *s.selected_candidate_mut() = 0;
             })
             .build(k)
             .key("dialog-lines"),

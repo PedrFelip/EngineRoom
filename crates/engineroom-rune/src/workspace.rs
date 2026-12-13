@@ -1,7 +1,22 @@
 //! Open review snapshots and their independently running sessions.
+//!
+//! Each review owns its state and data in a single [`WorkspaceReview`]
+//! entry. `State` never mirrors the active review: selection is by key
+//! (`active_workspace`) and every read/write goes straight to the entry,
+//! so selecting a running review only changes its key and cached slot
+//! and background events route directly to the owning entry.
 use super::{Page, Profile, ReviewTab, State};
 use crate::{game::Game, variation::Variations};
 use engineroom_backend::review::types::{ReviewConfig, ReviewResult};
+
+/// Engine session IDs are process-local and must change on every reopen,
+/// even for the same workspace key and within the same frame.
+pub(super) fn next_session_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("review-{id}")
+}
 
 /// Compact render state for one workspace entry.
 ///
@@ -58,6 +73,146 @@ impl RenderStatus {
     }
 }
 
+/// All state and data owned by one review (or, before registration, by the
+/// single unregistered draft in `State`).
+#[derive(Clone)]
+pub(crate) struct ReviewData {
+    pub game: Game,
+    pub ply: usize,
+    pub flipped: bool,
+    pub review_tab: ReviewTab,
+    pub compact_panel: bool,
+    pub variations: Variations,
+    pub active_variation: Option<usize>,
+    pub selected_candidate: usize,
+    pub selected_square: Option<usize>,
+    pub promotion_pending: Option<(usize, usize)>,
+    pub real_result: Option<ReviewResult>,
+    pub real_progress: Option<(usize, usize)>,
+    pub bridge_error: Option<String>,
+    pub session: crate::review_session::ReviewSession,
+    pub live_positions:
+        std::collections::HashMap<String, engineroom_backend::review::types::PositionAnalysis>,
+    pub live_running: bool,
+    pub live_during_review: bool,
+    pub live_error: Option<String>,
+    pub live_key: Option<String>,
+    pub profile: Profile,
+    pub depth: usize,
+    pub manual_time: bool,
+}
+
+impl Default for ReviewData {
+    fn default() -> Self {
+        Self {
+            game: Game::empty(),
+            ply: 0,
+            flipped: false,
+            review_tab: ReviewTab::Moves,
+            compact_panel: false,
+            variations: Variations::default(),
+            active_variation: None,
+            selected_candidate: 0,
+            selected_square: None,
+            promotion_pending: None,
+            real_result: None,
+            real_progress: None,
+            bridge_error: None,
+            session: Default::default(),
+            live_positions: Default::default(),
+            live_running: false,
+            live_during_review: false,
+            live_error: None,
+            live_key: None,
+            profile: Profile::Fast,
+            depth: 20,
+            manual_time: false,
+        }
+    }
+}
+
+impl ReviewData {
+    pub(crate) fn variation_node_id(&self) -> Option<String> {
+        let i = self.active_variation?;
+        let variation = self.variations.get(i)?;
+        if variation.cursor == 0 {
+            return None;
+        }
+        Some(format!(
+            "{}:{}:{}:{}",
+            i,
+            variation.cursor,
+            self.variations.node(i, variation.cursor - 1).fen,
+            self.variations.current(i).fen
+        ))
+    }
+
+    pub(crate) fn visible_variation_cursor(&self) -> Option<(usize, usize)> {
+        let mut index = self.active_variation?;
+        let cursor = self.variations[index].cursor;
+        while let Some((parent, split)) = self.variations[index].branch_from {
+            if cursor > split {
+                break;
+            }
+            index = parent;
+        }
+        Some((index, cursor))
+    }
+
+    pub(crate) fn apply_variation_classification(
+        &mut self,
+        node_id: &str,
+        classification: engineroom_backend::review::types::Classification,
+    ) {
+        if self.variation_node_id().as_deref() != Some(node_id) {
+            return;
+        }
+        if let Some((i, cursor)) = self.visible_variation_cursor()
+            && cursor > 0
+        {
+            self.variations.set_class(i, cursor, Some(classification));
+        }
+    }
+
+    /// Stops the live search with an error. Returns `true` when the caller
+    /// must also halt visible playback (only the active review may do so).
+    pub(crate) fn stop_live_with_error(&mut self, error: String) -> bool {
+        self.live_running = false;
+        if let Some(key) = &mut self.live_key
+            && let Some(prefix) = key.strip_suffix(":true")
+        {
+            *key = format!("{prefix}:false");
+        }
+        self.live_error = Some(error);
+        true
+    }
+
+    pub(crate) fn checkpoint_hash(&self, hash: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+
+        (
+            self.ply,
+            self.flipped,
+            self.review_tab as u8,
+            self.compact_panel,
+            self.active_variation,
+            self.selected_candidate,
+            self.selected_square,
+            self.promotion_pending,
+        )
+            .hash(hash);
+        (
+            self.real_result.is_some(),
+            self.real_progress,
+            self.profile as u8,
+            self.depth,
+            self.manual_time,
+        )
+            .hash(hash);
+        self.variations.revision().hash(hash);
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct WorkspaceReview {
     pub key: u64,
@@ -65,221 +220,315 @@ pub(crate) struct WorkspaceReview {
     /// Session-local membership: a newly opened review always starts unfiled.
     pub folder_id: Option<String>,
     pub config: ReviewConfig,
-    game: Game,
-    ply: usize,
-    flipped: bool,
-    tab: ReviewTab,
-    compact_panel: bool,
-    variations: Variations,
-    active_variation: Option<usize>,
-    selected_candidate: usize,
-    selected_square: Option<usize>,
-    promotion_pending: Option<(usize, usize)>,
-    result: Option<ReviewResult>,
-    error: Option<String>,
-    session: crate::review_session::ReviewSession,
-    progress: Option<(usize, usize)>,
-    live_positions:
-        std::collections::HashMap<String, engineroom_backend::review::types::PositionAnalysis>,
-    live_running: bool,
-    live_during_review: bool,
-    live_error: Option<String>,
-    live_key: Option<String>,
-    profile: Profile,
-    depth: usize,
-    manual_time: bool,
-    /// True when this entry holds the authoritative parked copy of the review.
-    /// The active entry is hollow (`false`) after an ownership swap on switch:
-    /// its live fields live in `State` until the next park, so readers must not
-    /// trust them while this is false.
-    parked: bool,
+    pub data: ReviewData,
 }
 
 impl WorkspaceReview {
     pub fn progress(&self) -> Option<(usize, usize)> {
-        self.progress
+        self.data.real_progress
     }
     pub(crate) fn render_status(&self) -> RenderStatus {
-        if self.error.is_some() {
+        if self.data.bridge_error.is_some() {
             RenderStatus::Error
-        } else if self.result.is_some() {
+        } else if self.data.real_result.is_some() {
             RenderStatus::Complete
-        } else if self.progress.is_some() {
+        } else if self.data.real_progress.is_some() {
             RenderStatus::Running
         } else {
             RenderStatus::Preview
         }
+    }
+
+    /// Applies one bridge envelope directly to this entry. Returns `true`
+    /// when visible playback must halt; only routes the halt for the active
+    /// review so background failures never disturb the visible workspace.
+    pub(crate) fn apply_envelope(
+        &mut self,
+        envelope: engineroom_backend::review::types::Envelope,
+    ) -> bool {
+        use engineroom_backend::review::types::Event;
+        if !self
+            .data
+            .session
+            .accepts(&envelope.session_id, envelope.sequence, envelope.request_id)
+        {
+            return false;
+        }
+        match envelope.event {
+            Event::Progress { progress } => {
+                self.data.real_progress = Some((progress.completed, progress.total));
+                false
+            }
+            Event::Completed { result } => {
+                self.data.real_result = Some(result);
+                self.data.real_progress = None;
+                if !std::mem::take(&mut self.data.live_during_review) {
+                    self.data.live_key = None;
+                }
+                false
+            }
+            Event::Error {
+                error,
+                fen: Some(_),
+            } => self.data.stop_live_with_error(error.to_string()),
+            Event::Error { error, fen: None } => {
+                self.data.bridge_error = Some(error.to_string());
+                self.data.real_progress = None;
+                self.data.live_running = false;
+                self.data.live_during_review = false;
+                true
+            }
+            Event::LiveStarted { .. } => {
+                self.data.live_running = true;
+                self.data.live_error = None;
+                false
+            }
+            Event::LiveCompleted { analysis, .. } => {
+                self.data.live_running = false;
+                let replace = self
+                    .data
+                    .live_positions
+                    .get(&analysis.fen)
+                    .is_none_or(|old| crate::state::prefer_live(old, &analysis));
+                if replace {
+                    self.data
+                        .live_positions
+                        .insert(analysis.fen.clone(), analysis);
+                }
+                false
+            }
+            Event::Classification {
+                node_id,
+                classification,
+            } => {
+                self.data
+                    .apply_variation_classification(&node_id, classification);
+                false
+            }
+            Event::Warning { error } => {
+                eprintln!("review warning: {error}");
+                false
+            }
+        }
+    }
+
+    /// Applies a bridge lifecycle failure to this entry. Analyze/Cancel
+    /// failures are recoverable live requests: the review session and its
+    /// completed result stay intact, and the error goes to the live-error
+    /// state instead of `bridge_error` (which drives the fatal banner and
+    /// the sidebar "Erro" badge). A genuine `SessionClosed` or any other
+    /// origin still ends the session and surfaces the fatal error.
+    /// Returns `true` when visible playback must halt.
+    pub(crate) fn handle_lifecycle_error(
+        &mut self,
+        id: &str,
+        error: &engineroom_backend::review::types::ReviewError,
+        origin: crate::bridge::LifecycleOrigin,
+    ) -> bool {
+        use engineroom_backend::review::types::ReviewErrorCode;
+        // Any lifecycle error ends live navigation that was allowed during a review.
+        self.data.live_during_review = false;
+        let recoverable_live = matches!(
+            origin,
+            crate::bridge::LifecycleOrigin::Analyze | crate::bridge::LifecycleOrigin::Cancel
+        ) && error.code != ReviewErrorCode::SessionClosed;
+        if recoverable_live {
+            return self.data.stop_live_with_error(error.to_string());
+        }
+        self.data.session.closed(id);
+        self.data.bridge_error = Some(error.to_string());
+        self.data.real_progress = None;
+        self.data.live_running = false;
+        true
     }
 }
+
 impl State {
-    /// Render status of the review live in `State` (the active workspace),
-    /// whose workspace entry is hollow while it is active.
-    pub(crate) fn live_render_status(&self) -> RenderStatus {
-        if self.bridge_error.is_some() {
-            RenderStatus::Error
-        } else if self.real_result.is_some() {
-            RenderStatus::Complete
-        } else if self.real_progress.is_some() {
-            RenderStatus::Running
-        } else {
-            RenderStatus::Preview
-        }
-    }
-    /// Render status for one workspace entry: the live `State` fields for the
-    /// active review, the parked entry fields for every other review.
+    /// Render status of one workspace entry, read straight from its data.
     pub(crate) fn render_status_for(&self, entry: &WorkspaceReview) -> RenderStatus {
-        if self.active_workspace == Some(entry.key) {
-            self.live_render_status()
+        entry.render_status()
+    }
+
+    /// Data of the active review entry, or of the unregistered draft when
+    /// no review is selected. This is the single resolution point for
+    /// review state: entries are never copied into `State`.
+    pub(crate) fn data(&self) -> &ReviewData {
+        match self.active_review() {
+            Some(entry) => &entry.data,
+            None => &self.draft,
+        }
+    }
+
+    pub(crate) fn data_mut(&mut self) -> &mut ReviewData {
+        match self.selected_slot() {
+            Some(index) => &mut self.workspace[index].data,
+            None => &mut self.draft,
+        }
+    }
+
+    pub(super) fn selected_slot(&self) -> Option<usize> {
+        let key = self.active_workspace?;
+        if self
+            .workspace
+            .get(self.active_slot)
+            .is_some_and(|entry| entry.key == key)
+        {
+            Some(self.active_slot)
         } else {
-            entry.render_status()
+            self.workspace.iter().position(|entry| entry.key == key)
         }
     }
-    fn snapshot(&self, key: u64, config: ReviewConfig) -> WorkspaceReview {
-        WorkspaceReview {
-            key,
-            folder_id: self
-                .workspace
-                .iter()
-                .find(|entry| entry.key == key)
-                .and_then(|entry| entry.folder_id.clone()),
-            title: format!("{} × {}", self.game.white, self.game.black),
-            config,
-            game: self.game.clone(),
-            ply: self.ply,
-            flipped: self.flipped,
-            tab: self.review_tab,
-            compact_panel: self.compact_panel,
-            variations: self.variations.clone(),
-            active_variation: self.active_variation,
-            selected_candidate: self.selected_candidate,
-            selected_square: self.selected_square,
-            promotion_pending: self.promotion_pending,
-            result: self.real_result.clone(),
-            error: self.bridge_error.clone(),
-            session: self.session.clone(),
-            progress: self.real_progress,
-            live_positions: self.live_positions.clone(),
-            live_running: self.live_running,
-            live_during_review: self.live_during_review,
-            live_error: self.live_error.clone(),
-            live_key: self.live_key.clone(),
-            profile: self.profile,
-            depth: self.depth,
-            manual_time: self.manual_time,
-            parked: true,
+
+    pub(crate) fn active_review(&self) -> Option<&WorkspaceReview> {
+        self.workspace.get(self.selected_slot()?)
+    }
+
+    pub(crate) fn active_review_mut(&mut self) -> Option<&mut WorkspaceReview> {
+        let index = self.selected_slot()?;
+        self.workspace.get_mut(index)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn review_by_key(&self, key: u64) -> Option<&WorkspaceReview> {
+        self.workspace.iter().find(|entry| entry.key == key)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn review_mut_by_key(&mut self, key: u64) -> Option<&mut WorkspaceReview> {
+        self.workspace.iter_mut().find(|entry| entry.key == key)
+    }
+
+    /// Index of the entry owning bridge session `id`, if any.
+    fn session_index(&self, id: &str) -> Option<usize> {
+        self.workspace
+            .iter()
+            .position(|entry| entry.data.session.id() == Some(id))
+    }
+
+    /// Routes one envelope straight to the entry that owns its session,
+    /// whether or not that entry is active. Returns `false` when no open
+    /// review owns the session.
+    pub(crate) fn apply_review_envelope(
+        &mut self,
+        envelope: engineroom_backend::review::types::Envelope,
+    ) -> bool {
+        let Some(index) = self.session_index(&envelope.session_id) else {
+            return false;
+        };
+        let was_active = self.active_workspace == Some(self.workspace[index].key);
+        let halt = self.workspace[index].apply_envelope(envelope);
+        if halt && was_active {
+            self.playing = false;
+        }
+        true
+    }
+
+    /// Routes one lifecycle event straight to the entry that owns it.
+    pub(crate) fn apply_lifecycle(&mut self, event: crate::bridge::BridgeLifecycle) -> bool {
+        use crate::bridge::BridgeLifecycle;
+        let id = match &event {
+            BridgeLifecycle::Opened { id }
+            | BridgeLifecycle::Closed { id }
+            | BridgeLifecycle::Error { id, .. } => id,
+        };
+        let Some(index) = self.session_index(id) else {
+            return false;
+        };
+        let was_active = self.active_workspace == Some(self.workspace[index].key);
+        let entry = &mut self.workspace[index];
+        let halt = match event {
+            BridgeLifecycle::Opened { id } => {
+                entry.data.session.acquired(&id);
+                false
+            }
+            BridgeLifecycle::Closed { id } => {
+                entry.data.session.closed(&id);
+                false
+            }
+            BridgeLifecycle::Error { id, error, origin } => {
+                entry.handle_lifecycle_error(&id, &error, origin)
+            }
+        };
+        if halt && was_active {
+            self.playing = false;
+        }
+        true
+    }
+
+    /// Fatal error of the active review, falling back to the global bridge
+    /// error when no review carries one (startup/open-parse failures).
+    pub(crate) fn review_error(&self) -> Option<&String> {
+        match self.active_review() {
+            Some(entry) => entry
+                .data
+                .bridge_error
+                .as_ref()
+                .or(self.bridge_error.as_ref()),
+            None => self.bridge_error.as_ref(),
         }
     }
+
+    /// Sets the fatal error on the active review entry (or globally when
+    /// no review is active).
+    pub(crate) fn set_review_error(&mut self, error: Option<String>) {
+        if let Some(entry) = self.active_review_mut() {
+            entry.data.bridge_error = error;
+        } else {
+            self.bridge_error = error;
+        }
+    }
+
+    /// Clears the active review's fatal error (or the global bridge error).
+    pub fn clear_review_error(&mut self) {
+        self.set_review_error(None);
+    }
+
+    /// Deselects the active review by key only. The entry keeps every
+    /// field; the cheap global configure defaults (profile/depth/manual
+    /// time) follow the outgoing review, matching the values the
+    /// configure screen previously retained in `State`.
+    pub(crate) fn clear_active_review(&mut self) {
+        let settings = self
+            .active_review()
+            .map(|entry| (entry.data.profile, entry.data.depth, entry.data.manual_time));
+        if let Some((profile, depth, manual_time)) = settings {
+            self.default_profile = profile;
+            self.default_depth = depth;
+            self.default_manual_time = manual_time;
+        }
+        self.active_workspace = None;
+    }
+
     pub(crate) fn register_review(&mut self, config: ReviewConfig) {
         self.next_workspace_key = self
             .next_workspace_key
             .checked_add(1)
             .expect("workspace ID exhausted");
         let key = self.next_workspace_key;
-        // The new review stays live in `State`; pushing a hollow entry avoids
-        // deep-cloning the game/result that the first park will capture.
+        // Move the draft into its entry: ownership transfers by `take`,
+        // with no deep clone of the game or results.
+        let mut data = std::mem::take(&mut self.draft);
+        data.profile = self.default_profile;
+        data.depth = self.default_depth;
+        data.manual_time = self.default_manual_time;
+        let title = format!("{} × {}", data.game.white, data.game.black);
         self.workspace.push(WorkspaceReview {
             key,
             folder_id: None,
-            title: format!("{} × {}", self.game.white, self.game.black),
+            title,
             config,
-            game: Game::empty(),
-            ply: 0,
-            flipped: false,
-            tab: ReviewTab::Moves,
-            compact_panel: false,
-            variations: Variations::default(),
-            active_variation: None,
-            selected_candidate: 0,
-            selected_square: None,
-            promotion_pending: None,
-            result: None,
-            error: None,
-            session: Default::default(),
-            progress: None,
-            live_positions: Default::default(),
-            live_running: false,
-            live_during_review: false,
-            live_error: None,
-            live_key: None,
-            profile: self.profile,
-            depth: self.depth,
-            manual_time: self.manual_time,
-            parked: false,
+            data,
         });
         self.session_order
             .push(crate::session_style::SessionKey::Review(key));
+        self.active_slot = self.workspace.len() - 1;
         self.active_workspace = Some(key);
-    }
-    pub(super) fn park_review(&mut self) {
-        if let Some(key) = self.active_workspace
-            && let Some(index) = self.workspace.iter().position(|s| s.key == key)
-        {
-            let config = self.workspace[index].config.clone();
-            let mut snapshot = self.snapshot(key, config);
-            if self.page != Page::Review {
-                snapshot.selected_square = self.workspace[index].selected_square;
-                snapshot.promotion_pending = self.workspace[index].promotion_pending;
-            }
-            self.workspace[index] = snapshot;
-        }
-    }
-    /// Exchanges every review field between `State` and one workspace entry.
-    /// Ownership moves instead of cloning; the side that gives up its content
-    /// transiently holds the other's placeholders until the caller finishes.
-    fn swap_with_entry(&mut self, index: usize) {
-        let entry = &mut self.workspace[index];
-        std::mem::swap(&mut self.game, &mut entry.game);
-        std::mem::swap(&mut self.ply, &mut entry.ply);
-        std::mem::swap(&mut self.flipped, &mut entry.flipped);
-        std::mem::swap(&mut self.review_tab, &mut entry.tab);
-        std::mem::swap(&mut self.compact_panel, &mut entry.compact_panel);
-        std::mem::swap(&mut self.variations, &mut entry.variations);
-        std::mem::swap(&mut self.active_variation, &mut entry.active_variation);
-        std::mem::swap(&mut self.selected_candidate, &mut entry.selected_candidate);
-        std::mem::swap(&mut self.selected_square, &mut entry.selected_square);
-        std::mem::swap(&mut self.promotion_pending, &mut entry.promotion_pending);
-        std::mem::swap(&mut self.real_result, &mut entry.result);
-        std::mem::swap(&mut self.bridge_error, &mut entry.error);
-        std::mem::swap(&mut self.session, &mut entry.session);
-        std::mem::swap(&mut self.real_progress, &mut entry.progress);
-        std::mem::swap(&mut self.live_positions, &mut entry.live_positions);
-        std::mem::swap(&mut self.live_running, &mut entry.live_running);
-        std::mem::swap(&mut self.live_during_review, &mut entry.live_during_review);
-        std::mem::swap(&mut self.live_error, &mut entry.live_error);
-        std::mem::swap(&mut self.live_key, &mut entry.live_key);
-        std::mem::swap(&mut self.profile, &mut entry.profile);
-        std::mem::swap(&mut self.depth, &mut entry.depth);
-        std::mem::swap(&mut self.manual_time, &mut entry.manual_time);
-    }
-    /// Parks the active review by moving its fields into its workspace entry,
-    /// for use when another review is about to take over `State` immediately.
-    /// Unlike [`Self::park_review`] this leaves placeholders in `State`, so it
-    /// must not be used for navigation or document capture.
-    fn park_review_swap(&mut self) {
-        let Some(key) = self.active_workspace else {
-            return;
-        };
-        let Some(index) = self.workspace.iter().position(|entry| entry.key == key) else {
-            return;
-        };
-        let preserve_selection = self.page != Page::Review;
-        let (square, promotion) = (
-            self.workspace[index].selected_square,
-            self.workspace[index].promotion_pending,
-        );
-        self.swap_with_entry(index);
-        let entry = &mut self.workspace[index];
-        if preserve_selection {
-            entry.selected_square = square;
-            entry.promotion_pending = promotion;
-        }
-        entry.parked = true;
     }
     pub fn activate_review(&mut self, key: u64) {
         self.session_menu = None;
-        if !self.workspace.iter().any(|review| review.key == key) {
+        let Some(index) = self.workspace.iter().position(|review| review.key == key) else {
             return;
-        }
+        };
         if self.page == Page::Play {
             self.park_play();
         }
@@ -287,141 +536,46 @@ impl State {
         if self.active_workspace == Some(key) && self.page == Page::Review {
             return;
         }
-        if self.active_workspace == Some(key) {
-            // Already live in `State`; only the ephemeral selection may have
-            // been parked while away. A hollow entry has nothing to restore.
-            if let Some(entry) = self.workspace.iter().find(|entry| entry.key == key)
-                && entry.parked
-            {
-                self.selected_square = entry.selected_square;
-                self.promotion_pending = entry.promotion_pending;
-            }
-        } else {
-            // Move, don't clone: park the outgoing review into its entry and
-            // move the incoming review's fields into `State` by swapping.
-            self.park_review_swap();
-            let Some(index) = self.workspace.iter().position(|entry| entry.key == key) else {
-                return;
-            };
-            self.swap_with_entry(index);
-            let entry = &mut self.workspace[index];
-            // The swap can leave an older snapshot of the outgoing review
-            // in this slot. Never expose that review's session or results:
-            // default every swapped field, not just the session-bearing
-            // ones, so the hollow slot carries no stale view scalars.
-            // Only the ephemeral selection mirrors the live review, matching
-            // the parked-selection convention in `park_review`.
-            entry.game = Game::empty();
-            entry.ply = 0;
-            entry.flipped = false;
-            entry.tab = ReviewTab::default();
-            entry.compact_panel = false;
-            entry.variations.clear();
-            entry.active_variation = None;
-            entry.selected_candidate = 0;
-            entry.result = None;
-            entry.error = None;
-            entry.session = Default::default();
-            entry.progress = None;
-            entry.live_positions = Default::default();
-            entry.live_running = false;
-            entry.live_during_review = false;
-            entry.live_error = None;
-            entry.live_key = None;
-            entry.profile = self.profile;
-            entry.depth = self.depth;
-            entry.manual_time = self.manual_time;
-            entry.selected_square = self.selected_square;
-            entry.promotion_pending = self.promotion_pending;
-            entry.parked = false;
-            self.active_workspace = Some(key);
-        }
+        // Selection by key only: the incoming entry already owns its state
+        // and data, and the outgoing entry keeps its own untouched.
+        self.active_slot = index;
+        self.active_workspace = Some(key);
         self.page = Page::Review;
         self.playing = false;
         self.analysis_settings_open = false;
-        if self.session.id().is_none() && self.bridge.is_some() {
-            let Some(entry) = self.workspace.iter().find(|entry| entry.key == key) else {
-                return;
-            };
-            let config = entry.config.clone();
-            self.resume_review(config);
-        }
-    }
-    pub(super) fn restore_review_promotion(&mut self) {
-        if let Some(saved) = self
-            .workspace
-            .iter()
-            .find(|entry| Some(entry.key) == self.active_workspace)
-        {
-            self.promotion_pending = saved.promotion_pending;
-            self.selected_square = saved.selected_square;
+        let entry = &self.workspace[index];
+        if self.bridge.is_some() && entry.data.session.id().is_none() {
+            self.resume_review(entry.config.clone());
         }
     }
     fn resume_review(&mut self, mut config: ReviewConfig) {
-        config.initial_result = self.real_result.clone();
+        config.initial_result = self.data().real_result.clone();
         if let Some(bridge) = &self.bridge {
             let live_during_review = State::allows_live_during_review(bridge, &config);
-            let id = format!(
-                "workspace-{}-{}",
-                self.active_workspace.unwrap_or(0),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos()
-            );
+            let id = next_session_id();
             match bridge.open(&id, config) {
                 Ok(()) => {
-                    self.session.open(id);
-                    self.bridge_error = None;
-                    self.live_during_review = live_during_review;
-                    if self.real_result.is_none() {
-                        self.real_progress = Some((0, self.game.moves.len() + 1));
+                    let data = self.data_mut();
+                    data.session.open(id);
+                    data.bridge_error = None;
+                    data.live_during_review = live_during_review;
+                    if data.real_result.is_none() {
+                        data.real_progress = Some((0, data.game.moves.len() + 1));
                     }
                 }
                 Err(error) => {
-                    self.live_during_review = false;
-                    self.bridge_error = Some(error);
+                    let data = self.data_mut();
+                    data.live_during_review = false;
+                    data.bridge_error = Some(error);
                 }
             }
         }
     }
-    pub(super) fn with_review_session(&mut self, id: &str, f: impl FnOnce(&mut Self)) -> bool {
-        if self.active_workspace.is_some() && self.session.id() == Some(id) {
-            f(self);
-            return true;
-        }
-        let Some(index) = self.workspace.iter().position(|review| {
-            Some(review.key) != self.active_workspace && review.session.id() == Some(id)
-        }) else {
-            return false;
-        };
-        let mut saved = self.workspace.remove(index);
-        self.swap_review_event_state(&mut saved);
-        let playing = self.playing;
-        f(self);
-        self.playing = playing;
-        self.swap_review_event_state(&mut saved);
-        self.workspace.insert(index, saved);
-        true
-    }
-    fn swap_review_event_state(&mut self, saved: &mut WorkspaceReview) {
-        std::mem::swap(&mut self.session, &mut saved.session);
-        std::mem::swap(&mut self.real_result, &mut saved.result);
-        std::mem::swap(&mut self.real_progress, &mut saved.progress);
-        std::mem::swap(&mut self.bridge_error, &mut saved.error);
-        std::mem::swap(&mut self.live_positions, &mut saved.live_positions);
-        std::mem::swap(&mut self.live_running, &mut saved.live_running);
-        std::mem::swap(&mut self.live_during_review, &mut saved.live_during_review);
-        std::mem::swap(&mut self.live_error, &mut saved.live_error);
-        std::mem::swap(&mut self.live_key, &mut saved.live_key);
-        std::mem::swap(&mut self.variations, &mut saved.variations);
-        std::mem::swap(&mut self.active_variation, &mut saved.active_variation);
-    }
+    /// Retries the active review, or starts a fresh one from the draft
+    /// when no review is active.
     pub fn retry_review(&mut self) {
-        if let Some(key) = self.active_workspace
-            && let Some(saved) = self.workspace.iter().find(|s| s.key == key)
-        {
-            let config = saved.config.clone();
+        if let Some(entry) = self.active_review() {
+            let config = entry.config.clone();
             self.cancel_review();
             self.resume_review(config);
         } else {
@@ -446,21 +600,20 @@ impl State {
         let active = self.active_workspace == Some(key);
         if active {
             self.cancel_review();
-            self.active_workspace = None;
-        } else if let Some(id) = self.workspace[index].session.close()
+            self.clear_active_review();
+        } else if let Some(id) = self.workspace[index].data.session.close()
             && let Some(bridge) = &self.bridge
         {
             bridge.close(id);
         }
         self.forget_session_order(crate::session_style::SessionKey::Review(key));
         self.workspace.remove(index);
+        if index < self.active_slot {
+            self.active_slot -= 1;
+        }
         if active && original_page != Page::Review {
-            self.real_result = None;
+            self.draft = ReviewData::default();
             self.bridge_error = None;
-            self.game = Game::empty();
-            self.variations.clear();
-            self.active_variation = None;
-            self.ply = 0;
             if self.previous_page == Page::Review {
                 self.previous_page = Page::Home;
             }
@@ -470,14 +623,11 @@ impl State {
                 .workspace
                 .get(index.min(self.workspace.len().saturating_sub(1)))
             {
-                self.activate_review(next.key);
+                let next_key = next.key;
+                self.activate_review(next_key);
             } else {
-                self.real_result = None;
+                self.draft = ReviewData::default();
                 self.bridge_error = None;
-                self.game = Game::empty();
-                self.variations.clear();
-                self.active_variation = None;
-                self.ply = 0;
                 self.page = Page::Home;
             }
         }
@@ -486,64 +636,43 @@ impl State {
 
 impl WorkspaceReview {
     pub(crate) fn checkpoint_hash(&self, hash: &mut impl std::hash::Hasher) {
-        debug_assert!(self.parked, "checkpoint_hash on a hollow active entry");
         use std::hash::Hash;
-
-        (
-            self.key,
-            self.ply,
-            self.flipped,
-            self.tab as u8,
-            self.compact_panel,
-            self.active_variation,
-            self.selected_candidate,
-            self.selected_square,
-            self.promotion_pending,
-        )
-            .hash(hash);
-        (
-            self.result.is_some(),
-            self.progress,
-            self.profile as u8,
-            self.depth,
-            self.manual_time,
-        )
-            .hash(hash);
-        self.variations.revision().hash(hash);
+        self.key.hash(hash);
+        self.data.checkpoint_hash(hash);
     }
     pub(crate) fn persisted(&self) -> crate::session_store::SavedReview {
-        debug_assert!(self.parked, "persisted() on a hollow active entry");
         use crate::session_store::{ReviewView, SavedReview, SavedVariation};
         let mut config = self.config.clone();
-        config.initial_result = self.result.clone();
+        config.initial_result = self.data.real_result.clone();
         SavedReview {
             key: self.key,
             folder_id: self.folder_id.clone(),
             config,
-            resume: self.progress.is_some() && self.error.is_none(),
+            resume: self.data.real_progress.is_some() && self.data.bridge_error.is_none(),
             view: ReviewView {
-                avatar_key: self.game.avatar_key.clone(),
-                ply: self.ply,
-                flipped: self.flipped,
-                tab: self.tab,
-                compact_panel: self.compact_panel,
+                avatar_key: self.data.game.avatar_key.clone(),
+                ply: self.data.ply,
+                flipped: self.data.flipped,
+                tab: self.data.review_tab,
+                compact_panel: self.data.compact_panel,
                 variations: self
+                    .data
                     .variations
                     .iter()
                     .enumerate()
-                    .map(|(i, _)| SavedVariation::capture(&self.variations, i))
+                    .map(|(i, _)| SavedVariation::capture(&self.data.variations, i))
                     .collect(),
-                active_variation: self.active_variation,
-                selected_candidate: self.selected_candidate,
-                selected_square: self.selected_square,
-                promotion: self.promotion_pending,
-                profile: self.profile,
-                depth: self.depth,
-                manual_time: self.manual_time,
+                active_variation: self.data.active_variation,
+                selected_candidate: self.data.selected_candidate,
+                selected_square: self.data.selected_square,
+                promotion: self.data.promotion_pending,
+                profile: self.data.profile,
+                depth: self.data.depth,
+                manual_time: self.data.manual_time,
             },
         }
     }
-    pub(crate) fn restore(saved: crate::session_store::SavedReview) -> Result<Self, String> {
+    pub(crate) fn restore(mut saved: crate::session_store::SavedReview) -> Result<Self, String> {
         let mut game = crate::game::parse(&saved.config.pgn)?;
         game.avatar_key = saved.view.avatar_key.clone();
         if !(1..=128).contains(&saved.config.engine.depth) || !(1..=5).contains(&saved.config.lines)
@@ -553,9 +682,9 @@ impl WorkspaceReview {
         let result = saved
             .config
             .initial_result
-            .as_ref()
+            .take()
             .map(|result| {
-                engineroom_backend::review::repository::validate_review(result)
+                engineroom_backend::review::repository::validate_review(&result)
                     .map_err(|e| e.to_string())?;
                 if result.positions.len() != game.positions().len()
                     || result
@@ -566,7 +695,7 @@ impl WorkspaceReview {
                 {
                     return Err("Resultado salvo não corresponde ao PGN.".into());
                 }
-                Ok::<_, String>(result.clone())
+                Ok::<_, String>(result)
             })
             .transpose()?;
         if !(1..=128).contains(&saved.view.depth) || saved.view.variations.len() > 2000 {
@@ -591,29 +720,30 @@ impl WorkspaceReview {
             folder_id: saved.folder_id,
             title: format!("{} × {}", game.white, game.black),
             config: saved.config,
-            game,
-            ply,
-            flipped: saved.view.flipped,
-            tab: saved.view.tab,
-            compact_panel: saved.view.compact_panel,
-            variations,
-            active_variation,
-            selected_candidate: saved.view.selected_candidate.min(4),
-            selected_square: saved.view.selected_square.filter(|s| *s < 64),
-            promotion_pending,
-            result,
-            error: None,
-            session: Default::default(),
-            progress,
-            live_positions: Default::default(),
-            live_running: false,
-            live_during_review: false,
-            live_error: None,
-            live_key: None,
-            profile: saved.view.profile,
-            depth: saved.view.depth,
-            manual_time: saved.view.manual_time,
-            parked: true,
+            data: ReviewData {
+                game,
+                ply,
+                flipped: saved.view.flipped,
+                review_tab: saved.view.tab,
+                compact_panel: saved.view.compact_panel,
+                variations,
+                active_variation,
+                selected_candidate: saved.view.selected_candidate.min(4),
+                selected_square: saved.view.selected_square.filter(|s| *s < 64),
+                promotion_pending,
+                real_result: result,
+                real_progress: progress,
+                bridge_error: None,
+                session: Default::default(),
+                live_positions: Default::default(),
+                live_running: false,
+                live_during_review: false,
+                live_error: None,
+                live_key: None,
+                profile: saved.view.profile,
+                depth: saved.view.depth,
+                manual_time: saved.view.manual_time,
+            },
         })
     }
 }
@@ -625,57 +755,22 @@ impl State {
         for index in 0..self.workspace.len() {
             let key = self.workspace[index].key;
             let is_active = self.active_workspace == Some(key);
-            if is_active && !self.workspace[index].parked {
-                // Hollow active entry: the authoritative session/result live
-                // in `State`. Mirror the session identity (a small clone) so
-                // the entry stays consistent, and never reopen over it.
-                if self.session.id().is_some() {
-                    self.workspace[index].session = self.session.clone();
-                    self.workspace[index].progress = self.real_progress;
-                    if self.workspace[index].error != self.bridge_error {
-                        self.workspace[index].error = self.bridge_error.clone();
-                    }
-                    continue;
-                }
-                let id = format!("restored-{}-{}", key, self.clock.to_bits());
-                let mut config = self.workspace[index].config.clone();
-                config.initial_result = self.real_result.clone();
-                match bridge.open(&id, config) {
-                    Ok(()) => {
-                        self.session.open(id);
-                        self.bridge_error = None;
-                        self.workspace[index].session = self.session.clone();
-                        self.workspace[index].progress = self.real_progress;
-                        self.workspace[index].error = None;
-                    }
-                    Err(error) => {
-                        self.bridge_error = Some(error.clone());
-                        self.workspace[index].error = Some(error);
-                        self.workspace[index].progress = self.real_progress;
-                    }
-                }
-                continue;
-            }
             let entry = &mut self.workspace[index];
-            if is_active && self.session.id().is_some() {
-                entry.session = self.session.clone();
-            }
-            if entry.session.id().is_some() || (entry.progress.is_none() && !is_active) {
+            if entry.data.session.id().is_some() {
                 continue;
             }
-            let id = format!("restored-{}-{}", entry.key, self.clock.to_bits());
-            let mut config = entry.config.clone();
-            config.initial_result = entry.result.clone();
-            match bridge.open(&id, config) {
-                Ok(()) => entry.session.open(id),
-                Err(error) => {
-                    entry.error = Some(error);
-                    entry.progress = None;
-                }
+            if entry.data.real_progress.is_none() && !is_active {
+                continue;
             }
-            if is_active {
-                self.session = entry.session.clone();
-                self.bridge_error = entry.error.clone();
+            let id = next_session_id();
+            let mut config = entry.config.clone();
+            config.initial_result = entry.data.real_result.clone();
+            match bridge.open(&id, config) {
+                Ok(()) => entry.data.session.open(id),
+                Err(error) => {
+                    entry.data.bridge_error = Some(error);
+                    entry.data.real_progress = None;
+                }
             }
         }
     }
@@ -683,107 +778,179 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use crate::state::Page;
+
     #[test]
-    fn switching_reviews_swaps_ownership_and_hollows_the_active_entry() {
+    fn switching_reviews_only_changes_the_selected_key() {
         let mut state = crate::fixtures::workspace_scene();
         let first = state.workspace[0].key;
         let second = state.workspace[1].key;
         assert_eq!(state.active_workspace, Some(first));
-        // Dirty every field the hollowing must reset, so the assertions
-        // below fail if a field is ever left holding the previous review.
-        state.ply = 3;
-        state.flipped = true;
-        state.review_tab = crate::state::ReviewTab::Analysis;
-        state.compact_panel = true;
-        state.active_variation = Some(0);
-        state.selected_candidate = 2;
-        state.live_running = true;
-        state.live_error = Some("boom".into());
-        state.depth = 42;
-        state.variations.root(0, shakmaty::Chess::default());
-        state.real_progress = Some((2, 9));
-        let first_white = state.game.white.clone();
-        assert!(state.real_result.is_some());
-        // Corrupt the active entry's hollow placeholders. Switching swaps
-        // twice (park A, then swap B in), so these placeholders — not A's
-        // live values above — are what land in B's hollow slot. Only the
-        // hollowing defaults in `activate_review` clear them, which is
-        // what makes the hollow assertions below discriminating.
-        let stale = state
-            .workspace
-            .iter_mut()
-            .find(|entry| entry.key == first)
-            .expect("first entry");
-        stale.game = state.game.clone();
-        stale.ply = 99;
-        stale.flipped = true;
-        stale.tab = crate::state::ReviewTab::Analysis;
-        stale.compact_panel = true;
-        stale.variations.root(0, shakmaty::Chess::default());
-        stale.active_variation = Some(0);
-        stale.selected_candidate = 3;
-        stale.result = state.real_result.clone();
-        stale.error = Some("stale".into());
-        stale.progress = Some((1, 2));
-        stale.live_running = true;
-        stale.live_during_review = true;
-        stale.live_error = Some("stale".into());
-        stale.live_key = Some("stale-key".into());
-        stale.profile = crate::state::Profile::Deep;
-        stale.depth = 77;
-        stale.manual_time = true;
+        // Dirty the active entry through the single-entry accessors.
+        state.data_mut().ply = 3;
+        state.data_mut().flipped = true;
+        state.data_mut().review_tab = crate::state::ReviewTab::Analysis;
+        state.data_mut().compact_panel = true;
+        state.data_mut().active_variation = Some(0);
+        state.data_mut().selected_candidate = 2;
+        state.data_mut().live_running = true;
+        state.data_mut().live_error = Some("boom".into());
+        state.data_mut().depth = 42;
+        state
+            .data_mut()
+            .variations
+            .root(0, shakmaty::Chess::default());
+        state.data_mut().real_progress = Some((2, 9));
+        let first_white = state.data().game.white.clone();
+        let second_game_ptr = &state.workspace[1].data.game as *const _;
+        let order_before = state.session_order.clone();
+        assert!(state.data().real_result.is_some());
 
         state.activate_review(second);
         assert_eq!(state.active_workspace, Some(second));
-        assert_ne!(state.game.white, first_white);
-        // The active slot is hollow: no stale scalars from the first review.
-        let hollow = state
-            .workspace
-            .iter()
-            .find(|entry| entry.key == second)
-            .expect("second entry");
-        assert!(!hollow.parked);
-        assert_eq!(hollow.ply, 0);
-        assert!(!hollow.flipped);
-        assert_eq!(hollow.tab, crate::state::ReviewTab::default());
-        assert!(!hollow.compact_panel);
-        assert!(hollow.active_variation.is_none());
-        assert_eq!(hollow.selected_candidate, 0);
-        assert!(hollow.result.is_none());
-        assert!(hollow.error.is_none());
-        assert!(hollow.session.id().is_none());
-        assert!(hollow.progress.is_none());
-        assert!(hollow.live_positions.is_empty());
-        assert!(hollow.variations.is_empty());
-        assert!(hollow.live_error.is_none());
-        assert!(hollow.live_key.is_none());
-        assert!(!hollow.live_running);
-        assert!(!hollow.live_during_review);
-        assert_eq!(hollow.profile, state.profile);
-        assert_eq!(hollow.depth, state.depth);
-        assert_eq!(hollow.manual_time, state.manual_time);
-        assert!(hollow.game.moves.is_empty());
-        let parked_first = state
-            .workspace
-            .iter()
-            .find(|entry| entry.key == first)
-            .expect("first entry");
-        assert!(parked_first.parked);
-        assert_eq!(parked_first.ply, 3);
+        assert_ne!(state.data().game.white, first_white);
+        // The second entry kept its own data, in place: no swap or deep
+        // clone touched it while switching.
+        assert!(
+            std::ptr::eq(&state.workspace[1].data.game as *const _, second_game_ptr),
+            "switching must not replace the incoming entry's data"
+        );
+        assert_eq!(state.session_order, order_before, "order is preserved");
+        // The outgoing entry still owns everything written above.
+        let first_entry = state.review_by_key(first).expect("first entry");
+        assert_eq!(first_entry.data.ply, 3);
+        assert!(first_entry.data.flipped);
+        assert_eq!(
+            first_entry.data.review_tab,
+            crate::state::ReviewTab::Analysis
+        );
+        assert_eq!(first_entry.data.active_variation, Some(0));
+        assert_eq!(first_entry.data.selected_candidate, 2);
+        assert_eq!(first_entry.data.live_error.as_deref(), Some("boom"));
+        assert!(first_entry.data.compact_panel);
+        assert!(first_entry.data.live_running);
+        assert_eq!(first_entry.data.depth, 42);
+        assert_eq!(first_entry.data.variations.len(), 1);
+        assert_eq!(first_entry.data.game.white, first_white);
+        assert_eq!(first_entry.data.real_progress, Some((2, 9)));
+        assert!(first_entry.data.real_result.is_some());
+        // Render status comes straight from each entry, active or not.
+        assert_eq!(
+            state.render_status_for(state.review_by_key(first).unwrap()),
+            crate::state::RenderStatus::Complete
+        );
 
         state.activate_review(first);
-        assert_eq!(state.ply, 3);
-        assert!(state.flipped);
-        assert_eq!(state.review_tab, crate::state::ReviewTab::Analysis);
-        assert_eq!(state.active_variation, Some(0));
-        assert_eq!(state.selected_candidate, 2);
-        assert_eq!(state.live_error.as_deref(), Some("boom"));
-        assert!(state.compact_panel);
-        assert!(state.live_running);
-        assert_eq!(state.depth, 42);
-        assert_eq!(state.variations.len(), 1);
-        assert_eq!(state.game.white, first_white);
-        assert_eq!(state.real_progress, Some((2, 9)));
-        assert!(state.real_result.is_some());
+        assert_eq!(state.data().ply, 3);
+        assert!(state.data().flipped);
+        assert_eq!(state.data().review_tab, crate::state::ReviewTab::Analysis);
+        assert_eq!(state.data().active_variation, Some(0));
+        assert_eq!(state.data().selected_candidate, 2);
+        assert_eq!(state.data().live_error.as_deref(), Some("boom"));
+        assert!(state.data().compact_panel);
+        assert!(state.data().live_running);
+        assert_eq!(state.data().depth, 42);
+        assert_eq!(state.data().variations.len(), 1);
+        assert_eq!(state.data().game.white, first_white);
+        assert_eq!(state.data().real_progress, Some((2, 9)));
+        assert!(state.data().real_result.is_some());
+    }
+
+    #[test]
+    fn background_envelope_routes_to_its_entry_without_touching_the_active_review() {
+        use engineroom_backend::review::types::{Envelope, Event, Progress};
+        let mut state = crate::fixtures::workspace_scene();
+        let first = state.workspace[0].key;
+        let second = state.workspace[1].key;
+        state
+            .review_mut_by_key(first)
+            .unwrap()
+            .data
+            .session
+            .open("first".into());
+        state
+            .review_mut_by_key(second)
+            .unwrap()
+            .data
+            .session
+            .open("second".into());
+        state.review_mut_by_key(second).unwrap().data.real_progress = Some((1, 10));
+        state.activate_review(first);
+        state.playing = true;
+        let envelope = |sequence, completed| Envelope {
+            session_id: "second".into(),
+            sequence,
+            request_id: None,
+            event: Event::Progress {
+                progress: Progress {
+                    stage: "analysis".into(),
+                    completed,
+                    total: 10,
+                    current_ply: completed,
+                    phase: None,
+                    cached_positions: 0,
+                    engine_positions: completed,
+                    remaining_budget_ms: None,
+                    update: None,
+                },
+            },
+        };
+        // Out-of-order sequences are still rejected per entry.
+        assert!(state.apply_review_envelope(envelope(2, 6)));
+        assert!(state.apply_review_envelope(envelope(1, 2)));
+        assert_eq!(
+            state.review_by_key(second).unwrap().data.real_progress,
+            Some((6, 10))
+        );
+        assert_eq!(state.active_workspace, Some(first));
+        assert_eq!(
+            state.review_by_key(first).unwrap().data.real_progress,
+            state.data().real_progress
+        );
+        assert!(state.playing, "background progress must not halt playback");
+        // An unknown session routes nowhere.
+        assert!(!state.apply_review_envelope(Envelope {
+            session_id: "unknown".into(),
+            sequence: 1,
+            request_id: None,
+            event: Event::Warning {
+                error: engineroom_backend::review::types::ReviewError::new(
+                    engineroom_backend::review::types::ReviewErrorCode::Persistence,
+                    "test",
+                    "x",
+                ),
+            },
+        }));
+    }
+
+    #[test]
+    fn active_entry_persists_directly() {
+        let mut state = crate::fixtures::workspace_scene();
+        let first = state.active_workspace.expect("fixture review");
+        state.data_mut().ply = 5;
+        let doc = state.workspace_document();
+        let saved = doc
+            .reviews
+            .iter()
+            .find(|review| review.key == first)
+            .expect("saved active review");
+        assert_eq!(saved.view.ply, 5);
+        assert_eq!(doc.active_review, Some(first));
+    }
+
+    #[test]
+    fn background_signature_tracks_each_entry() {
+        let mut state = crate::fixtures::workspace_scene();
+        let second = state.workspace[1].key;
+        let before = state.workspace_signature();
+        let original_ply = state.review_by_key(second).unwrap().data.ply;
+        state.review_mut_by_key(second).unwrap().data.ply = original_ply + 1;
+        assert_ne!(before, state.workspace_signature());
+        state.review_mut_by_key(second).unwrap().data.ply = original_ply;
+        assert_eq!(before, state.workspace_signature());
+        state.activate_review(second);
+        state.data_mut().ply = original_ply + 1;
+        assert_ne!(before, state.workspace_signature());
+        assert_eq!(state.page, Page::Review);
     }
 }

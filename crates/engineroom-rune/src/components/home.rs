@@ -583,7 +583,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
 }
 
 pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
-    let selection = match s.profile {
+    let selection = match s.profile() {
         Profile::Fast => 0,
         Profile::Deep => 1,
         Profile::Manual => 2,
@@ -592,7 +592,7 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
         .width(None)
         .label("Perfil de análise")
         .on_pick(|s: &mut State, index, _| {
-            s.profile = match index {
+            *s.profile_mut() = match index {
                 0 => Profile::Fast,
                 1 => Profile::Deep,
                 _ => Profile::Manual,
@@ -600,7 +600,7 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
         })
         .build(k)
         .key("profile");
-    let description = match s.profile {
+    let description = match s.profile() {
         Profile::Fast => "Análise automática mais rápida, com menos tempo dedicado às posições.",
         Profile::Deep => {
             "Análise automática mais detalhada, que dedica mais tempo às posições críticas."
@@ -611,7 +611,7 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
         .gap(20.0)
         .child(profiles)
         .child(ui::label(
-            match s.profile {
+            match s.profile() {
                 Profile::Fast => "Uma visão geral, mais rápida",
                 Profile::Deep => "Mais atenção aos momentos críticos",
                 Profile::Manual => "Ajustes para sua análise",
@@ -620,16 +620,19 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
             k.c.text_base,
         ))
         .child(ui::label(description, 13.0, k.c.text_muted).wrap().w_full());
-    if s.profile == Profile::Manual {
+    if s.profile() == Profile::Manual {
         settings = settings.child(ui::rule(k)).child(
-            SegmentedControl::new(&["Profundidade", "Tempo"], Some(usize::from(s.manual_time)))
-                .width(None)
-                .label("Limite por posição")
-                .on_pick(|s: &mut State, index, _| s.manual_time = index == 1)
-                .build(k)
-                .key("manual-limit"),
+            SegmentedControl::new(
+                &["Profundidade", "Tempo"],
+                Some(usize::from(s.manual_time())),
+            )
+            .width(None)
+            .label("Limite por posição")
+            .on_pick(|s: &mut State, index, _| *s.manual_time_mut() = index == 1)
+            .build(k)
+            .key("manual-limit"),
         );
-        if s.manual_time {
+        if s.manual_time() {
             settings = settings.child(ui::setting(
                 "Tempo por posição",
                 &format!("{} segundos", s.preferences.search_seconds),
@@ -647,14 +650,14 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
         } else {
             settings = settings.child(ui::setting(
                 "Profundidade",
-                &format!("{} níveis", s.depth),
+                &format!("{} níveis", s.depth()),
                 ui::integer_slider::<State>(
                     "depth",
                     "Profundidade",
-                    s.depth,
+                    s.depth(),
                     (12, 30, "níveis"),
-                    |s| (s.depth as f32 - 12.0) / 18.0,
-                    |s, v| s.depth = (12.0 + v * 18.0).round() as usize,
+                    |s| (s.depth() as f32 - 12.0) / 18.0,
+                    |s, v| *s.depth_mut() = (12.0 + v * 18.0).round() as usize,
                     k,
                 ),
                 k,
@@ -690,7 +693,7 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
                     .gap(10.0)
                     .child(
                         ui::label(
-                            format!("{} × {}", s.game.white, s.game.black),
+                            format!("{} × {}", s.game().white, s.game().black),
                             18.0,
                             k.c.text_base,
                         )
@@ -699,7 +702,11 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
                     )
                     .child(
                         ui::label(
-                            format!("{}  ·  {} meios-lances", s.game.event, s.game.moves.len()),
+                            format!(
+                                "{}  ·  {} meios-lances",
+                                s.game().event,
+                                s.game().moves.len()
+                            ),
                             12.0,
                             k.c.text_muted,
                         )

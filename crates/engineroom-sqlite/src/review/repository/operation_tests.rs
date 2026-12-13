@@ -441,3 +441,26 @@ async fn legacy_cache_row_keeps_all_uci_tokens_and_exact_json() {
     drop(repo);
     std::fs::remove_file(path).unwrap();
 }
+
+#[tokio::test]
+async fn library_port_reports_file_size_and_propagates_open_failures() {
+    use engineroom_application::db::history::Library;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.db");
+    let repo = SqliteRepository::new(path.clone());
+    let library: &dyn Library = &repo;
+    let page = library.list_games(10, None).await.unwrap();
+    assert_eq!(page.total, 0);
+    assert!(library.review_config(1).await.unwrap().is_none());
+    let stats = library.storage_stats().await.unwrap();
+    assert_eq!(stats.db_bytes, std::fs::metadata(&path).unwrap().len());
+    assert!(stats.db_bytes > 0);
+    library.clear_games().await.unwrap();
+    library.clear_cache().await.unwrap();
+
+    let invalid = SqliteRepository::new(dir.path().to_owned());
+    let library: &dyn Library = &invalid;
+    assert!(library.list_games(10, None).await.is_err());
+    assert!(library.storage_stats().await.is_err());
+}

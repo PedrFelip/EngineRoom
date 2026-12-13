@@ -325,14 +325,9 @@ fn display_groups<'a>(
     plays: &'a [PlaySession],
     presentation: &'a SessionPresentation,
     order: &[SessionKey],
-    active_status: Option<(u64, RenderStatus)>,
 ) -> Vec<SessionGroup<'a>> {
-    // The active review's entry is hollow; its packed status comes from the
-    // live `State` fields, every other entry packs its own parked status.
-    let status_for = |entry: &WorkspaceReview| match active_status {
-        Some((key, status)) if key == entry.key => status,
-        _ => entry.render_status(),
-    };
+    // Every entry packs its own status straight from its data, active or not.
+    let status_for = |entry: &WorkspaceReview| entry.render_status();
     debug_assert!(workspace.windows(2).all(|pair| pair[0].key < pair[1].key));
     let mut groups: Vec<SessionGroup<'a>> = presentation
         .folders
@@ -455,15 +450,11 @@ fn play_slot(plays: &[PlaySession], key: u64) -> Option<usize> {
 
 impl State {
     pub fn session_groups(&self) -> Vec<SessionGroup<'_>> {
-        let active_status = self
-            .active_workspace
-            .map(|key| (key, self.live_render_status()));
         display_groups(
             &self.workspace,
             &self.play.sessions,
             &self.preferences.sessions,
             &self.session_order,
-            active_status,
         )
     }
 

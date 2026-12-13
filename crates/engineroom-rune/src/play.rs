@@ -67,6 +67,19 @@ pub struct Play {
     pub request: u64,
     pub thinking: bool,
     pub error: Option<String>,
+    /// Live board orientation for the active match; parked into its
+    /// `PlaySession` by `save_play`, mirroring `promotion`.
+    pub flipped: bool,
+    /// Live square selection for the active match. Session-local like
+    /// `flipped`; never shared with the review entries.
+    pub selected_square: Option<usize>,
+    /// Pending promotion choice for the active match (see `PlaySession`).
+    pub promotion_pending: Option<(usize, usize)>,
+    /// Play never explores review variations; kept so the shared board
+    /// accessors resolve uniformly by page.
+    pub active_variation: Option<usize>,
+    /// Whether the side panel shows the compact move list on the Play page.
+    pub compact_panel: bool,
 }
 impl Default for Play {
     fn default() -> Self {
@@ -87,6 +100,11 @@ impl Default for Play {
             request: 0,
             thinking: false,
             error: None,
+            flipped: false,
+            selected_square: None,
+            promotion_pending: None,
+            active_variation: None,
+            compact_panel: false,
         }
     }
 }

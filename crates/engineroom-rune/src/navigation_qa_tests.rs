@@ -39,7 +39,7 @@ fn settings_round_trip_preserves_review_and_import_draft() {
     assert_eq!(rt.state.page, Page::Settings);
     tap(&mut rt, "settings-close");
     assert_eq!(rt.state.page, Page::Review);
-    assert_eq!(rt.state.ply, 16);
+    assert_eq!(rt.state.ply(), 16);
     tap(&mut rt, "home-nav");
     assert_eq!(rt.state.pgn.text, draft);
 }
@@ -79,8 +79,8 @@ fn history_filter_input_does_not_navigate_review() {
     assert_eq!(rt.state.page, Page::History);
     assert_eq!(rt.state.history_filter.text, "f");
     tap(&mut rt, "session-1");
-    assert_eq!(rt.state.ply, 16);
-    assert!(!rt.state.flipped);
+    assert_eq!(rt.state.ply(), 16);
+    assert!(!rt.state.flipped());
 }
 
 struct UnusedEngine;

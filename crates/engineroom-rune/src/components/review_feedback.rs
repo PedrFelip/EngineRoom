@@ -35,13 +35,13 @@ pub fn current(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
             "Feedback desativado nas configurações da revisão."
         } else if ply == 0 {
             "Selecione um lance para ver o feedback."
-        } else if s.live_error.is_some() {
+        } else if s.live_error().is_some() {
             "Feedback indisponível para esta posição."
-        } else if s.active_variation.is_some() && !s.preferences.live_engine {
+        } else if s.active_variation().is_some() && !s.preferences.live_engine {
             "Ative Linhas para analisar este lance."
-        } else if s.active_variation.is_some() && s.playing {
+        } else if s.active_variation().is_some() && s.playing {
             "Feedback disponível ao pausar e selecionar o lance."
-        } else if s.active_variation.is_some() && s.live_running {
+        } else if s.active_variation().is_some() && s.live_running() {
             "Analisando o lance…"
         } else {
             "Feedback ainda não disponível."
@@ -51,21 +51,21 @@ pub fn current(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
     let Some(class) = frame.classification() else {
         return ui::label("Feedback indisponível", 12.0, k.c.text_muted);
     };
-    let move_name = match s.active_variation {
-        Some(i) => s.variations[i]
+    let move_name = match s.active_variation() {
+        Some(i) => s.variations()[i]
             .cursor
             .checked_sub(1)
-            .map(|j| s.variations.node(i, j + 1).san.as_str())
+            .map(|j| s.variations().node(i, j + 1).san.as_str())
             .or_else(|| {
-                s.game
+                s.game()
                     .moves
-                    .get(s.variations[i].root_ply.checked_sub(1)?)
+                    .get(s.variations()[i].root_ply.checked_sub(1)?)
                     .map(String::as_str)
             }),
         None => s
-            .game
+            .game()
             .moves
-            .get(s.ply.saturating_sub(1))
+            .get(s.ply().saturating_sub(1))
             .map(String::as_str),
     }
     .unwrap_or("—");
@@ -89,11 +89,11 @@ pub fn current(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
                     14.0,
                     k.c.text_base,
                 ))
-                .children(s.active_variation.is_none().then(|| {
+                .children(s.active_variation().is_none().then(|| {
                     ui::label(
                         format!(
                             "Perda de avaliação: {:.2} peões",
-                            s.real_result
+                            s.real_result()
                                 .as_ref()
                                 .and_then(|r| r.moves.iter().find(|m| m.played.ply == ply))
                                 .map_or(0.0, |m| m.cp_loss / 100.0)

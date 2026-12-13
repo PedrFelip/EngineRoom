@@ -37,21 +37,21 @@ fn imports_configures_reviews_and_returns_to_the_draft() {
     tap(&mut rt, "continue");
     assert_eq!(rt.state.page, Page::Configure);
     tap(&mut rt, "profile/segment2");
-    assert_eq!(rt.state.profile, state::Profile::Manual);
+    assert_eq!(rt.state.profile(), state::Profile::Manual);
     tap(&mut rt, "start-review");
-    rt.state.real_result = Some(fixtures::result());
+    *rt.state.real_result_mut() = Some(fixtures::result());
     rt.state.bridge_error = None;
     rt.invalidate();
     rt.frame(0.0);
     assert_eq!(rt.state.page, Page::Review);
     tap(&mut rt, "next");
-    assert_eq!(rt.state.ply, 1);
+    assert_eq!(rt.state.ply(), 1);
     tap(&mut rt, "move-16");
-    assert_eq!(rt.state.ply, 16);
+    assert_eq!(rt.state.ply(), 16);
     tap(&mut rt, "flip");
-    assert!(rt.state.flipped);
+    assert!(rt.state.flipped());
     tap(&mut rt, "review-tabs/segment2");
-    assert_eq!(rt.state.review_tab, state::ReviewTab::Summary);
+    assert_eq!(rt.state.review_tab(), state::ReviewTab::Summary);
     tap(&mut rt, "home-nav");
     assert_eq!(rt.state.pgn.text, game::DEMO_PGN);
 }
@@ -185,7 +185,7 @@ fn resizing_reflows_the_board_without_resetting_navigation() {
                 "wide layout keeps the inspector alongside"
             );
         }
-        assert_eq!(rt.state.ply, 16, "resizing preserves the selected move");
+        assert_eq!(rt.state.ply(), 16, "resizing preserves the selected move");
     }
 }
 
@@ -215,7 +215,7 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
     tap(&mut rt, "session-1");
     let original_positions = rt
         .state
-        .real_result
+        .real_result()
         .as_ref()
         .expect("fixture result")
         .positions
@@ -251,11 +251,11 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
             let mut first_board = None;
             let mut first_score_y = None;
             for case in cases {
-                rt.state.flipped = flipped;
-                rt.state.real_progress = None;
-                rt.state.live_running = false;
+                *rt.state.flipped_mut() = flipped;
+                *rt.state.real_progress_mut() = None;
+                *rt.state.live_running_mut() = false;
                 {
-                    let result = rt.state.real_result.as_mut().expect("fixture result");
+                    let result = rt.state.real_result_mut().as_mut().expect("fixture result");
                     match case {
                         Case::Scored { cp, preliminary } => {
                             let mut position = original.clone();
@@ -270,7 +270,7 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
                         }
                         Case::Loading => {
                             result.positions.remove(0);
-                            rt.state.real_progress = Some((1, 17));
+                            *rt.state.real_progress_mut() = Some((1, 17));
                         }
                         Case::Unavailable => {
                             result.positions.remove(0);
@@ -379,12 +379,12 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
                     Case::Unavailable => assert_eq!(visible_status, "indisponível"),
                 }
                 rt.state
-                    .real_result
+                    .real_result_mut()
                     .as_mut()
                     .expect("fixture result")
                     .positions = original_positions.clone();
-                rt.state.real_progress = None;
-                rt.state.live_running = false;
+                *rt.state.real_progress_mut() = None;
+                *rt.state.live_running_mut() = false;
             }
         }
     }
@@ -397,7 +397,7 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
     ] {
         rt.state.go_to(ply);
         for flipped in [false, true] {
-            rt.state.flipped = flipped;
+            *rt.state.flipped_mut() = flipped;
             rt.invalidate();
             rt.frame(0.0);
             let tree = rt.accessibility_json();
@@ -413,7 +413,7 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
 fn board_lines_follow_toggle_and_variation_feedback_is_visible() {
     let mut rt = runtime();
     rt.state.page = Page::Review;
-    rt.state.review_tab = state::ReviewTab::Moves;
+    *rt.state.review_tab_mut() = state::ReviewTab::Moves;
     rt.invalidate();
     rt.frame(0.0);
     assert!(
@@ -429,8 +429,8 @@ fn board_lines_follow_toggle_and_variation_feedback_is_visible() {
     rt.state.preferences.live_engine = true;
     rt.state.click_square(52);
     rt.state.click_square(36);
-    let i = rt.state.active_variation.unwrap();
-    rt.state.variations.set_class(
+    let i = rt.state.active_variation().unwrap();
+    rt.state.variations_mut().set_class(
         i,
         1,
         Some(engineroom_backend::review::types::Classification::Bom),
@@ -455,7 +455,11 @@ fn analyzed_feedback_graph_and_critical_navigation_are_interactive() {
     assert!(rt.presented("move-feedback").is_some());
     tap(&mut rt, "review-tabs/segment2");
     tap(&mut rt, "evaluation-graph");
-    assert_eq!(rt.state.ply, 8, "chart click selects the midpoint position");
+    assert_eq!(
+        rt.state.ply(),
+        8,
+        "chart click selects the midpoint position"
+    );
     rt.key(rune::KeyEvent {
         key: rune::Key::Right,
         mods: rune::Mods {
@@ -467,10 +471,11 @@ fn analyzed_feedback_graph_and_critical_navigation_are_interactive() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(
-        rt.state.ply, 11,
+        rt.state.ply(),
+        11,
         "Shift+Right finds the next critical analyzed move"
     );
-    rt.state.real_result = None;
+    *rt.state.real_result_mut() = None;
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.presented("move-feedback").is_none());
@@ -480,25 +485,28 @@ fn candidates_play_legal_variations_without_changing_the_mainline() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
     tap(&mut rt, "move-8");
-    let original = rt.state.game.board(8);
+    let original = rt.state.game().board(8);
     tap(&mut rt, "review-tabs/segment1");
     tap(&mut rt, "candidate-1");
-    assert_eq!(rt.state.selected_candidate, 1);
+    assert_eq!(rt.state.selected_candidate(), 1);
     tap(&mut rt, "explore-line");
-    assert!(rt.state.active_variation.is_some());
+    assert!(rt.state.active_variation().is_some());
     for _ in 0..240 {
         rt.frame(1.0 / 60.0);
     }
     let i = rt
         .state
-        .active_variation
+        .active_variation()
         .expect("candidate creates a variation");
-    assert_eq!(rt.state.variations[i].cursor, rt.state.variations[i].len());
+    assert_eq!(
+        rt.state.variations()[i].cursor,
+        rt.state.variations()[i].len()
+    );
     assert!(!rt.state.playing);
-    assert_eq!(rt.state.game.board(8), original);
+    assert_eq!(rt.state.game().board(8), original);
     tap(&mut rt, "return-mainline");
-    assert!(rt.state.active_variation.is_none());
-    assert_eq!(rt.state.ply, 8);
+    assert!(rt.state.active_variation().is_none());
+    assert_eq!(rt.state.ply(), 8);
 }
 #[test]
 fn board_moves_create_a_legal_branch_and_reject_illegal_destinations() {
@@ -506,12 +514,15 @@ fn board_moves_create_a_legal_branch_and_reject_illegal_destinations() {
     tap(&mut rt, "session-1");
     tap(&mut rt, "square-g1");
     tap(&mut rt, "square-f5");
-    assert!(rt.state.active_variation.is_none(), "illegal move rejected");
+    assert!(
+        rt.state.active_variation().is_none(),
+        "illegal move rejected"
+    );
     tap(&mut rt, "square-g1");
     tap(&mut rt, "square-f3");
-    assert!(rt.state.active_variation.is_some());
+    assert!(rt.state.active_variation().is_some());
     assert_eq!(crate::variation::board(rt.state.position())[45], 'N');
-    assert_eq!(rt.state.game.board(0)[62], 'N', "mainline unchanged");
+    assert_eq!(rt.state.game().board(0)[62], 'N', "mainline unchanged");
     tap(&mut rt, "previous");
     assert_eq!(crate::variation::board(rt.state.position())[62], 'N');
 }
@@ -522,18 +533,18 @@ fn variation_moves_navigate_directly_and_restore_their_origin() {
     tap(&mut rt, "move-8");
     tap(&mut rt, "review-tabs/segment1");
     tap(&mut rt, "explore-line");
-    let index = rt.state.active_variation.expect("candidate variation");
-    assert!(rt.state.variations[index].len() > 0);
+    let index = rt.state.active_variation().expect("candidate variation");
+    assert!(rt.state.variations()[index].len() > 0);
     tap(&mut rt, "review-tabs/segment0");
     tap(&mut rt, "move-2");
     tap(&mut rt, "variation-0-move-1");
-    assert_eq!(rt.state.active_variation, Some(index));
-    assert_eq!(rt.state.variations[index].cursor, 1);
-    assert_eq!(rt.state.ply, 8);
+    assert_eq!(rt.state.active_variation(), Some(index));
+    assert_eq!(rt.state.variations()[index].cursor, 1);
+    assert_eq!(rt.state.ply(), 8);
     assert!(!rt.state.playing);
     tap(&mut rt, "return-mainline");
-    assert_eq!(rt.state.ply, 8);
-    assert_eq!(rt.state.active_variation, None);
+    assert_eq!(rt.state.ply(), 8);
+    assert_eq!(rt.state.active_variation(), None);
 }
 #[test]
 fn branching_from_variation_preserves_the_original_continuation() {
@@ -545,17 +556,17 @@ fn branching_from_variation_preserves_the_original_continuation() {
     state.previous();
     state.click_square(10); // c7
     state.click_square(26); // c5
-    assert_eq!(state.variations.len(), 2);
-    assert_eq!(state.variations.san(0), ["e4", "e5"]);
-    assert_eq!(state.variations.san(1), ["e4", "c5"]);
-    assert_eq!(state.variations[1].branch_from, Some((0, 1)));
-    assert_eq!(state.active_variation, Some(1));
-    state.selected_square = Some(0);
+    assert_eq!(state.variations().len(), 2);
+    assert_eq!(state.variations().san(0), ["e4", "e5"]);
+    assert_eq!(state.variations().san(1), ["e4", "c5"]);
+    assert_eq!(state.variations()[1].branch_from, Some((0, 1)));
+    assert_eq!(state.active_variation(), Some(1));
+    *state.selected_square_mut() = Some(0);
     state.first();
-    assert_eq!(state.selected_square, None);
-    assert_eq!(state.variations[1].cursor, 1);
+    assert_eq!(state.selected_square(), None);
+    assert_eq!(state.variations()[1].cursor, 1);
     assert_eq!(state.visible_variation_cursor(), Some((0, 1)));
-    state.variations.set_class(
+    state.variations_mut().set_class(
         0,
         1,
         Some(engineroom_backend::review::types::Classification::Bom),
@@ -565,28 +576,28 @@ fn branching_from_variation_preserves_the_original_continuation() {
         Some(crate::review_data::Classification::Good)
     );
     state.previous();
-    assert_eq!(state.active_variation, Some(0));
-    assert_eq!(state.variations[0].cursor, 0);
+    assert_eq!(state.active_variation(), Some(0));
+    assert_eq!(state.variations()[0].cursor, 0);
     state.go_to_variation(1, 0);
-    state.selected_square = Some(0);
+    *state.selected_square_mut() = Some(0);
     state.last();
-    assert_eq!(state.selected_square, None);
+    assert_eq!(state.selected_square(), None);
 }
 #[test]
 fn playback_waits_for_feedback_but_manual_navigation_remains_available() {
     let mut state = State::fixture();
     state.click_square(52);
     state.click_square(36);
-    let i = state.active_variation.unwrap();
+    let i = state.active_variation().unwrap();
     state.first();
     state.playing = true;
     state.next_step = 0.0;
-    state.live_running = true;
+    *state.live_running_mut() = true;
     state.preferences.live_engine = true;
     assert!(!state.tick(1.0));
-    assert_eq!(state.variations[i].cursor, 0);
+    assert_eq!(state.variations()[i].cursor, 0);
     state.next();
-    assert_eq!(state.variations[i].cursor, 1);
+    assert_eq!(state.variations()[i].cursor, 1);
     assert!(!state.playing);
 }
 #[test]
@@ -618,7 +629,7 @@ fn board_squares_accept_keyboard_activation() {
         });
         rt.frame(1.0 / 60.0);
     }
-    assert_eq!(rt.state.variations.san(0), ["e4"]);
+    assert_eq!(rt.state.variations().san(0), ["e4"]);
 }
 #[test]
 fn board_drag_still_creates_a_variation() {
@@ -630,7 +641,7 @@ fn board_drag_still_creates_a_variation() {
     rt.pointer_move(to.0, to.1);
     rt.pointer_up(to.0, to.1);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.variations.san(0), ["e4"]);
+    assert_eq!(rt.state.variations().san(0), ["e4"]);
 }
 #[test]
 fn promotion_choice_preserves_all_legal_options_and_cancel_is_safe() {
@@ -641,40 +652,40 @@ fn promotion_choice_preserves_all_legal_options_and_cancel_is_safe() {
         (shakmaty::Role::Knight, "a8=N"),
     ] {
         let mut state = State::fixture();
-        state.game =
+        *state.game_mut() =
             game::parse("[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *")
                 .unwrap();
         state.go_to(0);
-        state.variations.clear();
+        state.variations_mut().clear();
         state.click_square(8);
         state.click_square(0);
-        assert_eq!(state.promotion_pending, Some((8, 0)));
-        assert!(state.variations.is_empty());
+        assert_eq!(state.promotion_pending(), Some((8, 0)));
+        assert!(state.variations().is_empty());
         state.promote(role);
-        assert_eq!(state.variations.san(0), [notation]);
-        assert_eq!(state.promotion_pending, None);
+        assert_eq!(state.variations().san(0), [notation]);
+        assert_eq!(state.promotion_pending(), None);
     }
     let mut state = State::fixture();
-    state.promotion_pending = Some((8, 0));
+    *state.promotion_pending_mut() = Some((8, 0));
     state.go_to(0);
-    assert_eq!(state.promotion_pending, None);
+    assert_eq!(state.promotion_pending(), None);
 }
 #[test]
 fn promotion_dialog_applies_selected_piece() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
-    rt.state.game =
+    *rt.state.game_mut() =
         game::parse("[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *")
             .unwrap();
     rt.state.go_to(0);
-    rt.state.variations.clear();
+    rt.state.variations_mut().clear();
     rt.state.click_square(8);
     rt.state.click_square(0);
     rt.invalidate();
     rt.frame(0.0);
     tap(&mut rt, "promote-Cavalo");
-    assert_eq!(rt.state.variations.san(0), ["a8=N"]);
-    assert_eq!(rt.state.promotion_pending, None);
+    assert_eq!(rt.state.variations().san(0), ["a8=N"]);
+    assert_eq!(rt.state.promotion_pending(), None);
 }
 #[test]
 fn review_settings_and_analysis_states_work() {
@@ -686,13 +697,13 @@ fn review_settings_and_analysis_states_work() {
     tap(&mut rt, "dialog-lines/segment2");
     assert_eq!(rt.state.preferences.lines, 3);
     tap(&mut rt, "close");
-    rt.state.real_result = None;
-    rt.state.real_progress = Some((2, 17));
+    *rt.state.real_result_mut() = None;
+    *rt.state.real_progress_mut() = Some((2, 17));
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.presented("analysis-progress").is_some());
     tap(&mut rt, "cancel-analysis");
-    assert!(rt.state.real_progress.is_none());
+    assert!(rt.state.real_progress().is_none());
     rt.state.bridge_error = Some("Falha de teste".into());
     rt.invalidate();
     rt.frame(0.0);
@@ -712,7 +723,7 @@ fn focus_layout_and_sidebar_toggle_keep_navigation_intact() {
     assert!(rt.presented("review-inspector").is_none());
     tap(&mut rt, "focus-board");
     assert!(rt.state.review_sidebar.is_open());
-    assert_eq!(rt.state.ply, 11);
+    assert_eq!(rt.state.ply(), 11);
 }
 
 #[test]
@@ -792,7 +803,7 @@ fn right_sidebar_shortcut_is_scoped_and_independent() {
     tap(&mut rt, "session-1");
     tap(&mut rt, "move-11");
     tap(&mut rt, "review-tabs/segment1");
-    let orientation = rt.state.flipped;
+    let orientation = rt.state.flipped();
     for opened in [false, true, false, true] {
         rt.key(toggle_review_key());
         rt.frame(1.0);
@@ -801,9 +812,9 @@ fn right_sidebar_shortcut_is_scoped_and_independent() {
             rt.state.sidebar.is_open(),
             "right shortcut must leave left sidebar open"
         );
-        assert_eq!(rt.state.ply, 11);
-        assert_eq!(rt.state.review_tab, state::ReviewTab::Analysis);
-        assert_eq!(rt.state.flipped, orientation);
+        assert_eq!(rt.state.ply(), 11);
+        assert_eq!(rt.state.review_tab(), state::ReviewTab::Analysis);
+        assert_eq!(rt.state.flipped(), orientation);
     }
     let mut shifted = toggle_review_key();
     shifted.mods.shift = true;
@@ -844,7 +855,7 @@ fn right_sidebar_width_survives_visibility_and_navigation() {
     rt.invalidate();
     rt.frame(0.0);
     tap(&mut rt, "review-sidebar-grip");
-    let ply = rt.state.ply;
+    let ply = rt.state.ply();
     rt.key(rune::KeyEvent {
         key: rune::Key::Left,
         mods: Default::default(),
@@ -852,7 +863,8 @@ fn right_sidebar_width_survives_visibility_and_navigation() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.review_sidebar.width(), 384.0);
     assert_eq!(
-        rt.state.ply, ply,
+        rt.state.ply(),
+        ply,
         "resizing the sidebar must not navigate the game"
     );
 }
@@ -867,17 +879,17 @@ fn toggling_review_panels_keeps_the_active_variation() {
     rt.state.playing = false;
     let active = rt
         .state
-        .active_variation
+        .active_variation()
         .expect("candidate creates a branch");
-    let cursor = rt.state.variations[active].cursor;
-    let moves = rt.state.variations.san(active);
+    let cursor = rt.state.variations()[active].cursor;
+    let moves = rt.state.variations().san(active);
     for _ in 0..2 {
         rt.key(toggle_review_key());
         rt.frame(1.0);
-        assert_eq!(rt.state.active_variation, Some(active));
-        assert_eq!(rt.state.variations[active].cursor, cursor);
-        assert_eq!(rt.state.variations.san(active), moves);
-        assert_eq!(rt.state.review_tab, state::ReviewTab::Analysis);
+        assert_eq!(rt.state.active_variation(), Some(active));
+        assert_eq!(rt.state.variations()[active].cursor, cursor);
+        assert_eq!(rt.state.variations().san(active), moves);
+        assert_eq!(rt.state.review_tab(), state::ReviewTab::Analysis);
     }
 }
 
@@ -1070,8 +1082,8 @@ fn history_clear_confirmation_is_dismissed_by_navigation() {
 #[test]
 fn production_starts_without_sample_or_synthetic_analysis() {
     let state = State::default();
-    assert!(state.game.moves.is_empty());
-    assert!(state.real_result.is_none());
+    assert!(state.game().moves.is_empty());
+    assert!(state.real_result().is_none());
     assert!(state.workspace.is_empty());
     assert!(state.candidates().is_empty());
 }
@@ -1083,7 +1095,7 @@ fn workspace_switch_restores_board_variations_and_result_without_losing_other_re
     state.go_to(8);
     state.explore_candidate();
     state.playing = false;
-    let variations = state.variations.len();
+    let variations = state.variations().len();
     state.page = Page::Review;
     state.navigate(Page::Home);
     state.pgn.replace_text("1. d4 d5 2. c4 e6 *");
@@ -1092,21 +1104,21 @@ fn workspace_switch_restores_board_variations_and_result_without_losing_other_re
     let second = state.active_workspace.unwrap();
     assert_ne!(first, second);
     state.go_to(3);
-    state.flipped = true;
+    *state.flipped_mut() = true;
     state.activate_review(first);
-    assert_eq!(state.ply, 8);
-    assert_eq!(state.variations.len(), variations);
-    assert!(state.real_result.is_some());
-    assert!(!state.flipped);
+    assert_eq!(state.ply(), 8);
+    assert_eq!(state.variations().len(), variations);
+    assert!(state.real_result().is_some());
+    assert!(!state.flipped());
     state.activate_review(second);
-    assert_eq!(state.ply, 3);
-    assert!(state.flipped);
-    assert_eq!(state.game.moves.len(), 4);
+    assert_eq!(state.ply(), 3);
+    assert!(state.flipped());
+    assert_eq!(state.game().moves.len(), 4);
     state.close_review(first);
     assert_eq!(state.active_workspace, Some(second));
     state.close_review(second);
     assert!(state.workspace.is_empty());
-    assert!(state.real_result.is_none());
+    assert!(state.real_result().is_none());
     assert_eq!(state.page, Page::Home);
 }
 
@@ -1187,7 +1199,7 @@ fn board_navigation_is_compact_and_disables_boundary_actions() {
         assert!(button.rect[2] >= 32.0 && button.rect[3] >= 32.0);
     }
     tap(&mut rt, "last");
-    assert_eq!(rt.state.ply, rt.state.game.moves.len());
+    assert_eq!(rt.state.ply(), rt.state.game().moves.len());
     assert!(
         !rt.elements()
             .iter()
@@ -1214,17 +1226,17 @@ fn compact_review_keeps_board_navigation_and_tools_inside_the_viewport() {
     let panel = rt.presented("review-inspector").unwrap().0;
     assert!(panel[3] >= 200.0 && panel[1] + panel[3] <= 560.0);
     tap(&mut rt, "next");
-    assert_eq!(rt.state.ply, 1);
+    assert_eq!(rt.state.ply(), 1);
     rt.key(toggle_review_key());
     rt.frame(1.0);
     assert!(rt.presented("chessboard").is_some());
     rt.key(toggle_review_key());
     rt.frame(1.0);
-    assert_eq!(rt.state.review_tab, state::ReviewTab::Analysis);
+    assert_eq!(rt.state.review_tab(), state::ReviewTab::Analysis);
     assert!(rt.presented("review-inspector").is_some());
     tap(&mut rt, "compact-review-tabs/segment0");
     assert!(rt.presented("chessboard").is_some());
-    assert_eq!(rt.state.ply, 1);
+    assert_eq!(rt.state.ply(), 1);
 }
 
 #[test]
@@ -1238,30 +1250,34 @@ fn review_shortcuts_work_from_inspector_and_respect_dialogs() {
     };
     rt.key(key(rune::Key::Right));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.ply, 1, "arrow moves the board with a tab focused");
-    assert_eq!(rt.state.review_tab, state::ReviewTab::Summary);
+    assert_eq!(
+        rt.state.ply(),
+        1,
+        "arrow moves the board with a tab focused"
+    );
+    assert_eq!(rt.state.review_tab(), state::ReviewTab::Summary);
     tap(&mut rt, "evaluation-graph");
     rt.key(key(rune::Key::Left));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.ply, 7, "graph focus moves exactly one position");
+    assert_eq!(rt.state.ply(), 7, "graph focus moves exactly one position");
     rt.key(key(rune::Key::Text("f".into())));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.flipped, "F flips while the inspector has focus");
+    assert!(rt.state.flipped(), "F flips while the inspector has focus");
     rt.key(key(rune::Key::Home));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.ply, 0);
+    assert_eq!(rt.state.ply(), 0);
     rt.key(key(rune::Key::End));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.ply, rt.state.game.moves.len());
+    assert_eq!(rt.state.ply(), rt.state.game().moves.len());
     tap(&mut rt, "review-settings");
     assert!(rt.state.analysis_settings_open);
-    let ply = rt.state.ply;
+    let ply = rt.state.ply();
     rt.key(key(rune::Key::Left));
     rt.frame(1.0 / 60.0);
     rt.key(key(rune::Key::Text("f".into())));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.ply, ply, "dialog retains keyboard ownership");
-    assert!(rt.state.flipped);
+    assert_eq!(rt.state.ply(), ply, "dialog retains keyboard ownership");
+    assert!(rt.state.flipped());
 }
 
 #[test]
@@ -1354,8 +1370,8 @@ fn text_file_drop_accepts_extension_and_rejects_other_formats() {
 fn analysis_glare_only_animates_while_running_and_motion_is_enabled() {
     let mut rt = runtime();
     rt.state.page = Page::Review;
-    rt.state.real_result = None;
-    rt.state.real_progress = Some((3, 17));
+    *rt.state.real_result_mut() = None;
+    *rt.state.real_progress_mut() = Some((3, 17));
     rt.invalidate();
     rt.frame(0.0);
     assert!(
@@ -1372,7 +1388,7 @@ fn analysis_glare_only_animates_while_running_and_motion_is_enabled() {
     );
 
     rt.state.preferences.reduced_motion = false;
-    rt.state.real_progress = None;
+    *rt.state.real_progress_mut() = None;
     rt.invalidate();
     rt.frame(0.0);
     assert!(
@@ -1384,7 +1400,7 @@ fn analysis_glare_only_animates_while_running_and_motion_is_enabled() {
 #[test]
 fn board_candidate_roots_match_playable_lines() {
     let mut state = State::fixture();
-    for ply in 0..=state.game.moves.len() {
+    for ply in 0..=state.game().moves.len() {
         state.go_to(ply);
         let expected: Vec<_> = state
             .candidates()
@@ -1415,7 +1431,7 @@ fn plays_stockfish_and_opens_the_completed_game_for_review_at_minimum_size() {
     tap(&mut rt, "play-nav");
     tap(&mut rt, "play-color/segment1");
     tap(&mut rt, "play-start");
-    assert!(rt.state.flipped);
+    assert!(rt.state.flipped());
     assert!(
         !rt.state.play_can_move(),
         "Stockfish opens when human chooses black"
@@ -1433,7 +1449,7 @@ fn plays_stockfish_and_opens_the_completed_game_for_review_at_minimum_size() {
     tap(&mut rt, "play-resign");
     tap(&mut rt, "play-analyze");
     assert_eq!(rt.state.page, Page::Configure);
-    assert_eq!(rt.state.game.moves, ["e4"]);
+    assert_eq!(rt.state.game().moves, ["e4"]);
     assert!(rt.state.pgn.text.contains("[BlackElo \"1500\"]"));
     assert!(rt.find("start-review").is_some());
 }
@@ -1733,7 +1749,7 @@ fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
     let mut state = State::fixture();
     state.go_to(0);
     state.preferences.lines = 2;
-    let lines = &mut state.real_result.as_mut().unwrap().positions[0].lines;
+    let lines = &mut state.real_result_mut().as_mut().unwrap().positions[0].lines;
     lines[0].pv = ["e2e4", "e7e5", "g1f3"]
         .map(|s| s.parse().unwrap())
         .to_vec();
@@ -1741,7 +1757,7 @@ fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
         .map(|s| s.parse().unwrap())
         .to_vec();
     for selected in 0..2 {
-        state.selected_candidate = selected;
+        *state.selected_candidate_mut() = selected;
         let preview = state.candidate_previews();
         assert_eq!(preview.len(), 2);
         assert_eq!(preview[1 - selected].moves.len(), 1);
@@ -1752,6 +1768,6 @@ fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
         }
     }
     state.explore_candidate();
-    assert_eq!(state.variations.san(0), ["d4", "d5"]);
-    assert_eq!(state.variations[0].cursor, 0);
+    assert_eq!(state.variations().san(0), ["d4", "d5"]);
+    assert_eq!(state.variations()[0].cursor, 0);
 }

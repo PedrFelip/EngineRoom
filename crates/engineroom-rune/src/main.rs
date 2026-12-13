@@ -113,7 +113,7 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
         || s.analysis_settings_open
         || s.folder_editor.is_some()
         || s.session_drag.is_some()
-        || s.promotion_pending.is_some()
+        || s.promotion_pending().is_some()
         || key.mods.ctrl
         || key.mods.alt
         || key.mods.logo
@@ -130,7 +130,7 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
         rune::Key::End if !key.mods.shift => s.last(),
         rune::Key::Text(text) if !key.mods.shift && text.eq_ignore_ascii_case("f") => {
             if !tx.key_repeat() {
-                s.flipped = !s.flipped;
+                *s.flipped_mut() = !s.flipped();
             }
         }
         _ => return false,
@@ -148,12 +148,13 @@ fn reveal_move(s: &State, tx: &mut rune::Tx) {
         });
         return;
     }
-    let key = match s.visible_variation_cursor() {
+    let data = s.data();
+    let key = match data.visible_variation_cursor() {
         Some((i, cursor)) if cursor > 0 => {
             format!("variation-{i}-move-{cursor}")
         }
-        Some((i, _)) => format!("branches-{}", s.variations[i].root_ply),
-        None if s.ply > 0 => format!("move-{}", s.ply),
+        Some((i, _)) => format!("branches-{}", data.variations[i].root_ply),
+        None if data.ply > 0 => format!("move-{}", data.ply),
         None => "move-list".to_string(),
     };
     tx.scroll_into_view(key);
@@ -233,7 +234,7 @@ fn spec() -> AppSpec<State> {
                 s.pgn.replace_text("1. d4 d5 2. c4 e6 *");
                 s.prepare();
                 s.start_review();
-                s.bridge_error = None;
+                s.clear_review_error();
                 let keys: Vec<u64> = s.workspace.iter().map(|e| e.key).collect();
                 for (index, key) in keys.into_iter().enumerate() {
                     let color = match index % 3 {
@@ -358,7 +359,7 @@ fn spec() -> AppSpec<State> {
             ("configure-deep", |s| {
                 s.load_fixture();
                 s.prepare();
-                s.profile = Profile::Deep;
+                *s.profile_mut() = Profile::Deep;
             }),
             ("review", |s| {
                 *s = State::fixture();
@@ -372,36 +373,45 @@ fn spec() -> AppSpec<State> {
             ("review-mate", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.real_result.as_mut().expect("fixture result").positions[0].cp = 99_997;
+                s.data_mut()
+                    .real_result
+                    .as_mut()
+                    .expect("fixture result")
+                    .positions[0]
+                    .cp = 99_997;
             }),
             ("review-flipped", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.flipped = true;
+                s.data_mut().flipped = true;
             }),
             ("review-preliminary", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.real_result.as_mut().expect("fixture result").positions[0].search =
-                    Some(engineroom_backend::review::types::Search {
-                        purpose: "playback".into(),
-                        movetime_ms: 500,
-                        multipv: 1,
-                    });
+                s.data_mut()
+                    .real_result
+                    .as_mut()
+                    .expect("fixture result")
+                    .positions[0]
+                    .search = Some(engineroom_backend::review::types::Search {
+                    purpose: "playback".into(),
+                    movetime_ms: 500,
+                    multipv: 1,
+                });
             }),
             ("review-loading", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.real_result = None;
-                s.real_progress = Some((5, 17));
+                s.data_mut().real_result = None;
+                s.data_mut().real_progress = Some((5, 17));
             }),
             ("review-variation-feedback", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
                 s.click_square(52);
                 s.click_square(36);
-                if let Some(i) = s.active_variation {
-                    s.variations.set_class(
+                if let Some(i) = s.data().active_variation {
+                    s.data_mut().variations.set_class(
                         i,
                         1,
                         Some(engineroom_backend::review::types::Classification::Bom),
@@ -411,7 +421,7 @@ fn spec() -> AppSpec<State> {
             ("review-avatars", |s| {
                 *s = State::fixture();
                 s.fixture_avatars();
-                s.game.white = "Jogador de brancas com nome muito longo".into();
+                s.game_mut().white = "Jogador de brancas com nome muito longo".into();
                 s.page = Page::Review;
             }),
             ("review-light", |s| {
@@ -445,7 +455,7 @@ fn spec() -> AppSpec<State> {
             }),
             ("review-promotion", |s| {
                 *s = State::fixture();
-                s.game = game::parse(
+                s.data_mut().game = game::parse(
                     "[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *",
                 )
                 .expect("promotion fixture");
@@ -457,27 +467,27 @@ fn spec() -> AppSpec<State> {
             ("opening", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.ply = s.game.moves.len();
+                s.data_mut().ply = s.game().moves.len();
             }),
             ("summary", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.ply = s.game.moves.len();
-                s.review_tab = state::ReviewTab::Summary;
+                s.data_mut().ply = s.game().moves.len();
+                s.data_mut().review_tab = state::ReviewTab::Summary;
             }),
             ("demo-analysis", |s| {
                 *s = State::fixture();
-                s.compact_panel = true;
+                s.data_mut().compact_panel = true;
                 s.page = Page::Review;
                 s.go_to(8);
-                s.review_tab = state::ReviewTab::Analysis;
+                s.data_mut().review_tab = state::ReviewTab::Analysis;
             }),
             ("demo-summary", |s| {
                 *s = State::fixture();
-                s.compact_panel = true;
+                s.data_mut().compact_panel = true;
                 s.page = Page::Review;
                 s.go_to(11);
-                s.review_tab = state::ReviewTab::Summary;
+                s.data_mut().review_tab = state::ReviewTab::Summary;
             }),
             ("demo-collapsed", |s| {
                 *s = State::fixture();
@@ -489,27 +499,27 @@ fn spec() -> AppSpec<State> {
                 *s = State::fixture();
                 s.page = Page::Review;
                 let pgn = format!("{} *", "Nf3 Nf6 Ng1 Ng8 ".repeat(50));
-                s.game = game::parse(&pgn).expect("long headless game is legal");
-                s.real_result = None;
+                s.data_mut().game = game::parse(&pgn).expect("long headless game is legal");
+                s.data_mut().real_result = None;
             }),
             ("demo-progress", |s| {
                 *s = State::fixture();
-                s.compact_panel = true;
+                s.data_mut().compact_panel = true;
                 s.page = Page::Review;
-                s.real_result = None;
-                s.real_progress = Some((10, 17));
+                s.data_mut().real_result = None;
+                s.data_mut().real_progress = Some((10, 17));
             }),
             ("demo-error", |s| {
                 *s = State::fixture();
-                s.compact_panel = true;
+                s.data_mut().compact_panel = true;
                 s.page = Page::Review;
-                s.real_result = None;
-                s.bridge_error = Some("É necessário tentar novamente.".into());
+                s.data_mut().real_result = None;
+                s.set_review_error(Some("É necessário tentar novamente.".into()));
             }),
             ("preview", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.real_result = None;
+                s.data_mut().real_result = None;
             }),
             ("home-search-error", |s| {
                 s.import_source = ImportSource::ChessCom;
@@ -596,7 +606,7 @@ fn spec() -> AppSpec<State> {
             ("manual", |s| {
                 s.load_fixture();
                 s.prepare();
-                s.profile = state::Profile::Manual;
+                *s.profile_mut() = state::Profile::Manual;
             }),
             ("settings", |s| s.open_settings()),
             ("settings-update", |s| {
@@ -642,10 +652,12 @@ fn spec() -> AppSpec<State> {
             }
         }),
         poll: Some(|s, now, tx| {
-            let before = (
-                s.active_variation,
-                s.active_variation.map(|i| s.variations[i].cursor),
-            );
+            let cursor = |s: &State| {
+                let data = s.data();
+                data.active_variation
+                    .map(|i| (i, data.variations[i].cursor))
+            };
+            let before = cursor(s);
             let changed =
                 s.poll_startup(now, tx) | s.tick(now) | s.poll_bridge() | s.updater.poll(tx);
             if s.history_focus_after_delete {
@@ -656,10 +668,7 @@ fn spec() -> AppSpec<State> {
                 s.review_blur_focus_after_enter = false;
                 tx.blur();
             }
-            let after = (
-                s.active_variation,
-                s.active_variation.map(|i| s.variations[i].cursor),
-            );
+            let after = cursor(s);
             if before != after {
                 reveal_move(s, tx);
             }
@@ -688,7 +697,7 @@ fn spec() -> AppSpec<State> {
             {
                 if !s.analysis_settings_open
                     && s.folder_editor.is_none()
-                    && s.promotion_pending.is_none()
+                    && s.promotion_pending().is_none()
                     && !tx.key_repeat()
                 {
                     s.review_sidebar.toggle();
@@ -747,6 +756,8 @@ mod analysis_lookup_bench;
 mod perf_headless;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod workspace_bench;
 
 #[cfg(test)]
 mod navigation_qa_tests;

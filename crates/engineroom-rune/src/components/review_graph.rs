@@ -232,13 +232,13 @@ fn evaluation_from(
         };
     }
     let Some(analysis) = analysis else {
-        return if s.real_progress.is_some() || s.live_running {
+        return if s.real_progress().is_some() || s.live_running() {
             Evaluation::Loading
         } else {
             Evaluation::Unavailable
         };
     };
-    let preliminary = s.real_progress.is_some()
+    let preliminary = s.real_progress().is_some()
         || analysis
             .search
             .as_ref()
@@ -316,8 +316,8 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     let track_w = W - PAD * 2.0;
     let track_h = size - PAD * 2.0;
     let white_h = track_h * value.clamp(0.0, 100.0) / 100.0;
-    let white_top = if s.flipped { 0.0 } else { track_h - white_h };
-    let marker_top = if s.flipped {
+    let white_top = if s.flipped() { 0.0 } else { track_h - white_h };
+    let marker_top = if s.flipped() {
         white_h - 1.0
     } else {
         track_h - white_h - 1.0
@@ -397,13 +397,13 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
 pub fn chart(s: &State, k: &Kit) -> El {
     const W: f32 = 320.0;
     const H: f32 = 124.0;
-    let count = s.game.moves.len();
+    let count = s.game().moves.len();
     let points: Vec<[f32; 2]> = (0..=count)
         .map(|i| {
             [
                 i as f32 / count.max(1) as f32 * W,
                 H * (1.0 - {
-                    s.real_result
+                    s.real_result()
                         .as_ref()
                         .and_then(|r| r.positions.get(i))
                         .map_or(50.0, |p| p.win_pct as f32)
@@ -429,11 +429,11 @@ pub fn chart(s: &State, k: &Kit) -> El {
     } else {
         black_line.alpha(0.12)
     };
-    let x = s.ply as f32 / count.max(1) as f32 * W;
+    let x = s.ply() as f32 / count.max(1) as f32 * W;
     let pct = {
-        s.real_result
+        s.real_result()
             .as_ref()
-            .and_then(|r| r.positions.get(s.ply))
+            .and_then(|r| r.positions.get(s.ply()))
             .map_or(50.0, |p| p.win_pct as f32)
     };
     let y = H * (1.0 - pct / 100.0);
@@ -515,9 +515,9 @@ pub fn chart(s: &State, k: &Kit) -> El {
                 )
                 .child(ui::mono(
                     {
-                        s.real_result
+                        s.real_result()
                             .as_ref()
-                            .and_then(|r| r.positions.get(s.ply))
+                            .and_then(|r| r.positions.get(s.ply()))
                             .map_or_else(|| "—".into(), |p| score(white_cp(&p.fen, p.cp)))
                     },
                     13.0,
@@ -528,7 +528,7 @@ pub fn chart(s: &State, k: &Kit) -> El {
             el().key("evaluation-graph")
                 .role("slider")
                 .label("Gráfico de avaliação · selecione um lance")
-                .range_value(s.ply as f64, 0.0, count as f64)
+                .range_value(s.ply() as f64, 0.0, count as f64)
                 .range_step(1.0)
                 .focusable(true)
                 .w_full()
@@ -539,16 +539,17 @@ pub fn chart(s: &State, k: &Kit) -> El {
                 .shape(shape)
                 .on_step(|s: &mut State, steps, tx| {
                     s.go_to(
-                        (s.ply as i64 + steps as i64).clamp(0, s.game.moves.len() as i64) as usize,
+                        (s.ply() as i64 + steps as i64).clamp(0, s.game().moves.len() as i64)
+                            as usize,
                     );
                     crate::reveal_move(s, tx);
                 })
                 .on_drag(|s: &mut State, d, tx| {
                     if matches!(d.phase, Phase::Down | Phase::Move) {
                         s.go_to(
-                            (d.x / d.w.max(1.0) * s.game.moves.len() as f32)
+                            (d.x / d.w.max(1.0) * s.game().moves.len() as f32)
                                 .round()
-                                .clamp(0.0, s.game.moves.len() as f32)
+                                .clamp(0.0, s.game().moves.len() as f32)
                                 as usize,
                         );
                         crate::reveal_move(s, tx);
