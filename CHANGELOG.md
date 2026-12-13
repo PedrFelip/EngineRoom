@@ -1,5 +1,20 @@
 # Changelog
 
+## [3.2.3](https://github.com/PedrFelip/EngineRoom/compare/v3.2.2...v3.2.3) (2026-12-13)
+
+
+### Correções
+
+* **import:** informa partidas ignoradas sem interromper a paginação ([495acad](https://github.com/PedrFelip/EngineRoom/commit/495acad36df315b9cb78e556db28be501d9798b0))
+* **import:** pagina o histórico do Chess.com sem alertas de limite ([7e50e7d](https://github.com/PedrFelip/EngineRoom/commit/7e50e7d0b91e2e8689bc26c99bc5cbac83de8f65))
+* **import:** pagina o histórico do Chess.com sem alertas de limite ([a512db5](https://github.com/PedrFelip/EngineRoom/commit/a512db5f4d5078c1f37d47de11b4e7cd0aeda129))
+
+
+### Desempenho
+
+* otimiza a troca de sessões e isola o runtime de análise no backend ([66b78df](https://github.com/PedrFelip/EngineRoom/commit/66b78df389430fce8e7d4ea803584ed97941244a))
+* promove a troca de sessões e a importação do Chess.com para main ([9c25115](https://github.com/PedrFelip/EngineRoom/commit/9c2511577179297bac9c881e48c60aac7c1d23d8))
+
 ## [3.2.2](https://github.com/PedrFelip/EngineRoom/compare/v3.2.1...v3.2.2) (2026-12-13)
 
 
