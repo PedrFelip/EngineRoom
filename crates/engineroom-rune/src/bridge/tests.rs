@@ -132,15 +132,15 @@ fn data_bridge_with_engine(
 ) -> (Bridge, Arc<SqliteRepository>, mpsc::Receiver<()>) {
     let repo = Arc::new(SqliteRepository::new(db.clone()));
     let (tx, rx) = mpsc::channel();
+    let history: Arc<dyn Library> = repo.clone();
     let bridge = Bridge::with_data_ports(
         factory,
         repo.clone(),
-        Some(repo.clone()),
+        Some(history),
         Arc::new(move || {
             let _ = tx.send(());
         }),
         Arc::new(FakeImports),
-        Some(db),
         None,
         SchedulerMode::Pipeline,
     )
@@ -246,12 +246,10 @@ fn storage_stats_reports_database_file_and_clears_data() {
         .collect();
     let reviewed = core::build(&game, &raw).expect("valid review");
     bridge
-        .runtime
         .block_on(repo.save(&saved, &reviewed))
         .expect("save game");
     let cached = core::terminal_raw(&core::fen(&shakmaty::Chess::default()), 25);
     bridge
-        .runtime
         .block_on(repo.put(&[cached], Mode::Depth, 1, 1))
         .expect("cache position");
 
@@ -262,7 +260,6 @@ fn storage_stats_reports_database_file_and_clears_data() {
     assert!(stats.games_bytes > 0, "games table size was not reported");
 
     let id = bridge
-        .runtime
         .block_on(repo.list_games(10, None))
         .expect("list saved games")
         .games[0]
@@ -286,7 +283,6 @@ fn storage_stats_reports_database_file_and_clears_data() {
     assert_eq!(page.total, 0);
 
     bridge
-        .runtime
         .block_on(repo.save(&saved, &reviewed))
         .expect("save game again");
     bridge.clear_history().expect("clear history");
@@ -296,7 +292,7 @@ fn storage_stats_reports_database_file_and_clears_data() {
     assert!(page.games.is_empty(), "cleared history still listed");
     assert_eq!(page.total, 0);
 
-    bridge.runtime.block_on(repo.drain());
+    bridge.block_on(repo.drain());
     drop(bridge);
     drop(repo);
     std::fs::remove_dir_all(dir).expect("remove temp dir");
@@ -357,7 +353,7 @@ fn list_games_paginates_through_real_sqlite() {
     assert_eq!(page.total, 100);
     assert_eq!(page.games.len(), 100);
 
-    bridge.runtime.block_on(repo.drain());
+    bridge.block_on(repo.drain());
     drop(bridge);
     drop(repo);
     std::fs::remove_dir_all(dir).expect("remove temp dir");
@@ -512,8 +508,8 @@ fn close_during_stalled_initial_review_is_not_blocked_by_live_cancel() {
     state.bridge = Some(bridge);
     state.pgn.replace_text("1. e4 e5 *");
     state.prepare();
-    state.profile = crate::state::Profile::Manual;
-    state.depth = 3;
+    *state.profile_mut() = crate::state::Profile::Manual;
+    *state.depth_mut() = 3;
     state.start_review();
 
     // Wait until the initial review has acquired the stalled engine, so no
@@ -528,7 +524,7 @@ fn close_during_stalled_initial_review_is_not_blocked_by_live_cancel() {
     // which parks the single bridge actor behind the unfinished review.
     state.poll_bridge();
     assert!(
-        state.real_result.is_none(),
+        state.real_result().is_none(),
         "initial review must still be in progress"
     );
 
@@ -573,8 +569,8 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     state.bridge = Some(bridge);
     state.pgn.replace_text("1. e4 e5 *");
     state.prepare();
-    state.profile = crate::state::Profile::Manual;
-    state.depth = 3;
+    *state.profile_mut() = crate::state::Profile::Manual;
+    *state.depth_mut() = 3;
     state.preferences.search_seconds = 1;
     state.preferences.lines = 2;
     state.preferences.threads_auto = false;
@@ -582,12 +578,12 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     state.preferences.hash_mb = 16;
     state.start_review();
     let deadline = Instant::now() + Duration::from_secs(40);
-    while state.real_result.is_none() {
+    while state.real_result().is_none() {
         state.poll_bridge();
         assert!(
-            state.bridge_error.is_none(),
+            state.review_error().is_none(),
             "review failed: {:?}",
-            state.bridge_error
+            state.review_error()
         );
         assert!(Instant::now() < deadline, "review timed out");
         let _ = wake.recv_timeout(Duration::from_millis(100));
@@ -598,18 +594,18 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     );
     state.click_square(52); // e2
     state.click_square(36); // e4
-    assert!(state.active_variation.is_some());
-    while state.displayed_classification().is_none() || state.live_positions.is_empty() {
+    assert!(state.active_variation().is_some());
+    while state.displayed_classification().is_none() || state.live_positions().is_empty() {
         state.poll_bridge();
         assert!(
-            state.bridge_error.is_none(),
+            state.review_error().is_none(),
             "review failed: {:?}",
-            state.bridge_error
+            state.review_error()
         );
         assert!(
-            state.live_error.is_none(),
+            state.live_error().is_none(),
             "live analysis failed: {:?}",
-            state.live_error
+            state.live_error()
         );
         assert!(
             Instant::now() < deadline,
@@ -624,19 +620,19 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     assert!(state.displayed_classification().is_some());
     state.preferences.live_engine = false;
     state.poll_bridge();
-    assert!(!state.live_running);
+    assert!(!state.live_running());
     state.go_to(1);
     state.preferences.live_engine = true;
     state.poll_bridge();
     state.go_to(2);
     state.poll_bridge();
     let latest_fen = core::fen(state.position());
-    while !state.live_positions.contains_key(&latest_fen) {
+    while !state.live_positions().contains_key(&latest_fen) {
         state.poll_bridge();
         assert!(
-            state.live_error.is_none(),
+            state.live_error().is_none(),
             "latest search failed: {:?}",
-            state.live_error
+            state.live_error()
         );
         assert!(
             Instant::now() < deadline,
@@ -736,10 +732,9 @@ fn real_stockfish_bridge_completion_live_cancel_and_reopen() {
             .iter()
             .any(|e| matches!(e, BridgeLifecycle::Closed { id } if id == "real"))
     });
-    let games = b.runtime.block_on(repo.list_games(10, None)).unwrap();
+    let games = b.block_on(repo.list_games(10, None)).unwrap();
     assert!(!games.games.is_empty(), "completed game not saved");
     let saved = b
-        .runtime
         .block_on(repo.review_config(games.games[0].id))
         .unwrap()
         .unwrap();
@@ -849,7 +844,6 @@ fn import_bridge_search_cancel_and_replace() {
         }),
         Arc::new(FakeImports),
         None,
-        None,
         SchedulerMode::Pipeline,
     )
     .expect("test bridge");
@@ -896,12 +890,12 @@ fn chess_selection_uses_the_result_pgn() {
     state.select_chesscom(0);
     assert_eq!(state.pgn.text, "1. e4 e5 *");
     assert_eq!(
-        state.game.avatar_key,
+        state.game().avatar_key,
         Some(crate::avatar::game_key("1. e4 e5 *"))
     );
     assert_eq!(state.page, crate::state::Page::Configure);
     state.prepare();
-    assert!(state.game.avatar_key.is_none());
+    assert!(state.game().avatar_key.is_none());
 }
 
 struct PagedImports;
@@ -934,7 +928,6 @@ fn chess_controller_fetches_next_page() {
             let _ = tx.send(());
         }),
         Arc::new(PagedImports),
-        None,
         None,
         SchedulerMode::Pipeline,
     )
@@ -986,20 +979,20 @@ fn real_stockfish_workspace_switch_during_analysis_preserves_completed_review() 
     let (b, wake) = bridge(Arc::new(NativeEngineFactory::new(engine)), repo);
     let mut state = State::default();
     state.bridge = Some(b);
-    state.profile = Profile::Manual;
-    state.depth = 3;
+    *state.profile_mut() = Profile::Manual;
+    *state.depth_mut() = 3;
     state.pgn.replace_text("1. e4 e5 *");
     state.prepare();
     state.start_review();
     let deadline = Instant::now() + Duration::from_secs(20);
-    while state.real_result.is_none() {
+    while state.real_result().is_none() {
         state.poll_bridge();
         assert!(
-            state.bridge_error.is_none(),
+            state.review_error().is_none(),
             "analysis error: {:?}",
-            state.bridge_error
+            state.review_error()
         );
-        if state.real_result.is_some() {
+        if state.real_result().is_some() {
             break;
         }
         wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -1007,19 +1000,19 @@ fn real_stockfish_workspace_switch_during_analysis_preserves_completed_review() 
     }
     let first = state.active_workspace.unwrap();
     state.go_to(2);
-    state.flipped = true;
+    *state.flipped_mut() = true;
     state.navigate(Page::Home);
     state.pgn.replace_text("1. d4 d5 2. c4 e6 *");
     state.prepare();
-    state.depth = 30;
+    *state.depth_mut() = 30;
     state.start_review();
     let second = state.active_workspace.unwrap();
     assert_ne!(first, second);
     state.activate_review(first);
-    assert_eq!(state.game.moves.len(), 2);
-    assert_eq!(state.ply, 2);
-    assert!(state.flipped);
-    assert_eq!(state.real_result.as_ref().unwrap().positions.len(), 3);
+    assert_eq!(state.game().moves.len(), 2);
+    assert_eq!(state.ply(), 2);
+    assert!(state.flipped());
+    assert_eq!(state.real_result().as_ref().unwrap().positions.len(), 3);
     // Drop drains the queued open/close replacement, any live search, and history save.
     drop(state);
     std::fs::remove_dir_all(dir).unwrap();
@@ -1275,7 +1268,6 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
         .bridge
         .as_ref()
         .expect("bridge")
-        .runtime
         .block_on(repo.save(&saved, &reviewed))
         .expect("save game");
     rt.state.history_cursor = Some(engineroom_backend::db::games::GameCursor {

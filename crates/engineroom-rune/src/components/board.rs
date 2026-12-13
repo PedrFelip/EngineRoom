@@ -13,14 +13,14 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     // The board palette stays constant across themes, so its markers do too.
     let move_ink = rune::color::hex("#292722").unwrap();
     let square_size = size / 8.0;
-    let pieces = if s.page == crate::state::Page::Play || s.active_variation.is_some() {
+    let pieces = if s.page == crate::state::Page::Play || s.active_variation().is_some() {
         variation::board(s.position())
     } else {
-        s.game.board(s.ply)
+        s.game().board(s.ply())
     };
     let last = frame.last_move();
     let mut targets = [false; 64];
-    if let Some(source) = s.selected_square {
+    if let Some(source) = s.selected_square() {
         for m in s.position().legal_moves() {
             if m.from().is_some_and(|from| from.to_usize() ^ 56 == source) {
                 targets[review_data::squares(m).1] = true;
@@ -35,7 +35,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     for rank in 0..8 {
         let mut line = row().h(square_size);
         for file in 0..8 {
-            let index = if s.flipped {
+            let index = if s.flipped() {
                 63 - rank * 8 - file
             } else {
                 rank * 8 + file
@@ -97,7 +97,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 .key(format!("square-{square}"))
                 .label(format!(
                     "{square} {piece_name}{}{}",
-                    if s.selected_square == Some(index) {
+                    if s.selected_square() == Some(index) {
                         ", selecionada"
                     } else {
                         ""
@@ -129,7 +129,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                         if (0..8).contains(&to_file) && (0..8).contains(&to_rank) {
                             let target = to_rank as usize * 8 + to_file as usize;
                             s.click_square(index);
-                            s.click_square(if s.flipped { 63 - target } else { target });
+                            s.click_square(if s.flipped() { 63 - target } else { target });
                             crate::reveal_move(s, tx);
                         }
                     }
@@ -138,7 +138,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             if last.is_some_and(|(from, to)| from == index || to == index) {
                 tile = tile.fill(oklch(0.75, 0.11, 92.0));
             }
-            if s.selected_square == Some(index) {
+            if s.selected_square() == Some(index) {
                 tile = tile.border(3.0, move_ink);
             }
             if targets[index] && piece_icon.is_some() {
@@ -213,7 +213,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             let color = arrow_color.alpha(opacities[i]);
             let (from, to) = review_data::squares(m);
             let center = |index: usize| {
-                let index = if s.flipped { 63 - index } else { index };
+                let index = if s.flipped() { 63 - index } else { index };
                 [
                     (index % 8) as f32 * square_size + square_size / 2.0,
                     (index / 8) as f32 * square_size + square_size / 2.0,
@@ -271,7 +271,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         .gap(7.0)
         .child(board)
         .child((0..8).fold(row().w(size), |line, file| {
-            let file = if s.flipped { 7 - file } else { file };
+            let file = if s.flipped() { 7 - file } else { file };
             line.child(el().w(square_size).center().child(label(
                 ((b'a' + file) as char).to_string(),
                 10.0,

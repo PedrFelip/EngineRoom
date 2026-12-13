@@ -1,5 +1,10 @@
 //! UCI diagnostic using the same exclusive engine factory as review sessions.
-use engineroom_backend::review::engine::{self, Cancellation, EngineFactory};
+//!
+//! The probe itself lives in `engineroom_backend::runtime::probe`; this
+//! module keeps the observable [`Status`] used by the settings screen and
+//! re-exports `run` for existing callers.
+#[cfg(test)]
+use engineroom_backend::review::engine::{Cancellation, EngineFactory};
 
 /// Observable diagnostic state for the settings screen.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -12,26 +17,15 @@ pub enum Status {
 }
 
 /// Acquires the review lease, checks UCI readiness, and waits for process teardown.
+///
+/// Retained for callers/tests that probe outside the backend runtime;
+/// production probes run through `Backend::start_probe`.
+#[cfg(test)]
 pub async fn run(
     factory: &dyn EngineFactory,
     cancel: &Cancellation,
 ) -> Result<Option<String>, String> {
-    let mut port = factory
-        .acquire(cancel)
-        .await
-        .map_err(|error| error.to_string())?;
-    let result = async {
-        let lines = engine::ask(port.as_mut(), "uci", "uciok", 10_000, cancel).await?;
-        engine::ask(port.as_mut(), "isready", "readyok", 10_000, cancel).await?;
-        Ok::<_, engineroom_backend::review::types::ReviewError>(
-            lines
-                .iter()
-                .find_map(|line| line.strip_prefix("id name ").map(str::to_owned)),
-        )
-    }
-    .await;
-    port.shutdown().await;
-    result.map_err(|error| error.to_string())
+    engineroom_backend::runtime::probe::run(factory, cancel).await
 }
 
 #[cfg(test)]

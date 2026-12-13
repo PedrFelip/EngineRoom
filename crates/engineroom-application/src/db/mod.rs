@@ -1,3 +1,4 @@
-//! Analysis mode shared by the review core, engine probes and persistence.
+//! Shared persistence contracts and analysis mode.
 
+pub mod history;
 pub mod mode;

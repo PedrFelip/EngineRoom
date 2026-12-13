@@ -22,41 +22,7 @@ pub struct NewGame {
     pub review_json: String,
 }
 
-/// Linha da lista da home: metadados sem o peso do pgn/review_json.
-#[derive(Debug, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GameSummary {
-    pub id: i64,
-    pub white: String,
-    pub black: String,
-    pub result: String,
-    pub plies: u32,
-    pub engine_tier: String,
-    pub mode: Mode,
-    pub analysis_kind: String,
-    pub depth: u32,
-    pub multipv: u32,
-    pub accuracy_white: f64,
-    pub accuracy_black: f64,
-    pub created_at: String,
-}
-
-/// Cursor composto para a ordem `(created_at DESC, id DESC)` do histórico.
-#[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GameCursor {
-    pub created_at: String,
-    pub id: i64,
-}
-
-/// Página leve do histórico, sem PGN ou revisão completa.
-#[derive(Debug, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GamePage {
-    pub games: Vec<GameSummary>,
-    pub total: i64,
-    pub next_cursor: Option<GameCursor>,
-}
+pub use engineroom_application::db::history::{GameCursor, GamePage, GameSummary};
 
 /// Partida completa, para reabertura instantânea da revisão.
 #[derive(Debug, PartialEq, serde::Serialize)]

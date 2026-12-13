@@ -69,6 +69,7 @@ impl Variations {
         self.revision = NEXT.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
     pub fn clear(&mut self) {
         *self = Self::default();
         // A cleared arena must not reuse the empty-arena revision (0):

@@ -102,7 +102,7 @@ impl Default for Preferences {
 }
 #[path = "workspace.rs"]
 mod workspace;
-pub(crate) use workspace::{RenderStatus, WorkspaceReview};
+pub(crate) use workspace::{RenderStatus, ReviewData, WorkspaceReview};
 
 #[derive(Clone, Debug, PartialEq)]
 enum HistoryOperation {
@@ -174,6 +174,8 @@ pub struct State {
     avatars: Option<crate::avatar::Avatars>,
     pub workspace: Vec<WorkspaceReview>,
     pub active_workspace: Option<u64>,
+    // Slot for frame-time reads. The stable key remains authoritative.
+    active_slot: usize,
     /// Global visual order of reviews and games across every folder.
     /// Folder membership lives on each session; moves and closes prune this list.
     pub session_order: Vec<crate::session_style::SessionKey>,
@@ -189,18 +191,16 @@ pub struct State {
     preference_queued: Option<Preferences>,
     pub preference_error: Option<String>,
     pub bridge: Option<crate::bridge::Bridge>,
+    /// Global bridge failures with no owning review (backend startup and
+    /// parse failures before registration). Per-review errors live in the
+    /// entry's `ReviewData::bridge_error`; see `review_error`.
     pub bridge_error: Option<String>,
     export_pending: Option<u64>,
     export_outcome: Option<(u64, Result<(), String>)>,
-    pub real_result: Option<engineroom_backend::review::types::ReviewResult>,
-    pub real_progress: Option<(usize, usize)>,
-    session: crate::review_session::ReviewSession,
-    pub live_positions:
-        std::collections::HashMap<String, engineroom_backend::review::types::PositionAnalysis>,
-    pub live_running: bool,
-    pub live_error: Option<String>,
-    live_during_review: bool,
-    live_key: Option<String>,
+    /// The single unregistered review draft (configure preview). Once a
+    /// review registers, its data moves into its workspace entry and this
+    /// resets to empty; `data()` resolves active-entry-or-draft.
+    draft: ReviewData,
     pub page: Page,
     pub previous_page: Page,
     pub section: SettingsSection,
@@ -244,25 +244,18 @@ pub struct State {
     pub history_loading: bool,
     pub history_error: Option<String>,
     history_operation: Option<HistoryOperation>,
-    pub game: Game,
-    pub ply: usize,
-    pub flipped: bool,
-    pub review_tab: ReviewTab,
-    pub compact_panel: bool,
     pub learning_side: LearningSide,
-    pub selected_candidate: usize,
     pub analysis_settings_open: bool,
     pub review_sidebar: PaneState,
-    pub selected_square: Option<usize>,
-    pub promotion_pending: Option<(usize, usize)>,
-    pub variations: Variations,
-    pub active_variation: Option<usize>,
     pub playing: bool,
     pub clock: f64,
     pub next_step: f64,
-    pub profile: Profile,
-    pub depth: usize,
-    pub manual_time: bool,
+    /// Configure-screen defaults, used while no review is active. The
+    /// active review's own copies live in its entry; `profile()` and
+    /// friends resolve entry-or-default accordingly.
+    default_profile: Profile,
+    default_depth: usize,
+    default_manual_time: bool,
     pub select_open: bool,
 }
 impl Default for State {
@@ -274,6 +267,7 @@ impl Default for State {
             avatars: None,
             workspace: Vec::new(),
             active_workspace: None,
+            active_slot: 0,
             session_order: Vec::new(),
             session_drag: None,
             folder_menu: None,
@@ -289,14 +283,7 @@ impl Default for State {
             bridge_error: None,
             export_pending: None,
             export_outcome: None,
-            real_result: None,
-            real_progress: None,
-            session: crate::review_session::ReviewSession::default(),
-            live_positions: std::collections::HashMap::new(),
-            live_running: false,
-            live_error: None,
-            live_during_review: false,
-            live_key: None,
+            draft: ReviewData::default(),
             page: Page::Home,
             previous_page: Page::Home,
             section: SettingsSection::Preferences,
@@ -344,30 +331,230 @@ impl Default for State {
             history_loading: false,
             history_error: None,
             history_operation: None,
-            game: Game::empty(),
-            ply: 0,
-            flipped: false,
-            review_tab: ReviewTab::Moves,
-            compact_panel: false,
             learning_side: LearningSide::All,
-            selected_candidate: 0,
             analysis_settings_open: false,
             review_sidebar: PaneState::new(352.0).range(304.0, 392.0),
-            selected_square: None,
-            promotion_pending: None,
-            variations: Variations::default(),
-            active_variation: None,
             playing: false,
             clock: 0.0,
             next_step: 0.0,
-            profile: Profile::Fast,
-            depth: 20,
-            manual_time: false,
+            default_profile: Profile::Fast,
+            default_depth: 20,
+            default_manual_time: false,
             select_open: false,
         }
     }
 }
 impl State {
+    // -- Single-entry review accessors -------------------------------------
+    // Review state lives in the active workspace entry (or the draft before
+    // registration); these resolve it without copying. Board fields shared
+    // with Play resolve by page to the Play live fields instead.
+
+    pub fn game(&self) -> &Game {
+        &self.data().game
+    }
+    pub fn game_mut(&mut self) -> &mut Game {
+        &mut self.data_mut().game
+    }
+    pub fn ply(&self) -> usize {
+        self.data().ply
+    }
+    #[cfg(test)]
+    pub fn ply_mut(&mut self) -> &mut usize {
+        &mut self.data_mut().ply
+    }
+    pub fn review_tab(&self) -> ReviewTab {
+        self.data().review_tab
+    }
+    pub fn review_tab_mut(&mut self) -> &mut ReviewTab {
+        &mut self.data_mut().review_tab
+    }
+    pub fn variations(&self) -> &Variations {
+        &self.data().variations
+    }
+    #[cfg(test)]
+    pub fn variations_mut(&mut self) -> &mut Variations {
+        &mut self.data_mut().variations
+    }
+    pub fn selected_candidate(&self) -> usize {
+        self.data().selected_candidate
+    }
+    pub fn selected_candidate_mut(&mut self) -> &mut usize {
+        &mut self.data_mut().selected_candidate
+    }
+    pub fn real_result(&self) -> &Option<engineroom_backend::review::types::ReviewResult> {
+        &self.data().real_result
+    }
+    pub fn real_result_mut(
+        &mut self,
+    ) -> &mut Option<engineroom_backend::review::types::ReviewResult> {
+        &mut self.data_mut().real_result
+    }
+    pub fn real_progress(&self) -> Option<(usize, usize)> {
+        self.data().real_progress
+    }
+    pub fn real_progress_mut(&mut self) -> &mut Option<(usize, usize)> {
+        &mut self.data_mut().real_progress
+    }
+    #[cfg(test)]
+    pub fn live_positions(
+        &self,
+    ) -> &std::collections::HashMap<String, engineroom_backend::review::types::PositionAnalysis>
+    {
+        &self.data().live_positions
+    }
+    #[cfg(test)]
+    pub fn live_positions_mut(
+        &mut self,
+    ) -> &mut std::collections::HashMap<String, engineroom_backend::review::types::PositionAnalysis>
+    {
+        &mut self.data_mut().live_positions
+    }
+    pub fn live_running(&self) -> bool {
+        self.data().live_running
+    }
+    #[cfg(test)]
+    pub fn live_running_mut(&mut self) -> &mut bool {
+        &mut self.data_mut().live_running
+    }
+    pub fn live_error(&self) -> &Option<String> {
+        &self.data().live_error
+    }
+    #[cfg(test)]
+    pub fn live_error_mut(&mut self) -> &mut Option<String> {
+        &mut self.data_mut().live_error
+    }
+    #[cfg(test)]
+    pub fn live_key(&self) -> &Option<String> {
+        &self.data().live_key
+    }
+    #[cfg(test)]
+    pub fn live_key_mut(&mut self) -> &mut Option<String> {
+        &mut self.data_mut().live_key
+    }
+    #[cfg(test)]
+    pub fn session(&self) -> &crate::review_session::ReviewSession {
+        &self.data().session
+    }
+    #[cfg(test)]
+    pub fn session_mut(&mut self) -> &mut crate::review_session::ReviewSession {
+        &mut self.data_mut().session
+    }
+
+    pub fn flipped(&self) -> bool {
+        if self.page == Page::Play {
+            self.play.flipped
+        } else {
+            self.data().flipped
+        }
+    }
+    pub fn flipped_mut(&mut self) -> &mut bool {
+        if self.page == Page::Play {
+            &mut self.play.flipped
+        } else {
+            &mut self.data_mut().flipped
+        }
+    }
+    pub fn selected_square(&self) -> Option<usize> {
+        if self.page == Page::Play {
+            self.play.selected_square
+        } else {
+            self.data().selected_square
+        }
+    }
+    pub fn selected_square_mut(&mut self) -> &mut Option<usize> {
+        if self.page == Page::Play {
+            &mut self.play.selected_square
+        } else {
+            &mut self.data_mut().selected_square
+        }
+    }
+    pub fn promotion_pending(&self) -> Option<(usize, usize)> {
+        if self.page == Page::Play {
+            self.play.promotion_pending
+        } else {
+            self.data().promotion_pending
+        }
+    }
+    pub fn promotion_pending_mut(&mut self) -> &mut Option<(usize, usize)> {
+        if self.page == Page::Play {
+            &mut self.play.promotion_pending
+        } else {
+            &mut self.data_mut().promotion_pending
+        }
+    }
+    pub fn active_variation(&self) -> Option<usize> {
+        if self.page == Page::Play {
+            self.play.active_variation
+        } else {
+            self.data().active_variation
+        }
+    }
+    #[cfg(test)]
+    pub fn active_variation_mut(&mut self) -> &mut Option<usize> {
+        if self.page == Page::Play {
+            &mut self.play.active_variation
+        } else {
+            &mut self.data_mut().active_variation
+        }
+    }
+    pub fn compact_panel(&self) -> bool {
+        if self.page == Page::Play {
+            self.play.compact_panel
+        } else {
+            self.data().compact_panel
+        }
+    }
+    pub fn compact_panel_mut(&mut self) -> &mut bool {
+        if self.page == Page::Play {
+            &mut self.play.compact_panel
+        } else {
+            &mut self.data_mut().compact_panel
+        }
+    }
+
+    /// Analysis profile of the active review, or the configure default
+    /// while no review is active.
+    pub fn profile(&self) -> Profile {
+        match self.active_review() {
+            Some(entry) => entry.data.profile,
+            None => self.default_profile,
+        }
+    }
+    pub fn profile_mut(&mut self) -> &mut Profile {
+        if let Some(index) = self.selected_slot() {
+            &mut self.workspace[index].data.profile
+        } else {
+            &mut self.default_profile
+        }
+    }
+    pub fn depth(&self) -> usize {
+        match self.active_review() {
+            Some(entry) => entry.data.depth,
+            None => self.default_depth,
+        }
+    }
+    pub fn depth_mut(&mut self) -> &mut usize {
+        if let Some(index) = self.selected_slot() {
+            &mut self.workspace[index].data.depth
+        } else {
+            &mut self.default_depth
+        }
+    }
+    pub fn manual_time(&self) -> bool {
+        match self.active_review() {
+            Some(entry) => entry.data.manual_time,
+            None => self.default_manual_time,
+        }
+    }
+    pub fn manual_time_mut(&mut self) -> &mut bool {
+        if let Some(index) = self.selected_slot() {
+            &mut self.workspace[index].data.manual_time
+        } else {
+            &mut self.default_manual_time
+        }
+    }
+
     pub fn fixture_avatars(&mut self) {
         self.avatars = Some(crate::avatar::Avatars::new(
             std::sync::Arc::new(|| {}),
@@ -376,8 +563,8 @@ impl State {
         if let Some(avatars) = &mut self.avatars {
             avatars.fixture("white");
         }
-        self.game.avatar_key = Some("white".into());
-        self.game.ratings = [Some("1842".into()), Some("1768".into())];
+        self.data_mut().game.avatar_key = Some("white".into());
+        self.data_mut().game.ratings = [Some("1842".into()), Some("1768".into())];
     }
     pub fn setup_avatars(&mut self, wake: rune::Waker) {
         self.avatars = Some(crate::avatar::Avatars::new(
@@ -388,7 +575,7 @@ impl State {
         ));
     }
     pub fn avatar(&self, index: usize) -> Option<&rune::Image> {
-        let key = self.game.avatar_key.as_ref()?;
+        let key = self.data().game.avatar_key.as_ref()?;
         self.avatars.as_ref()?.get(key, index)
     }
     pub fn setup_preferences(&mut self, wake: rune::Waker) {
@@ -469,7 +656,8 @@ impl State {
         self.preferences.live_engine = !self.preferences.live_engine;
     }
     pub(crate) fn live_ready(&self) -> bool {
-        self.real_result.is_some() || (self.real_progress.is_some() && self.live_during_review)
+        let data = self.data();
+        data.real_result.is_some() || (data.real_progress.is_some() && data.live_during_review)
     }
     pub(crate) fn allows_live_during_review(
         bridge: &crate::bridge::Bridge,
@@ -490,17 +678,12 @@ impl State {
                 types::{AnalysisKind, EngineTier, ReviewConfig},
             },
         };
-        self.park_review();
-        self.active_workspace = None;
-        self.session = Default::default();
-        self.live_positions.clear();
-        self.live_running = false;
-        self.live_error = None;
-        self.live_key = None;
-        self.review_tab = ReviewTab::Moves;
-        self.compact_panel = false;
-        self.real_result = None;
-        self.real_progress = None;
+        // Configure choices come from the outgoing review when one is
+        // active (the values previously retained in `State`), else from
+        // the configure defaults.
+        let (profile, depth, manual_time) = (self.profile(), self.depth(), self.manual_time());
+        let inherited_flipped = self.flipped();
+        self.clear_active_review();
         let game = match core::extract(&self.pgn.text) {
             Ok(game) => game,
             Err(e) => {
@@ -514,74 +697,79 @@ impl State {
             meta: game.meta,
             engine: EngineTier {
                 id: "custom".into(),
-                depth: self.depth as u32,
+                depth: depth as u32,
                 label: String::new(),
                 hint: String::new(),
             },
-            mode: if self.manual_time {
-                Mode::Time
-            } else {
-                Mode::Depth
-            },
-            analysis_kind: match self.profile {
+            mode: if manual_time { Mode::Time } else { Mode::Depth },
+            analysis_kind: match profile {
                 Profile::Fast => AnalysisKind::Fast,
                 Profile::Deep => AnalysisKind::Deep,
                 Profile::Manual => AnalysisKind::Manual,
             },
-            movetime_ms: self
-                .manual_time
-                .then_some((self.preferences.search_seconds * 1000) as u32),
+            movetime_ms: manual_time.then_some((self.preferences.search_seconds * 1000) as u32),
             lines: self.preferences.lines as u32,
             initial_result: None,
         };
-        self.session = Default::default();
-        self.live_positions.clear();
-        self.live_running = false;
-        self.live_error = None;
-        self.live_key = None;
+        // Configure already owns the validated game, including the avatar
+        // associated with a remote import. Move it into the entry unchanged.
+        if self.page != Page::Configure {
+            let parsed = match crate::game::parse(&self.pgn.text) {
+                Ok(game) => game,
+                Err(error) => {
+                    self.bridge_error = Some(error);
+                    self.navigate(Page::Review);
+                    return;
+                }
+            };
+            self.draft = ReviewData {
+                game: parsed,
+                flipped: inherited_flipped,
+                ..ReviewData::default()
+            };
+        }
+        self.bridge_error = None;
         self.register_review(config.clone());
-        let id = format!(
-            "review-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        );
+        let id = workspace::next_session_id();
         if let Some(bridge) = &self.bridge {
             let live_during_review = Self::allows_live_during_review(bridge, &config);
             match bridge.open(&id, config) {
                 Ok(()) => {
-                    self.session.open(id);
-                    self.bridge_error = None;
-                    self.live_during_review = live_during_review;
-                    self.real_progress = Some((0, self.game.moves.len() + 1));
+                    let data = self.data_mut();
+                    data.session.open(id);
+                    data.bridge_error = None;
+                    data.live_during_review = live_during_review;
+                    data.real_progress = Some((0, data.game.moves.len() + 1));
                 }
                 Err(e) => {
-                    self.live_during_review = false;
-                    self.bridge_error = Some(e);
+                    let data = self.data_mut();
+                    data.live_during_review = false;
+                    data.bridge_error = Some(e);
                 }
             }
         } else {
-            self.live_during_review = false;
-            self.bridge_error = Some("Service de análise indisponível.".into());
+            let data = self.data_mut();
+            data.live_during_review = false;
+            data.bridge_error = Some("Serviço de análise indisponível.".into());
         }
         self.navigate(Page::Review);
     }
     pub fn cancel_review(&mut self) {
-        if let Some(id) = self.session.close()
+        if let Some(id) = self.data_mut().session.close()
             && let Some(bridge) = &self.bridge
         {
             bridge.close(id);
         }
-        self.real_progress = None;
-        self.live_positions.clear();
-        self.live_running = false;
-        self.live_error = None;
-        self.live_during_review = false;
-        self.live_key = None;
+        let data = self.data_mut();
+        data.real_progress = None;
+        data.live_positions.clear();
+        data.live_running = false;
+        data.live_error = None;
+        data.live_during_review = false;
+        data.live_key = None;
     }
     pub fn can_export_pgn(&self) -> bool {
-        self.real_result.is_some() && self.active_workspace.is_some()
+        self.data().real_result.is_some() && self.active_workspace.is_some()
     }
 
     pub fn export_busy(&self) -> bool {
@@ -601,7 +789,10 @@ impl State {
         if self.export_busy() {
             return;
         }
-        let Some((bridge, review)) = self.bridge.as_ref().zip(self.real_result.as_ref()) else {
+        let Some(bridge) = self.bridge.as_ref() else {
+            return;
+        };
+        let Some(review) = self.data().real_result.clone() else {
             return;
         };
         let Some(entry) = self
@@ -613,7 +804,7 @@ impl State {
         };
         self.export_pending = Some(entry.key);
         self.export_outcome = None;
-        bridge.export_pgn(entry.config.pgn.clone(), review.clone());
+        bridge.export_pgn(entry.config.pgn.clone(), review);
     }
 
     pub fn poll_bridge(&mut self) -> bool {
@@ -814,150 +1005,89 @@ impl State {
                 Err(error) => self.import_error = Some(format!("Seletor de arquivos: {error}")),
             }
         }
+        // Direct routing: every event goes straight to the entry that owns
+        // its session, active or background, with no state swapping.
         for event in lifecycle {
-            use crate::bridge::BridgeLifecycle;
-            let id = match &event {
-                BridgeLifecycle::Opened { id }
-                | BridgeLifecycle::Closed { id }
-                | BridgeLifecycle::Error { id, .. } => id.clone(),
-            };
-            changed |= self.with_review_session(&id, |state| match event {
-                BridgeLifecycle::Opened { id } => state.session.acquired(&id),
-                BridgeLifecycle::Closed { id } => state.session.closed(&id),
-                BridgeLifecycle::Error { id, error, origin } => {
-                    state.handle_lifecycle_error(&id, &error, origin)
-                }
-            });
+            changed |= self.apply_lifecycle(event);
         }
         for envelope in events {
-            let id = envelope.session_id.clone();
-            changed |= self.with_review_session(&id, |state| state.apply_review_envelope(envelope));
+            changed |= self.apply_review_envelope(envelope);
         }
         self.sync_live();
         changed
-    }
-    fn apply_review_envelope(&mut self, envelope: engineroom_backend::review::types::Envelope) {
-        use engineroom_backend::review::types::Event;
-        if !self
-            .session
-            .accepts(&envelope.session_id, envelope.sequence, envelope.request_id)
-        {
-            return;
-        }
-        match envelope.event {
-            Event::Progress { progress } => {
-                self.real_progress = Some((progress.completed, progress.total))
-            }
-            Event::Completed { result } => {
-                self.real_result = Some(result);
-                self.real_progress = None;
-                if !std::mem::take(&mut self.live_during_review) {
-                    self.live_key = None;
-                }
-            }
-            Event::Error {
-                error,
-                fen: Some(_),
-            } => {
-                self.stop_live_with_error(error.to_string());
-            }
-            Event::Error { error, fen: None } => {
-                self.bridge_error = Some(error.to_string());
-                self.real_progress = None;
-                self.live_running = false;
-                self.live_during_review = false;
-                self.playing = false;
-            }
-            Event::LiveStarted { .. } => {
-                self.live_running = true;
-                self.live_error = None;
-            }
-            Event::LiveCompleted { analysis, .. } => {
-                self.live_running = false;
-                let replace = self
-                    .live_positions
-                    .get(&analysis.fen)
-                    .is_none_or(|old| prefer_live(old, &analysis));
-                if replace {
-                    self.live_positions.insert(analysis.fen.clone(), analysis);
-                }
-            }
-            Event::Classification {
-                node_id,
-                classification,
-            } => {
-                self.apply_variation_classification(&node_id, classification);
-            }
-            Event::Warning { error } => eprintln!("review warning: {error}"),
-        }
     }
     fn sync_live(&mut self) {
         use engineroom_backend::review::types::{LiveRequest, LiveSettings};
         if self.page != Page::Review || self.active_workspace.is_none() {
             return;
         }
-        let Some(id) = self.session.id().map(str::to_owned) else {
+        let data = self.data();
+        let Some(id) = data.session.id().map(str::to_owned) else {
             return;
         };
         if matches!(
-            self.session.phase,
+            data.session.phase,
             crate::review_session::Phase::Closing | crate::review_session::Phase::Closed
         ) {
             return;
         }
         let fen = self.current_fen().to_owned();
         let node_id = self.variation_node_id();
-        let source_fen = self.active_variation.and_then(|i| {
-            let v = &self.variations[i];
+        let data = self.data();
+        let source_fen = data.active_variation.and_then(|i| {
+            let v = &data.variations[i];
             v.cursor
                 .checked_sub(1)
-                .map(|j| self.variations.node(i, j).fen.clone())
+                .map(|j| data.variations.node(i, j).fen.clone())
         });
         let source_analysis = source_fen
             .as_deref()
             .and_then(|fen| self.analysis_for_fen(fen))
             .cloned();
-        let p = &self.preferences;
+        let settings = LiveSettings {
+            search_seconds: self.preferences.search_seconds as u32,
+            lines: self.preferences.lines as u32,
+            threads_auto: self.preferences.threads_auto,
+            threads: self.preferences.threads as u32,
+            memory_mb: self.preferences.hash_mb as u32,
+            move_feedback_enabled: self.preferences.feedback,
+            fast_pass: self.playing,
+        };
         let key = format!(
             "{fen}:{node_id:?}:{}:{}:{}:{}:{}:{}:{}:{}",
-            p.live_engine,
-            p.search_seconds,
-            p.lines,
-            p.threads_auto,
-            p.threads,
-            p.hash_mb,
-            p.feedback,
+            self.preferences.live_engine,
+            self.preferences.search_seconds,
+            self.preferences.lines,
+            self.preferences.threads_auto,
+            self.preferences.threads,
+            self.preferences.hash_mb,
+            self.preferences.feedback,
             self.playing
         );
-        if self.live_key.as_ref() == Some(&key) {
+        if self.data().live_key.as_ref() == Some(&key) {
             return;
         }
-        self.live_key = Some(key);
-        let request_id = self.session.invalidate_live();
+        self.data_mut().live_key = Some(key);
+        let request_id = self.data_mut().session.invalidate_live();
         let ready = self.live_ready();
-        self.live_running = p.live_engine && ready;
-        self.live_error = None;
+        let live_engine = self.preferences.live_engine;
+        {
+            let data = self.data_mut();
+            data.live_running = live_engine && ready;
+            data.live_error = None;
+        }
         if let Some(bridge) = &self.bridge {
-            if p.live_engine && ready {
+            if live_engine && ready {
                 let request = LiveRequest {
                     fen,
                     variation_node_id: node_id,
                     source_fen,
                     source_analysis,
                 };
-                let settings = LiveSettings {
-                    search_seconds: p.search_seconds as u32,
-                    lines: p.lines as u32,
-                    threads_auto: p.threads_auto,
-                    threads: p.threads as u32,
-                    memory_mb: p.hash_mb as u32,
-                    move_feedback_enabled: p.feedback,
-                    fast_pass: self.playing,
-                };
                 if let Err(error) = bridge.analyze(&id, request_id, request, settings) {
                     self.stop_live_with_error(error);
                 }
-            } else if self.real_result.is_some() {
+            } else if self.data().real_result.is_some() {
                 // A live search is only ever submitted once the initial review
                 // completed. Cancelling while it is still running would park the
                 // bridge actor behind that review's `finished` acknowledgement
@@ -969,43 +1099,7 @@ impl State {
         }
     }
     fn stop_live_with_error(&mut self, error: String) {
-        self.live_running = false;
-        self.playing = false;
-        if let Some(key) = &mut self.live_key
-            && let Some(prefix) = key.strip_suffix(":true")
-        {
-            *key = format!("{prefix}:false");
-        }
-        self.live_error = Some(error);
-    }
-    /// Applies a bridge lifecycle failure to the typed UI state.
-    ///
-    /// Analyze/Cancel failures are recoverable live requests: the review session
-    /// and its completed result stay intact, and the error goes to the live-error
-    /// state instead of `bridge_error` (which drives the fatal banner and the
-    /// sidebar "Erro" badge). A genuine `SessionClosed` or any other origin still
-    /// ends the session and surfaces the fatal error.
-    fn handle_lifecycle_error(
-        &mut self,
-        id: &str,
-        error: &engineroom_backend::review::types::ReviewError,
-        origin: crate::bridge::LifecycleOrigin,
-    ) {
-        use engineroom_backend::review::types::ReviewErrorCode;
-        // Any lifecycle error ends live navigation that was allowed during a review.
-        self.live_during_review = false;
-        let recoverable_live = matches!(
-            origin,
-            crate::bridge::LifecycleOrigin::Analyze | crate::bridge::LifecycleOrigin::Cancel
-        ) && error.code != ReviewErrorCode::SessionClosed;
-        if recoverable_live {
-            self.stop_live_with_error(error.to_string());
-            return;
-        }
-        self.session.closed(id);
-        self.bridge_error = Some(error.to_string());
-        self.real_progress = None;
-        self.live_running = false;
+        self.data_mut().stop_live_with_error(error);
         self.playing = false;
     }
     pub fn classification(&self, ply: usize) -> Option<review_data::Classification> {
@@ -1013,7 +1107,7 @@ impl State {
             return None;
         }
 
-        let moves = &self.real_result.as_ref()?.moves;
+        let moves = &self.data().real_result.as_ref()?.moves;
         let class = moves
             .get(ply - 1)
             .filter(|m| m.played.ply == ply)
@@ -1052,42 +1146,36 @@ impl State {
                             }
                         }
                         game.avatar_key = Some(key);
-                        self.park_review();
-                        self.active_workspace = None;
-                        self.session = Default::default();
-                        self.real_progress = None;
-                        self.live_positions.clear();
-                        self.live_running = false;
-                        self.live_error = None;
-                        self.live_key = None;
-                        self.game = game;
-                        self.go_to(0);
-                        self.variations.clear();
-                        self.real_result = None;
+                        let inherited_flipped = self.flipped();
+                        self.clear_active_review();
+                        self.draft = ReviewData {
+                            game,
+                            flipped: inherited_flipped,
+                            ..ReviewData::default()
+                        };
                         self.bridge_error = None;
-                        if reanalyze {
-                            config.initial_result = None;
-                        }
+                        // The seed belongs to the engine request. The entry keeps
+                        // only the settings and receives its result via events.
+                        let seed = config.initial_result.take();
                         self.register_review((*config).clone());
-                        let id = format!(
-                            "history-{}",
-                            std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_nanos()
-                        );
+                        if !reanalyze {
+                            config.initial_result = seed;
+                        }
+                        let id = workspace::next_session_id();
                         if let Some(bridge) = &self.bridge {
                             let live_during_review =
                                 Self::allows_live_during_review(bridge, &config);
                             match bridge.open(&id, *config) {
                                 Ok(()) => {
-                                    self.session.open(id);
-                                    self.live_during_review = live_during_review;
-                                    self.real_progress = Some((0, self.game.moves.len() + 1));
+                                    let data = self.data_mut();
+                                    data.session.open(id);
+                                    data.live_during_review = live_during_review;
+                                    data.real_progress = Some((0, data.game.moves.len() + 1));
                                 }
                                 Err(e) => {
-                                    self.live_during_review = false;
-                                    self.bridge_error = Some(e);
+                                    let data = self.data_mut();
+                                    data.live_during_review = false;
+                                    data.bridge_error = Some(e);
                                 }
                             }
                         }
@@ -1111,9 +1199,6 @@ impl State {
         self.session_menu = None;
         self.folder_editor = None;
         self.folder_menu = None;
-        if page != self.page && self.page == Page::Review {
-            self.park_review();
-        }
         if page != self.page {
             self.file_context = None;
         }
@@ -1121,22 +1206,21 @@ impl State {
             self.park_play();
         }
         if page == Page::Play && self.page != Page::Play {
-            self.park_review();
-            self.active_workspace = None;
-            self.selected_square = None;
+            self.clear_active_review();
+            self.play.selected_square = None;
             if let Some(game) = &self.play.game {
-                self.flipped = self
+                let human_black = game.human.is_black();
+                self.play.flipped = self
                     .play
                     .sessions
                     .iter()
                     .find(|entry| Some(entry.key) == self.play.active)
-                    .map_or(game.human.is_black(), |entry| entry.flipped);
+                    .map_or(human_black, |entry| entry.flipped);
             }
         }
         self.invalidate_history_load();
         if page == Page::Home && self.page != Page::Home {
-            self.park_review();
-            self.active_workspace = None;
+            self.clear_active_review();
         }
         if page == Page::History && self.page != Page::History {
             self.refresh_history();
@@ -1149,15 +1233,13 @@ impl State {
         self.page = page;
         self.playing = false;
         self.analysis_settings_open = false;
-        self.promotion_pending = None;
         self.select_open = false;
         self.confirm_clear_history = false;
         if page == Page::Play {
             self.restore_play_promotion();
         }
-        if page == Page::Review {
-            self.restore_review_promotion();
-        }
+        // Review promotions need no restore: each entry owns its pending
+        // promotion, and the page-aware accessors resolve it directly.
     }
     pub(crate) fn apply_history_page(
         &mut self,
@@ -1438,7 +1520,7 @@ impl State {
                         avatars.request(&key, side, Some(name));
                     }
                 }
-                self.game.avatar_key = Some(key);
+                self.data_mut().game.avatar_key = Some(key);
             }
         }
     }
@@ -1522,13 +1604,13 @@ impl State {
     pub fn prepare(&mut self) {
         match game::parse(&self.pgn.text) {
             Ok(game) => {
-                self.park_review();
-                self.active_workspace = None;
-                self.game = game;
-                self.ply = 0;
-                self.active_variation = None;
-                self.selected_square = None;
-                self.variations.clear();
+                let flipped = self.flipped();
+                self.clear_active_review();
+                self.draft = ReviewData {
+                    game,
+                    flipped,
+                    ..ReviewData::default()
+                };
                 self.import_error = None;
                 self.navigate(Page::Configure);
             }
@@ -1541,39 +1623,43 @@ impl State {
             self.play_go_to(ply);
             return;
         }
-        self.promotion_pending = None;
-        let previous_ply = self.ply;
-        let was_mainline = self.active_variation.is_none();
-        self.ply = ply.min(self.game.moves.len());
-        if was_mainline
-            && self.bridge.is_some()
-            && let Some(sound) = crate::audio::forward_sound(
-                previous_ply,
-                self.ply,
-                self.ply
-                    .checked_sub(1)
-                    .and_then(|i| self.game.moves.get(i))
-                    .map(String::as_str),
-                self.preferences.sound,
-            )
-        {
+        let has_bridge = self.bridge.is_some();
+        let sound_on = self.preferences.sound;
+        let data = self.data_mut();
+        data.promotion_pending = None;
+        let previous_ply = data.ply;
+        let was_mainline = data.active_variation.is_none();
+        data.ply = ply.min(data.game.moves.len());
+        let new_ply = data.ply;
+        let sound_move = new_ply
+            .checked_sub(1)
+            .and_then(|i| data.game.moves.get(i))
+            .map(|m| m.to_owned());
+        let sound = if was_mainline && has_bridge {
+            crate::audio::forward_sound(previous_ply, new_ply, sound_move.as_deref(), sound_on)
+        } else {
+            None
+        };
+        if let Some(sound) = sound {
             crate::audio::play(sound, self.preferences.volume);
         }
-        self.active_variation = None;
         self.playing = false;
-        self.selected_square = None;
-        self.selected_candidate = 0;
+        let data = self.data_mut();
+        data.active_variation = None;
+        data.selected_square = None;
+        data.selected_candidate = 0;
     }
     pub fn go_to_variation(&mut self, index: usize, cursor: usize) {
-        let Some(variation) = self.variations.get_mut(index) else {
+        self.playing = false;
+        let data = self.data_mut();
+        let Some(variation) = data.variations.get_mut(index) else {
             return;
         };
         variation.cursor = cursor.min(variation.len());
-        self.ply = variation.root_ply;
-        self.active_variation = Some(index);
-        self.playing = false;
-        self.selected_square = None;
-        self.selected_candidate = 0;
+        data.ply = variation.root_ply;
+        data.active_variation = Some(index);
+        data.selected_square = None;
+        data.selected_candidate = 0;
     }
     pub fn next(&mut self) {
         if self.page == Page::Play {
@@ -1581,13 +1667,15 @@ impl State {
             return;
         }
         self.playing = false;
-        self.selected_square = None;
-        self.selected_candidate = 0;
-        if let Some(index) = self.active_variation {
-            let v = &mut self.variations[index];
+        let data = self.data_mut();
+        data.selected_square = None;
+        data.selected_candidate = 0;
+        if let Some(index) = data.active_variation {
+            let v = &mut data.variations[index];
             v.cursor = (v.cursor + 1).min(v.len());
         } else {
-            self.go_to(self.ply + 1);
+            let ply = data.ply;
+            self.go_to(ply + 1);
         }
     }
     pub fn previous(&mut self) {
@@ -1596,25 +1684,28 @@ impl State {
             return;
         }
         self.playing = false;
-        self.selected_square = None;
-        self.selected_candidate = 0;
-        if let Some(index) = self.active_variation {
-            if let Some((parent, cursor)) = self.variations[index].branch_from
-                && self.variations[index].cursor <= cursor
+        let data = self.data_mut();
+        data.selected_square = None;
+        data.selected_candidate = 0;
+        if let Some(index) = data.active_variation {
+            if let Some((parent, cursor)) = data.variations[index].branch_from
+                && data.variations[index].cursor <= cursor
             {
                 self.go_to_variation(parent, cursor);
                 self.previous();
                 return;
             }
-            if self.variations[index].cursor == 0 {
-                self.go_to(self.variations[index].root_ply);
+            if data.variations[index].cursor == 0 {
+                let root_ply = data.variations[index].root_ply;
+                self.go_to(root_ply);
                 self.previous();
                 return;
             }
-            let v = &mut self.variations[index];
+            let v = &mut data.variations[index];
             v.cursor = v.cursor.saturating_sub(1);
         } else {
-            self.go_to(self.ply.saturating_sub(1));
+            let ply = data.ply;
+            self.go_to(ply.saturating_sub(1));
         }
     }
     pub fn first(&mut self) {
@@ -1622,10 +1713,12 @@ impl State {
             self.play_go_to(0);
             return;
         }
-        self.selected_candidate = 0;
-        self.selected_square = None;
-        if let Some(i) = self.active_variation {
-            self.variations[i].cursor = self.variations[i]
+        self.playing = false;
+        let data = self.data_mut();
+        data.selected_candidate = 0;
+        data.selected_square = None;
+        if let Some(i) = data.active_variation {
+            data.variations[i].cursor = data.variations[i]
                 .branch_from
                 .map_or(0, |(_, cursor)| cursor);
             self.playing = false;
@@ -1638,13 +1731,15 @@ impl State {
             self.play_go_to(self.play.game.as_ref().map_or(0, |g| g.moves.len()));
             return;
         }
-        self.selected_candidate = 0;
-        self.selected_square = None;
-        if let Some(i) = self.active_variation {
-            self.variations[i].cursor = self.variations[i].len();
-            self.playing = false;
+        self.playing = false;
+        let data = self.data_mut();
+        data.selected_candidate = 0;
+        data.selected_square = None;
+        if let Some(i) = data.active_variation {
+            data.variations[i].cursor = data.variations[i].len();
         } else {
-            self.go_to(self.game.moves.len());
+            let len = data.game.moves.len();
+            self.go_to(len);
         }
     }
     pub fn displayed_game(&self) -> &Game {
@@ -1653,7 +1748,7 @@ impl State {
         {
             &game.game
         } else {
-            &self.game
+            &self.data().game
         }
     }
     pub fn position(&self) -> &Chess {
@@ -1662,32 +1757,27 @@ impl State {
         {
             return &game.game.positions()[self.play.cursor.min(game.moves.len())];
         }
-        match self.active_variation {
-            Some(i) => &self.variations.current(i).position,
-            None => &self.game.positions()[self.ply],
+        let data = self.data();
+        match data.active_variation {
+            Some(i) => &data.variations.current(i).position,
+            None => &data.game.positions()[data.ply],
         }
     }
     /// FEN of the current position from the flat mainline/variation arrays.
     pub(crate) fn current_fen(&self) -> &str {
-        match self.active_variation {
-            Some(i) => &self.variations.current(i).fen,
-            None => self.game.fen(self.ply),
+        let data = self.data();
+        match data.active_variation {
+            Some(i) => &data.variations.current(i).fen,
+            None => data.game.fen(data.ply),
         }
     }
     pub fn visible_variation_cursor(&self) -> Option<(usize, usize)> {
-        let mut index = self.active_variation?;
-        let cursor = self.variations[index].cursor;
-        while let Some((parent, split)) = self.variations[index].branch_from {
-            if cursor > split {
-                break;
-            }
-            index = parent;
-        }
-        Some((index, cursor))
+        self.data().visible_variation_cursor()
     }
     pub fn displayed_ply(&self) -> usize {
-        self.active_variation.map_or(self.ply, |i| {
-            self.variations[i].root_ply + self.variations[i].cursor
+        let data = self.data();
+        data.active_variation.map_or(data.ply, |i| {
+            data.variations[i].root_ply + data.variations[i].cursor
         })
     }
     pub fn last_move(&self) -> Option<(usize, usize)> {
@@ -1701,70 +1791,56 @@ impl State {
                 .copied()
                 .map(review_data::squares);
         }
-        if let Some(i) = self.active_variation {
-            let v = &self.variations[i];
+        let data = self.data();
+        if let Some(i) = data.active_variation {
+            let v = &data.variations[i];
             if let Some(j) = v.cursor.checked_sub(1) {
-                return self
+                return data
                     .variations
                     .node(i, j + 1)
                     .played
                     .map(review_data::squares);
             }
         }
-        let index = self.ply.checked_sub(1)?;
+        let index = data.ply.checked_sub(1)?;
         // Packed moves were decoded at parse time; no SAN re-parse per frame.
         // The SAN fallback only covers games assembled outside the parser
         // (incremental builders that push strings without recording packed).
-        self.game
+        data.game
             .packed_move(index)
             .map(review_data::packed_squares)
             .or_else(|| {
-                self.game
+                data.game
                     .moves
                     .get(index)
                     .and_then(|san| {
                         san.parse::<shakmaty::san::SanPlus>()
                             .ok()?
                             .san
-                            .to_move(&self.game.positions()[index])
+                            .to_move(&data.game.positions()[index])
                             .ok()
                     })
                     .map(review_data::squares)
             })
     }
     fn variation_node_id(&self) -> Option<String> {
-        let i = self.active_variation?;
-        let variation = self.variations.get(i)?;
-        if variation.cursor == 0 {
-            return None;
-        }
-        Some(format!(
-            "{}:{}:{}:{}",
-            i,
-            variation.cursor,
-            self.variations.node(i, variation.cursor - 1).fen,
-            self.variations.current(i).fen
-        ))
+        self.data().variation_node_id()
     }
+    #[cfg(test)]
     fn apply_variation_classification(
         &mut self,
         node_id: &str,
         classification: engineroom_backend::review::types::Classification,
     ) {
-        if self.variation_node_id().as_deref() != Some(node_id) {
-            return;
-        }
-        if let Some((i, cursor)) = self.visible_variation_cursor()
-            && cursor > 0
-        {
-            self.variations.set_class(i, cursor, Some(classification));
-        }
+        self.data_mut()
+            .apply_variation_classification(node_id, classification);
     }
     fn current_mainline_ply(&self) -> Option<usize> {
-        match self.active_variation {
-            None => Some(self.ply),
+        let data = self.data();
+        match data.active_variation {
+            None => Some(data.ply),
             Some(index) => {
-                let variation = &self.variations[index];
+                let variation = &data.variations[index];
                 (variation.cursor == 0).then_some(variation.root_ply)
             }
         }
@@ -1774,7 +1850,7 @@ impl State {
         fen: &str,
         mainline_ply: Option<usize>,
     ) -> Option<&engineroom_backend::review::types::PositionAnalysis> {
-        let positions = &self.real_result.as_ref()?.positions;
+        let positions = &self.data().real_result.as_ref()?.positions;
         mainline_ply
             .and_then(|ply| positions.get(ply).filter(|p| p.ply == ply && p.fen == fen))
             .or_else(|| positions.iter().find(|p| p.fen == fen))
@@ -1783,9 +1859,10 @@ impl State {
         &self,
         fen: &str,
     ) -> Option<&engineroom_backend::review::types::PositionAnalysis> {
+        let data = self.data();
         pick_position(
             self.original_analysis(fen, None),
-            self.live_positions.get(fen),
+            data.live_positions.get(fen),
         )
     }
     #[cfg(test)]
@@ -1793,29 +1870,32 @@ impl State {
         &self,
     ) -> Option<&engineroom_backend::review::types::PositionAnalysis> {
         let fen = self.current_fen();
+        let data = self.data();
         pick_position(
             self.original_analysis(fen, self.current_mainline_ply()),
-            self.live_positions.get(fen),
+            data.live_positions.get(fen),
         )
     }
     pub fn displayed_classification(&self) -> Option<review_data::Classification> {
-        if let Some((i, cursor)) = self.visible_variation_cursor() {
-            let variation = self.variations.get(i)?;
+        let data = self.data();
+        if let Some((i, cursor)) = data.visible_variation_cursor() {
+            let variation = data.variations.get(i)?;
             if cursor == 0 {
                 return self.classification(variation.root_ply);
             }
             Some(display_classification(
-                self.variations.node(i, cursor).class?,
+                data.variations.node(i, cursor).class?,
             ))
         } else {
-            self.classification(self.ply)
+            self.classification(data.ply)
         }
     }
     fn candidate_analysis(&self) -> Option<&engineroom_backend::review::types::PositionAnalysis> {
         let fen = self.current_fen();
+        let data = self.data();
         pick_candidate(
             self.original_analysis(fen, self.current_mainline_ply()),
-            self.live_positions.get(fen),
+            data.live_positions.get(fen),
         )
     }
 
@@ -1878,7 +1958,7 @@ impl State {
                         let mut board = self.position().clone();
                         let mut moves = Vec::new();
                         let mut san = Vec::new();
-                        let depth = if preview && index != self.selected_candidate {
+                        let depth = if preview && index != self.data().selected_candidate {
                             1
                         } else {
                             line.pv.len()
@@ -1906,41 +1986,51 @@ impl State {
     }
     pub fn explore_candidate(&mut self) {
         let lines = self.candidates();
-        let Some(line) = lines.get(self.selected_candidate) else {
+        let selected = self.data().selected_candidate;
+        let Some(line) = lines.get(selected) else {
             return;
         };
         if line.moves.is_empty() {
             return;
         }
-        let i = match self.active_variation {
-            Some(parent) => self
-                .variations
-                .branch(parent, self.variations[parent].cursor),
-            None => self.variations.root(self.ply, self.position().clone()),
+        let position = self.position().clone();
+        let data = self.data_mut();
+        let i = match data.active_variation {
+            Some(parent) => {
+                let cursor = data.variations[parent].cursor;
+                data.variations.branch(parent, cursor)
+            }
+            None => {
+                let ply = data.ply;
+                data.variations.root(ply, position)
+            }
         };
-        let start = self.variations[i].cursor;
+        let start = data.variations[i].cursor;
         for m in &line.moves {
-            self.variations.append(i, *m);
+            data.variations.append(i, *m);
         }
-        self.variations[i].cursor = start;
-        self.active_variation = Some(i);
-        self.selected_square = None;
+        data.variations[i].cursor = start;
+        data.active_variation = Some(i);
+        data.selected_square = None;
         self.playing = true;
         self.next_step = self.clock + 0.65;
     }
     pub fn toggle_playback(&mut self) {
-        self.selected_square = None;
-        self.selected_candidate = 0;
-        if !self.playing
-            && let Some(i) = self.active_variation
-            && self.variations[i].cursor == self.variations[i].len()
+        let was_not_playing = !self.playing;
+        self.playing = !self.playing;
+        self.next_step = self.clock + 0.65;
+        let data = self.data_mut();
+        data.selected_square = None;
+        data.selected_candidate = 0;
+        // Restart a finished variation from its branch origin.
+        if was_not_playing
+            && let Some(i) = data.active_variation
+            && data.variations[i].cursor == data.variations[i].len()
         {
-            self.variations[i].cursor = self.variations[i]
+            data.variations[i].cursor = data.variations[i]
                 .branch_from
                 .map_or(0, |(_, cursor)| cursor);
         }
-        self.playing = !self.playing;
-        self.next_step = self.clock + 0.65;
     }
     pub fn tick(&mut self, now: f64) -> bool {
         self.clock = now;
@@ -1949,18 +2039,20 @@ impl State {
         }
         // Keep playback on the current position until its live search has completed;
         // manual navigation still cancels it immediately through the session intent.
-        if self.live_running && self.preferences.live_engine && self.live_ready() {
+        if self.data().live_running && self.preferences.live_engine && self.live_ready() {
             return false;
         }
-        let Some(i) = self.active_variation else {
+        let data = self.data_mut();
+        let Some(i) = data.active_variation else {
             self.playing = false;
             return false;
         };
-        let v = &mut self.variations[i];
+        let v = &mut data.variations[i];
         v.cursor = (v.cursor + 1).min(v.len());
-        self.selected_square = None;
-        self.selected_candidate = 0;
-        self.playing = v.cursor < v.len();
+        let done = v.cursor >= v.len();
+        data.selected_square = None;
+        data.selected_candidate = 0;
+        self.playing = !done;
         self.next_step = now + 0.65;
         true
     }
@@ -1968,12 +2060,12 @@ impl State {
         if self.page == Page::Play && !self.play_can_move() {
             return;
         }
-        if self.promotion_pending.is_some() {
+        if self.promotion_pending().is_some() {
             return;
         }
         self.playing = false;
         let target = Square::new((index ^ 56) as u32);
-        if let Some(from) = self.selected_square {
+        if let Some(from) = self.selected_square() {
             let source = Square::new((from ^ 56) as u32);
             let m = self
                 .position()
@@ -1982,26 +2074,27 @@ impl State {
                 .find(|m| m.from() == Some(source) && review_data::squares(*m).1 == index);
             if let Some(m) = m {
                 if m.promotion().is_some() {
-                    self.promotion_pending = Some((from, index));
-                    self.selected_square = None;
+                    *self.promotion_pending_mut() = Some((from, index));
+                    *self.selected_square_mut() = None;
                     return;
                 }
                 self.play_exploration_move(m);
                 return;
             }
         }
-        self.selected_square = self
+        let selected = self
             .position()
             .board()
             .piece_at(target)
             .filter(|p| p.color == self.position().turn())
             .map(|_| index);
+        *self.selected_square_mut() = selected;
     }
     pub fn promote(&mut self, role: Role) {
         if self.page == Page::Play && !self.play_can_move() {
             return;
         }
-        let Some((from, target)) = self.promotion_pending.take() else {
+        let Some((from, target)) = self.promotion_pending_mut().take() else {
             return;
         };
         let source = Square::new((from ^ 56) as u32);
@@ -2018,36 +2111,47 @@ impl State {
             self.push_play_move(m);
             return;
         }
-        let i = match self.active_variation {
-            Some(i) if self.variations[i].cursor < self.variations[i].len() => {
-                self.variations.branch(i, self.variations[i].cursor)
+        let position = self.position().clone();
+        let data = self.data_mut();
+        let i = match data.active_variation {
+            Some(i) if data.variations[i].cursor < data.variations[i].len() => {
+                let cursor = data.variations[i].cursor;
+                data.variations.branch(i, cursor)
             }
             Some(i) => i,
-            None => self.variations.root(self.ply, self.position().clone()),
+            None => {
+                let ply = data.ply;
+                data.variations.root(ply, position)
+            }
         };
-        self.active_variation = Some(i);
-        self.variations.append(i, m);
-        self.selected_square = None;
-        self.selected_candidate = 0;
+        data.active_variation = Some(i);
+        data.variations.append(i, m);
+        data.selected_square = None;
+        data.selected_candidate = 0;
     }
     pub fn critical_matches(&self, ply: usize) -> bool {
         self.classification(ply)
             .is_some_and(|class| class.critical())
             && match self.learning_side {
                 LearningSide::All => true,
-                LearningSide::White => self.game.positions()[ply - 1].turn().is_white(),
-                LearningSide::Black => self.game.positions()[ply - 1].turn().is_black(),
+                LearningSide::White => self.data().game.positions()[ply - 1].turn().is_white(),
+                LearningSide::Black => self.data().game.positions()[ply - 1].turn().is_black(),
             }
     }
     pub fn next_critical(&mut self) {
-        if let Some(ply) =
-            ((self.ply + 1)..=self.game.moves.len()).find(|&p| self.critical_matches(p))
-        {
+        let (ply, len) = {
+            let data = self.data();
+            (data.ply, data.game.moves.len())
+        };
+        if let Some(ply) = ((ply + 1)..=len).find(|&p| self.critical_matches(p)) {
             self.go_to(ply);
         }
     }
     pub fn previous_critical(&mut self) {
-        if let Some(ply) = (1..self.ply).rev().find(|&p| self.critical_matches(p)) {
+        if let Some(ply) = (1..self.data().ply)
+            .rev()
+            .find(|&p| self.critical_matches(p))
+        {
             self.go_to(ply);
         }
     }
@@ -2096,7 +2200,7 @@ impl<'a> FrameAnalysis<'a> {
         let (position, candidate) = if in_review {
             let fen = state.current_fen();
             let original = state.original_analysis(fen, state.current_mainline_ply());
-            let live = state.live_positions.get(fen);
+            let live = state.data().live_positions.get(fen);
             (
                 pick_position(original, live),
                 pick_candidate(original, live),
@@ -2165,7 +2269,7 @@ pub(crate) fn display_classification(
         C::Blunder => D::Blunder,
     }
 }
-fn prefer_live(
+pub(crate) fn prefer_live(
     old: &engineroom_backend::review::types::PositionAnalysis,
     new: &engineroom_backend::review::types::PositionAnalysis,
 ) -> bool {
@@ -2227,33 +2331,34 @@ mod council_regressions {
             Some(review_data::Classification::Good)
         );
         assert_eq!(
-            state.variations.node(0, 1).class,
+            state.variations().node(0, 1).class,
             Some(engineroom_backend::review::types::Classification::Bom)
         );
     }
     #[test]
     fn mainline_repeated_fen_uses_its_ply_and_live_candidate_policy() {
         let mut state = State::fixture();
-        let initial = state.game.positions()[0].clone();
-        state.game.replace_position(1, initial);
-        let positions = &mut state.real_result.as_mut().unwrap().positions;
+        let initial = state.game().positions()[0].clone();
+        state.game_mut().replace_position(1, initial);
+        let positions = &mut state.real_result_mut().as_mut().unwrap().positions;
         positions[1].fen = positions[0].fen.clone();
         positions[0].cp = 10;
         positions[1].cp = 42;
         positions[1].lines[0].cp = 42;
-        state.ply = 1;
+        *state.ply_mut() = 1;
         assert_eq!(state.position_analysis().unwrap().cp, 42);
         assert_eq!(state.candidates()[0].cp, 42);
-        let mut live = state.real_result.as_ref().unwrap().positions[1].clone();
+        let mut live = state.real_result().as_ref().unwrap().positions[1].clone();
         live.depth += 1;
         live.cp = 99;
         live.lines[0].cp = 99;
-        state.live_positions.insert(live.fen.clone(), live);
+        state.live_positions_mut().insert(live.fen.clone(), live);
         assert_eq!(state.position_analysis().unwrap().cp, 99);
         assert_eq!(state.candidates()[0].cp, 99);
-        state.variations.root(1, state.position().clone());
-        state.active_variation = Some(0);
-        state.live_positions.clear();
+        let position = state.position().clone();
+        state.variations_mut().root(1, position);
+        *state.active_variation_mut() = Some(0);
+        state.live_positions_mut().clear();
         assert_eq!(state.position_analysis().unwrap().cp, 42);
         assert_eq!(state.candidates()[0].cp, 42);
     }
@@ -2261,7 +2366,7 @@ mod council_regressions {
     #[test]
     fn classification_lookup_handles_non_sequential_results() {
         let mut state = State::fixture();
-        let moves = &mut state.real_result.as_mut().unwrap().moves;
+        let moves = &mut state.real_result_mut().as_mut().unwrap().moves;
         moves.swap(0, 1);
         assert_eq!(
             state.classification(1),
@@ -2274,7 +2379,7 @@ mod council_regressions {
     fn playback_depth_does_not_hide_requested_candidate_lines() {
         use engineroom_backend::review::types::Search;
         let state = State::fixture();
-        let mut full = state.real_result.as_ref().unwrap().positions[0].clone();
+        let mut full = state.real_result().as_ref().unwrap().positions[0].clone();
         assert!(full.lines.len() > 1);
         full.search = Some(Search {
             purpose: "refinement".into(),
@@ -2295,11 +2400,11 @@ mod council_regressions {
     #[test]
     fn candidate_chances_come_from_the_same_analysis_as_the_lines() {
         let mut state = State::fixture();
-        let original = state.real_result.as_ref().unwrap().positions[0].clone();
+        let original = state.real_result().as_ref().unwrap().positions[0].clone();
         let mut live = original.clone();
         live.lines.truncate(1);
         live.depth += 10;
-        state.live_positions.insert(live.fen.clone(), live);
+        state.live_positions_mut().insert(live.fen.clone(), live);
         let candidates = state.candidates();
         assert_eq!(candidates.len(), original.lines.len());
         assert_eq!(candidates[1].win_pct, original.lines[1].win_pct);
@@ -2308,23 +2413,25 @@ mod council_regressions {
     fn live_error_pauses_playback_and_retains_the_failed_request_key() {
         let mut state = State::fixture();
         state.playing = true;
-        state.live_running = true;
-        state.live_key = Some("position:settings:true".into());
+        *state.live_running_mut() = true;
+        *state.live_key_mut() = Some("position:settings:true".into());
         state.stop_live_with_error("motor indisponível".into());
         assert!(!state.playing);
-        assert!(!state.live_running);
-        assert_eq!(state.live_key.as_deref(), Some("position:settings:false"));
-        assert_eq!(state.live_error.as_deref(), Some("motor indisponível"));
+        assert!(!state.live_running());
+        assert_eq!(state.live_key().as_deref(), Some("position:settings:false"));
+        assert_eq!(state.live_error().as_deref(), Some("motor indisponível"));
     }
     #[test]
     fn stronger_evaluations_and_variation_feedback_remain_separate() {
         use engineroom_backend::review::types::{Classification, Search};
         let mut state = State::fixture();
-        let original = state.real_result.as_ref().unwrap().positions[0].clone();
+        let original = state.real_result().as_ref().unwrap().positions[0].clone();
         let mut weaker = original.clone();
         weaker.depth = original.depth.saturating_sub(1);
         weaker.cp = 999;
-        state.live_positions.insert(weaker.fen.clone(), weaker);
+        state
+            .live_positions_mut()
+            .insert(weaker.fen.clone(), weaker);
         assert_eq!(state.position_analysis().unwrap().cp, original.cp);
         let mut playback = original.clone();
         playback.search = Some(Search {
@@ -2338,9 +2445,9 @@ mod council_regressions {
         let node = state
             .variation_node_id()
             .expect("variation move has identity");
-        let index = state.active_variation.unwrap();
+        let index = state.active_variation().unwrap();
         state
-            .variations
+            .variations_mut()
             .set_class(index, 1, Some(Classification::Bom));
         assert_eq!(
             state.displayed_classification(),
@@ -2414,12 +2521,14 @@ mod council_regressions {
         // Position policy prefers the deeper live result; candidate policy
         // prefers more lines. A live entry that is deeper but has fewer
         // lines splits the two views, and the frame must reflect both.
-        let original = state.real_result.as_ref().unwrap().positions[0].clone();
+        let original = state.real_result().as_ref().unwrap().positions[0].clone();
         let mut live = original.clone();
         live.lines.truncate(1);
         live.depth += 10;
         live.cp = 777;
-        state.live_positions.insert(live.fen.clone(), live.clone());
+        state
+            .live_positions_mut()
+            .insert(live.fen.clone(), live.clone());
         let frame = FrameAnalysis::new(&state);
         assert_eq!(
             frame.position().unwrap().cp,
@@ -2443,7 +2552,7 @@ mod council_regressions {
         // Borrowed results are the very entries in the state, not copies.
         assert!(std::ptr::eq(
             frame.position().unwrap(),
-            state.live_positions.get(&live.fen).unwrap()
+            state.live_positions().get(&live.fen).unwrap()
         ));
     }
 
@@ -2458,14 +2567,14 @@ mod council_regressions {
         assert_eq!(frame.last_move(), expected);
         // Corrupting the SAN text after parse must not change the highlight:
         // the packed move decoded at parse time is authoritative.
-        let corrupt_at = state.ply - 1;
-        state.game.moves[corrupt_at] = "not-a-move".into();
+        let corrupt_at = state.ply() - 1;
+        state.game_mut().moves[corrupt_at] = "not-a-move".into();
         assert_eq!(state.last_move(), expected);
         assert_eq!(FrameAnalysis::new(&state).last_move(), expected);
         // Castling highlight uses the king destination from the packed move.
         let mut castle = State::fixture();
         castle.page = Page::Review;
-        castle.game = crate::game::parse(
+        *castle.game_mut() = crate::game::parse(
             "[Event \"x\"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. c3 Nf6 5. d4 exd4 6. cxd4 Bb4+ 7. Nc3 Nxe4 8. O-O Nxc3 *",
         )
         .expect("castle PGN is legal");
@@ -2478,7 +2587,7 @@ mod council_regressions {
         assert_eq!(
             castle.last_move(),
             Some(crate::review_data::packed_squares(
-                castle.game.packed_move(14).unwrap()
+                castle.game().packed_move(14).unwrap()
             ))
         );
     }
@@ -2486,7 +2595,7 @@ mod council_regressions {
     #[test]
     fn cached_fen_matches_serialized_position_across_mainline_and_variations() {
         let mut state = State::fixture();
-        for ply in 0..=state.game.moves.len() {
+        for ply in 0..=state.game().moves.len() {
             state.go_to(ply);
             assert_eq!(
                 state.current_fen(),
@@ -2496,9 +2605,9 @@ mod council_regressions {
         }
         state.go_to(1);
         state.explore_candidate();
-        let index = state.active_variation.expect("fixture has a candidate");
-        for cursor in 0..state.variations[index].len() {
-            state.variations[index].cursor = cursor;
+        let index = state.active_variation().expect("fixture has a candidate");
+        for cursor in 0..state.variations()[index].len() {
+            state.variations_mut()[index].cursor = cursor;
             assert_eq!(
                 state.current_fen(),
                 engineroom_backend::review::core::fen(state.position()),
@@ -2506,11 +2615,11 @@ mod council_regressions {
             );
         }
         let mut setup = State::fixture();
-        setup.game = crate::game::parse(
+        *setup.game_mut() = crate::game::parse(
             "[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *",
         )
         .expect("FEN setup PGN");
-        for ply in 0..=setup.game.moves.len() {
+        for ply in 0..=setup.game().moves.len() {
             setup.go_to(ply);
             assert_eq!(
                 setup.current_fen(),

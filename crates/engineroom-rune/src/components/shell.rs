@@ -167,11 +167,11 @@ fn review_row(
     let key = entry.key;
     let active = s.active_workspace == Some(key);
     let (status, detail) = if active {
-        if let Some((done, total)) = s.real_progress {
+        if let Some((done, total)) = entry.data.real_progress {
             ("Analisando", format!("Analisando {done} de {total}"))
-        } else if let Some(error) = &s.bridge_error {
+        } else if let Some(error) = &entry.data.bridge_error {
             ("Erro", format!("Erro · {error}"))
-        } else if s.real_result.is_some() {
+        } else if entry.data.real_result.is_some() {
             ("Concluída", "Análise concluída".to_string())
         } else {
             (status.label(), status.detail().to_string())
@@ -184,7 +184,7 @@ fn review_row(
     let folder_name = folder.map_or("Sem pasta", |folder| folder.name.as_str());
     let item = SidebarRow::new(&entry.title)
         .subtitle(status)
-        .subtitle_color(if active && s.real_progress.is_some() {
+        .subtitle_color(if active && entry.data.real_progress.is_some() {
             Color::TRANSPARENT
         } else {
             k.c.text_muted
@@ -245,7 +245,7 @@ fn review_row(
             move |s: &mut State, drag, tx| drag_session(s, drag_item.clone(), drag, tx)
         })
         .children(reorder_indicator(s, &drag_item, k))
-        .children((active && s.real_progress.is_some()).then(|| {
+        .children((active && entry.data.real_progress.is_some()).then(|| {
             ui::analysis_label(status, k.ty.caption(), s, k)
                 .absolute(if folder.is_some() { 8.0 } else { 30.0 }, 25.0)
                 .inert()

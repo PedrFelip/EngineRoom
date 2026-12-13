@@ -1,0 +1,39 @@
+//! Session selection only. No engine, checkpoint I/O or Rune rendering.
+use super::{Page, fixtures, game};
+use std::{hint::black_box, time::Instant};
+
+#[test]
+#[ignore = "opt-in workspace selection benchmark"]
+fn workspace_switch_bench() {
+    for count in [2, 5, 10, 20] {
+        let mut state = fixtures::workspace_scene();
+        for i in 2..count {
+            state.navigate(Page::Home);
+            state
+                .pgn
+                .replace_text(game::DEMO_PGN.replace("Jogador de brancas", &format!("White {i}")));
+            state.prepare();
+            state.start_review();
+        }
+        let keys: Vec<_> = state.workspace.iter().map(|entry| entry.key).collect();
+        assert_eq!(keys.len(), count);
+        let mut allocations = Vec::new();
+        for &key in &keys {
+            state.activate_review(key);
+            assert!(!state.game().moves.is_empty());
+            allocations.push(state.game().moves.as_ptr());
+        }
+        let switches = 100_000;
+        let start = Instant::now();
+        for key in keys.iter().copied().cycle().take(switches) {
+            state.activate_review(black_box(key));
+            black_box(&state);
+        }
+        let elapsed = start.elapsed();
+        for (&key, ptr) in keys.iter().zip(allocations) {
+            state.activate_review(key);
+            assert_eq!(state.game().moves.as_ptr(), ptr);
+        }
+        eprintln!("{count} reviews, {switches} switches: {elapsed:?}");
+    }
+}
