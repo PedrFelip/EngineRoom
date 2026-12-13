@@ -1444,10 +1444,7 @@ fn plays_stockfish_and_opens_the_completed_game_for_review_at_minimum_size() {
     tap(&mut rt, "play-start");
     tap(&mut rt, "square-e2");
     tap(&mut rt, "square-e4");
-    assert_eq!(
-        rt.state.play.game.as_ref().expect("match").game.moves,
-        ["e4"]
-    );
+    assert_eq!(rt.state.play.game().expect("match").game.moves, ["e4"]);
     tap(&mut rt, "play-resign");
     tap(&mut rt, "play-analyze");
     assert_eq!(rt.state.page, Page::Configure);
@@ -1473,20 +1470,17 @@ fn play_move_list_navigates_without_overwriting_the_match_in_small_and_large_win
             tap(&mut rt, "play-panels/segment1");
         }
         tap(&mut rt, "move-2");
-        assert_eq!(rt.state.play.cursor, 2);
+        assert_eq!(rt.state.play.cursor(), 2);
         assert!(!rt.state.play_can_move());
-        assert_eq!(rt.state.play.game.as_ref().expect("game").moves.len(), 8);
+        assert_eq!(rt.state.play.game().expect("game").moves.len(), 8);
         tap(&mut rt, "play-current");
-        assert_eq!(rt.state.play.cursor, 8);
+        assert_eq!(rt.state.play.cursor(), 8);
         assert!(rt.state.play_can_move());
         tap(&mut rt, "play-add");
         tap(&mut rt, "play-start");
         assert_eq!(rt.state.play.sessions.len(), 2);
         tap(&mut rt, "play-session-1");
-        assert_eq!(
-            rt.state.play.game.as_ref().expect("first game").moves.len(),
-            8
-        );
+        assert_eq!(rt.state.play.game().expect("first game").moves.len(), 8);
         tap(&mut rt, "close-play-2");
         assert_eq!(rt.state.play.sessions.len(), 1);
         assert_eq!(rt.state.play.active, Some(1));
@@ -1526,8 +1520,7 @@ fn play_aids_are_opt_in_and_locked_to_each_match() {
     assert!(
         rt.state
             .play
-            .game
-            .as_ref()
+            .game()
             .is_some_and(|g| g.show_eval && g.show_feedback)
     );
     assert!(rt.presented("evaluation-meter").is_some());
@@ -1575,10 +1568,10 @@ fn consulting_an_old_move_offers_a_return_to_the_live_position() {
     }
     assert!(rt.presented("play-history-banner").is_none());
     tap(&mut rt, "move-2");
-    assert_eq!(rt.state.play.cursor, 2);
+    assert_eq!(rt.state.play.cursor(), 2);
     assert!(rt.presented("play-history-banner").is_some());
     tap(&mut rt, "play-return-live");
-    assert_eq!(rt.state.play.cursor, 8);
+    assert_eq!(rt.state.play.cursor(), 8);
     assert!(rt.presented("play-history-banner").is_none());
 }
 
@@ -1600,7 +1593,7 @@ fn assisted_feedback_and_retry_stay_inside_the_inspector() {
     for (width, height) in [(720.0, 560.0), (1440.0, 1080.0)] {
         let mut rt = runtime();
         rt.state = fixtures::play_scene(1);
-        let game = rt.state.play.game.as_mut().expect("fixture match");
+        let game = rt.state.play.game_mut().expect("fixture match");
         game.show_feedback = true;
         game.evaluations = vec![Some(0); game.game.positions().len()];
         game.aid_error = Some("temporary failure".into());
@@ -1627,16 +1620,8 @@ fn assisted_feedback_and_retry_stay_inside_the_inspector() {
             );
         }
         tap(&mut rt, "play-retry-aids");
-        assert!(
-            rt.state
-                .play
-                .game
-                .as_ref()
-                .expect("match")
-                .aid_error
-                .is_none()
-        );
-        assert!(rt.state.play.game.as_ref().expect("match").show_feedback);
+        assert!(rt.state.play.game().expect("match").aid_error.is_none());
+        assert!(rt.state.play.game().expect("match").show_feedback);
         assert!(rt.find("play-show-feedback").is_none());
     }
 }
@@ -1698,7 +1683,7 @@ fn special_mode_starts_a_draw_seeking_match_without_elo() {
     );
     assert!(rt.find("play-color").is_some());
     tap(&mut rt, "play-start");
-    let game = rt.state.play.game.as_ref().expect("special match starts");
+    let game = rt.state.play.game().expect("special match starts");
     assert_eq!(game.mode, play::PlayMode::Draw);
     assert!(!game.show_eval && !game.show_feedback);
     assert!(game.game.black.contains("Busca pelo empate"));
@@ -1741,7 +1726,7 @@ fn draw_preview_choices_stay_demonstrative_and_preserve_the_normal_setup() {
     tap(&mut rt, "play-normal-back");
     assert_eq!(rt.state.play.setup, play::PlaySetup::Normal);
     rt.state.start_play();
-    let game = rt.state.play.game.as_ref().expect("normal match starts");
+    let game = rt.state.play.game().expect("normal match starts");
     assert_eq!(game.human, shakmaty::Color::Black);
     assert!(game.show_eval && !game.show_feedback);
 }

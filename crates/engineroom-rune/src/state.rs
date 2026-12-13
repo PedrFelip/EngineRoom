@@ -445,73 +445,112 @@ impl State {
         &mut self.data_mut().session
     }
 
+    // Board view fields resolve by page: the selected match on Play (or
+    // the idle board while Play shows its setup), the active review
+    // elsewhere. Both are read in place; nothing is mirrored into `State`.
     pub fn flipped(&self) -> bool {
         if self.page == Page::Play {
-            self.play.flipped
+            self.play
+                .current()
+                .map_or(self.play.idle.flipped, |entry| entry.flipped)
         } else {
             self.data().flipped
         }
     }
     pub fn flipped_mut(&mut self) -> &mut bool {
         if self.page == Page::Play {
-            &mut self.play.flipped
+            match self
+                .play
+                .active
+                .and_then(|key| self.play.session_index(key))
+            {
+                Some(i) => &mut self.play.sessions[i].flipped,
+                None => &mut self.play.idle.flipped,
+            }
         } else {
             &mut self.data_mut().flipped
         }
     }
     pub fn selected_square(&self) -> Option<usize> {
         if self.page == Page::Play {
-            self.play.selected_square
+            self.play
+                .current()
+                .map_or(self.play.idle.selected_square, |entry| {
+                    entry.selected_square
+                })
         } else {
             self.data().selected_square
         }
     }
     pub fn selected_square_mut(&mut self) -> &mut Option<usize> {
         if self.page == Page::Play {
-            &mut self.play.selected_square
+            match self
+                .play
+                .active
+                .and_then(|key| self.play.session_index(key))
+            {
+                Some(i) => &mut self.play.sessions[i].selected_square,
+                None => &mut self.play.idle.selected_square,
+            }
         } else {
             &mut self.data_mut().selected_square
         }
     }
     pub fn promotion_pending(&self) -> Option<(usize, usize)> {
         if self.page == Page::Play {
-            self.play.promotion_pending
+            self.play
+                .current()
+                .map_or(self.play.idle.promotion, |entry| entry.promotion)
         } else {
             self.data().promotion_pending
         }
     }
     pub fn promotion_pending_mut(&mut self) -> &mut Option<(usize, usize)> {
         if self.page == Page::Play {
-            &mut self.play.promotion_pending
+            match self
+                .play
+                .active
+                .and_then(|key| self.play.session_index(key))
+            {
+                Some(i) => &mut self.play.sessions[i].promotion,
+                None => &mut self.play.idle.promotion,
+            }
         } else {
             &mut self.data_mut().promotion_pending
         }
     }
     pub fn active_variation(&self) -> Option<usize> {
         if self.page == Page::Play {
-            self.play.active_variation
+            // Play never explores review variations.
+            None
         } else {
             self.data().active_variation
         }
     }
+    /// Review-only: Play never explores variations.
     #[cfg(test)]
     pub fn active_variation_mut(&mut self) -> &mut Option<usize> {
-        if self.page == Page::Play {
-            &mut self.play.active_variation
-        } else {
-            &mut self.data_mut().active_variation
-        }
+        &mut self.data_mut().active_variation
     }
     pub fn compact_panel(&self) -> bool {
         if self.page == Page::Play {
-            self.play.compact_panel
+            self.play
+                .current()
+                .map_or(self.play.idle.compact_panel, |entry| entry.compact_panel)
         } else {
             self.data().compact_panel
         }
     }
     pub fn compact_panel_mut(&mut self) -> &mut bool {
         if self.page == Page::Play {
-            &mut self.play.compact_panel
+            match self
+                .play
+                .active
+                .and_then(|key| self.play.session_index(key))
+            {
+                Some(i) => &mut self.play.sessions[i].compact_panel,
+                None => &mut self.play.idle.compact_panel,
+            }
         } else {
             &mut self.data_mut().compact_panel
         }
@@ -1180,15 +1219,8 @@ impl State {
         }
         if page == Page::Play && self.page != Page::Play {
             self.clear_active_review();
-            self.play.selected_square = None;
-            if let Some(game) = &self.play.game {
-                let human_black = game.human.is_black();
-                self.play.flipped = self
-                    .play
-                    .sessions
-                    .iter()
-                    .find(|entry| Some(entry.key) == self.play.active)
-                    .map_or(human_black, |entry| entry.flipped);
+            if let Some(entry) = self.play.current_mut() {
+                entry.selected_square = None;
             }
         }
         self.invalidate_history_load();
@@ -1208,11 +1240,8 @@ impl State {
         self.analysis_settings_open = false;
         self.select_open = false;
         self.confirm_clear_history = false;
-        if page == Page::Play {
-            self.restore_play_promotion();
-        }
-        // Review promotions need no restore: each entry owns its pending
-        // promotion, and the page-aware accessors resolve it directly.
+        // Promotions need no restore: each review entry and each match owns
+        // its pending promotion, and the page-aware accessors resolve it.
     }
     pub(crate) fn apply_history_page(
         &mut self,
@@ -1672,7 +1701,7 @@ impl State {
     }
     pub fn next(&mut self) {
         if self.page == Page::Play {
-            self.play_go_to(self.play.cursor + 1);
+            self.play_go_to(self.play.cursor() + 1);
             return;
         }
         self.playing = false;
@@ -1689,7 +1718,7 @@ impl State {
     }
     pub fn previous(&mut self) {
         if self.page == Page::Play {
-            self.play_go_to(self.play.cursor.saturating_sub(1));
+            self.play_go_to(self.play.cursor().saturating_sub(1));
             return;
         }
         self.playing = false;
@@ -1737,7 +1766,7 @@ impl State {
     }
     pub fn last(&mut self) {
         if self.page == Page::Play {
-            self.play_go_to(self.play.game.as_ref().map_or(0, |g| g.moves.len()));
+            self.play_go_to(self.play.game().map_or(0, |g| g.moves.len()));
             return;
         }
         self.playing = false;
@@ -1753,7 +1782,7 @@ impl State {
     }
     pub fn displayed_game(&self) -> &Game {
         if self.page == Page::Play
-            && let Some(game) = &self.play.game
+            && let Some(game) = self.play.game()
         {
             &game.game
         } else {
@@ -1762,9 +1791,9 @@ impl State {
     }
     pub fn position(&self) -> &Chess {
         if self.page == Page::Play
-            && let Some(game) = &self.play.game
+            && let Some(entry) = self.play.current()
         {
-            return &game.game.positions()[self.play.cursor.min(game.moves.len())];
+            return &entry.game.game.positions()[entry.cursor.min(entry.game.moves.len())];
         }
         let data = self.data();
         match data.active_variation {
@@ -1791,12 +1820,11 @@ impl State {
     }
     pub fn last_move(&self) -> Option<(usize, usize)> {
         if self.page == Page::Play {
-            return self
-                .play
+            let entry = self.play.current()?;
+            return entry
                 .game
-                .as_ref()?
                 .moves
-                .get(self.play.cursor.checked_sub(1)?)
+                .get(entry.cursor.checked_sub(1)?)
                 .copied()
                 .map(review_data::squares);
         }

@@ -15,6 +15,9 @@ pub enum Side {
     Random,
 }
 
+/// One match against Stockfish: the single owner of its board, cursor,
+/// engine request and view state. `Play` only selects one by key; nothing
+/// is copied in or out when the selection changes.
 #[derive(Clone)]
 pub struct PlaySession {
     pub request: Option<u64>,
@@ -26,6 +29,94 @@ pub struct PlaySession {
     pub flipped: bool,
     pub error: Option<String>,
     pub promotion: Option<(usize, usize)>,
+    /// Transient square selection; never persisted, cleared on activation.
+    pub selected_square: Option<usize>,
+    /// Compact move list toggle; never persisted, reset on activation.
+    pub compact_panel: bool,
+}
+
+impl PlaySession {
+    pub fn new(key: u64, game: Match) -> Self {
+        Self {
+            request: None,
+            key,
+            folder_id: None,
+            flipped: game.human.is_black(),
+            game,
+            cursor: 0,
+            error: None,
+            promotion: None,
+            selected_square: None,
+            compact_panel: false,
+        }
+    }
+    /// Whether the human may move on the visible board right now.
+    pub fn can_move(&self) -> bool {
+        self.game.human_turn() && self.cursor == self.game.moves.len() && self.request.is_none()
+    }
+    /// Whether the engine owes this match a reply that has not been requested.
+    pub fn awaits_engine(&self) -> bool {
+        self.game.result.is_none()
+            && !self.game.human_turn()
+            && self.request.is_none()
+            && self.error.is_none()
+    }
+    pub fn push_move(&mut self, m: Move) {
+        self.error = self.game.push(m).err();
+        self.cursor = self.game.moves.len();
+        self.selected_square = None;
+    }
+    /// Applies the engine reply. A reader following the live end of the
+    /// game keeps following it; one browsing history stays where it is.
+    pub fn apply_engine_reply(&mut self, result: Result<String, String>) {
+        self.request = None;
+        let following = self.cursor == self.game.moves.len();
+        self.error = result.and_then(|text| self.game.engine_move(&text)).err();
+        if following {
+            self.cursor = self.game.moves.len();
+        }
+    }
+    pub fn apply_aid(&mut self, result: Result<Vec<(usize, i32)>, String>) {
+        self.game.aid_request = None;
+        match result {
+            Ok(scores) => {
+                self.game
+                    .evaluations
+                    .resize(self.game.game.positions().len(), None);
+                for (ply, cp) in scores {
+                    if let Some(value) = self.game.evaluations.get_mut(ply) {
+                        *value = Some(cp);
+                    }
+                }
+            }
+            Err(error) => self.game.aid_error = Some(error),
+        }
+    }
+    pub fn go_to(&mut self, ply: usize) {
+        self.cursor = ply.min(self.game.moves.len());
+        self.selected_square = None;
+        self.promotion = None;
+    }
+    pub fn resign(&mut self) {
+        self.game.resign();
+        self.selected_square = None;
+        self.promotion = None;
+    }
+    /// Resets transient view state when the match becomes visible.
+    pub fn enter_view(&mut self) {
+        self.selected_square = None;
+        self.compact_panel = false;
+    }
+}
+
+/// Board controls used while the Play page shows no match (setup screen).
+/// Writes land here and are discarded by the next match; no session reads it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IdleBoard {
+    pub flipped: bool,
+    pub selected_square: Option<usize>,
+    pub promotion: Option<(usize, usize)>,
+    pub compact_panel: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,6 +140,7 @@ pub enum Opponent {
     Draw,
 }
 
+/// Setup choices plus the open matches, selected by key.
 pub struct Play {
     pub setup: PlaySetup,
     pub show_eval: bool,
@@ -58,28 +150,15 @@ pub struct Play {
     pub draw_show_eval: bool,
     pub draw_show_feedback: bool,
     pub sessions: Vec<PlaySession>,
+    /// Key of the selected match. It stays selected while another page is
+    /// visible; `Page::Play` shows it again on return.
     pub active: Option<u64>,
     pub next_key: u64,
-    pub cursor: usize,
     pub rating: u32,
     pub side: Side,
-    pub game: Option<Match>,
+    /// Last issued engine request id, shared by moves and training aids.
     pub request: u64,
-    pub thinking: bool,
-    pub error: Option<String>,
-    /// Live board orientation for the active match; parked into its
-    /// `PlaySession` by `save_play`, mirroring `promotion`.
-    pub flipped: bool,
-    /// Live square selection for the active match. Session-local like
-    /// `flipped`; never shared with the review entries.
-    pub selected_square: Option<usize>,
-    /// Pending promotion choice for the active match (see `PlaySession`).
-    pub promotion_pending: Option<(usize, usize)>,
-    /// Play never explores review variations; kept so the shared board
-    /// accessors resolve uniformly by page.
-    pub active_variation: Option<usize>,
-    /// Whether the side panel shows the compact move list on the Play page.
-    pub compact_panel: bool,
+    pub idle: IdleBoard,
 }
 impl Default for Play {
     fn default() -> Self {
@@ -93,19 +172,61 @@ impl Default for Play {
             sessions: Vec::new(),
             active: None,
             next_key: 0,
-            cursor: 0,
             rating: 1500,
             side: Side::White,
-            game: None,
             request: 0,
-            thinking: false,
-            error: None,
-            flipped: false,
-            selected_square: None,
-            promotion_pending: None,
-            active_variation: None,
-            compact_panel: false,
+            idle: IdleBoard::default(),
         }
+    }
+}
+
+impl Play {
+    pub fn session_index(&self, key: u64) -> Option<usize> {
+        self.sessions.iter().position(|entry| entry.key == key)
+    }
+    pub fn session(&self, key: u64) -> Option<&PlaySession> {
+        self.sessions.iter().find(|entry| entry.key == key)
+    }
+    pub fn session_mut(&mut self, key: u64) -> Option<&mut PlaySession> {
+        self.sessions.iter_mut().find(|entry| entry.key == key)
+    }
+    /// The selected match, read in place.
+    pub fn current(&self) -> Option<&PlaySession> {
+        self.session(self.active?)
+    }
+    pub fn current_mut(&mut self) -> Option<&mut PlaySession> {
+        let key = self.active?;
+        self.session_mut(key)
+    }
+    pub fn game(&self) -> Option<&Match> {
+        self.current().map(|entry| &entry.game)
+    }
+    pub fn game_mut(&mut self) -> Option<&mut Match> {
+        self.current_mut().map(|entry| &mut entry.game)
+    }
+    pub fn cursor(&self) -> usize {
+        self.current().map_or(0, |entry| entry.cursor)
+    }
+    /// The selected match is waiting for the engine's reply.
+    pub fn thinking(&self) -> bool {
+        self.current().is_some_and(|entry| entry.request.is_some())
+    }
+    pub fn error(&self) -> Option<&String> {
+        self.current()?.error.as_ref()
+    }
+    pub fn next_request(&mut self) -> u64 {
+        self.request += 1;
+        self.request
+    }
+    pub fn by_request(&mut self, request: u64) -> Option<&mut PlaySession> {
+        self.sessions
+            .iter_mut()
+            .find(|entry| entry.request == Some(request))
+    }
+    pub fn by_aid_request(&mut self, request: u64) -> Option<&mut PlaySession> {
+        self.sessions
+            .iter_mut()
+            .find(|entry| entry.game.aid_request == Some(request))
     }
 }
 

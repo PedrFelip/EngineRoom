@@ -149,7 +149,7 @@ octicon!(
 
 pub(super) fn playback(s: &State, k: &Kit) -> El {
     let (position, total) = if s.page == Page::Play {
-        (s.play.cursor, s.displayed_game().moves.len())
+        (s.play.cursor(), s.displayed_game().moves.len())
     } else {
         s.active_variation()
             .map_or((s.ply(), s.game().moves.len()), |i| {
@@ -317,7 +317,7 @@ pub(super) fn workspace(
     let game = s.displayed_game();
     let playing = s.page == Page::Play;
     let show_eval = if playing {
-        s.play.game.as_ref().is_some_and(|g| g.show_eval)
+        s.play.game().is_some_and(|g| g.show_eval)
     } else {
         true
     };
@@ -550,7 +550,7 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
 pub(super) fn move_list(s: &State, k: &Kit) -> El {
     let game = s.displayed_game();
     let playing = s.page == Page::Play;
-    let cursor = if playing { s.play.cursor } else { s.ply() };
+    let cursor = if playing { s.play.cursor() } else { s.ply() };
     // Transient render data: group once rather than scan every branch for every ply.
     let mut branches = vec![Vec::new(); game.moves.len() + 1];
     for (index, variation) in s.variations().iter().enumerate().filter(|_| !playing) {
@@ -635,8 +635,7 @@ pub(super) fn move_list(s: &State, k: &Kit) -> El {
                 });
             let class = if playing {
                 s.play
-                    .game
-                    .as_ref()
+                    .game()
                     .filter(|g| g.show_feedback)
                     .and_then(|g| g.training_classification(ply))
             } else if s.preferences.feedback {

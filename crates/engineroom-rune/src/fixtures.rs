@@ -217,14 +217,14 @@ pub fn play_scene(count: usize) -> State {
         for text in [
             "e2e4", "c7c6", "d2d4", "d7d5", "e4e5", "c8f5", "b1c3", "e7e6",
         ] {
-            let game = s.play.game.as_mut().expect("fixture match");
+            let game = s.play.game_mut().expect("fixture match");
             let m = text
                 .parse::<shakmaty::uci::UciMove>()
                 .expect("fixture move")
                 .to_move(game.position())
                 .expect("legal fixture move");
             game.push(m).expect("fixture match accepts move");
-            s.play.cursor = game.moves.len();
+            s.play.current_mut().expect("selected match").cursor = game.moves.len();
         }
     }
     s

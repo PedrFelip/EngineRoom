@@ -47,8 +47,7 @@ impl State {
             }
         }
     }
-    pub(crate) fn workspace_document(&mut self) -> Document {
-        self.save_play();
+    pub(crate) fn workspace_document(&self) -> Document {
         Document {
             version: 1,
             reviews: self.workspace.iter().map(|v| v.persisted()).collect(),
@@ -134,9 +133,7 @@ impl State {
             Page::Review if self.active_workspace.is_none() => Page::Home,
             page => page,
         };
-        if self.page == Page::Play {
-            self.restore_play_promotion();
-        } else if self.page != Page::Review && self.page != Page::Play {
+        if self.page != Page::Review && self.page != Page::Play {
             // The draft was just replaced above (or is empty); review
             // selections stay in their entries for when Review reopens.
             self.draft.promotion_pending = None;
@@ -310,11 +307,6 @@ impl State {
             )
                 .hash(&mut hash);
         }
-        (
-            self.play.cursor,
-            self.play.game.as_ref().map(|g| (g.moves.len(), g.result)),
-        )
-            .hash(&mut hash);
         hash.finish()
     }
     pub fn flush_workspace(&mut self) {

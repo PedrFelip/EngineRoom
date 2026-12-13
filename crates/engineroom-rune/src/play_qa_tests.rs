@@ -7,7 +7,7 @@ fn promotion_position(state: &mut State) {
     let parsed =
         game::parse("[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *")
             .expect("valid promotion fixture");
-    let game = &mut state.play.game.as_mut().expect("active match").game;
+    let game = &mut state.play.game_mut().expect("active match").game;
     game.replace_position(0, parsed.positions()[0].clone());
     state.click_square(8);
     state.click_square(0);
@@ -27,10 +27,7 @@ fn returning_to_play_from_home_preserves_pending_promotion() {
         "returning to the same match must restore its pending promotion"
     );
     state.promote(Role::Knight);
-    assert_eq!(
-        state.play.game.as_ref().expect("match").game.moves,
-        ["a8=N"]
-    );
+    assert_eq!(state.play.game().expect("match").game.moves, ["a8=N"]);
 }
 
 #[test]
@@ -71,9 +68,9 @@ fn fifteen_matches_retain_historical_cursor_and_close_independently() {
     }
     for key in 1..=15 {
         state.activate_play(key);
-        assert_eq!(state.play.cursor, 0, "match {key}");
+        assert_eq!(state.play.cursor(), 0, "match {key}");
         assert!(!state.play_can_move(), "historical position in match {key}");
-        assert_eq!(state.play.game.as_ref().expect("match").game.moves, ["e4"]);
+        assert_eq!(state.play.game().expect("match").game.moves, ["e4"]);
     }
     state.close_play(1);
     assert_eq!(state.play.active, Some(15));
@@ -127,12 +124,9 @@ fn fifteen_background_moves_route_to_their_sessions_without_touching_review_stat
     assert_eq!(state.promotion_pending(), Some((8, 0)));
     for (key, _) in requests {
         state.activate_play(key);
-        assert_eq!(
-            state.play.game.as_ref().expect("game").game.moves,
-            ["e4", "e5"]
-        );
-        assert_eq!(state.play.cursor, if key == 1 { 0 } else { 2 });
-        assert!(!state.play.thinking);
+        assert_eq!(state.play.game().expect("game").game.moves, ["e4", "e5"]);
+        assert_eq!(state.play.cursor(), if key == 1 { 0 } else { 2 });
+        assert!(!state.play.thinking());
     }
 }
 
@@ -155,12 +149,9 @@ fn closed_and_resigned_games_ignore_late_results_while_other_matches_complete() 
     state.receive_play_move(requests[1], Ok("e7e5".into()));
     state.receive_play_move(requests[2], Ok("e7e5".into()));
     assert!(!state.play.sessions.iter().any(|entry| entry.key == 1));
-    assert_eq!(
-        state.play.game.as_ref().expect("resigned game").moves.len(),
-        1
-    );
+    assert_eq!(state.play.game().expect("resigned game").moves.len(), 1);
     state.activate_play(3);
-    assert_eq!(state.play.game.as_ref().expect("other game").moves.len(), 2);
+    assert_eq!(state.play.game().expect("other game").moves.len(), 2);
 }
 
 #[test]
@@ -174,16 +165,19 @@ fn background_engine_failure_is_local_and_retry_gets_a_new_request() {
     state.start_play();
     state.receive_play_move(request, Err("engine exited".into()));
     assert!(
-        state.play.error.is_none(),
+        state.play.error().is_none(),
         "failure must not leak to visible game"
     );
     state.activate_play(1);
-    assert_eq!(state.play.error.as_deref(), Some("engine exited"));
+    assert_eq!(
+        state.play.error().map(String::as_str),
+        Some("engine exited")
+    );
     state.retry_play();
     let (retry, _, _) = state.queue_play(1).expect("retry ready");
     assert_ne!(retry, request);
     state.receive_play_move(request, Ok("e7e5".into()));
-    assert!(state.play.thinking);
+    assert!(state.play.thinking());
     state.receive_play_move(retry, Ok("e7e5".into()));
     assert!(state.play_can_move());
 }
@@ -211,7 +205,7 @@ fn closing_a_parked_match_leaves_the_new_game_form_open() {
     s.start_play();
     s.open_play_setup();
     s.close_play(1);
-    assert!(s.play.game.is_none());
+    assert!(s.play.game().is_none());
     assert_eq!(s.page, Page::Play);
     assert_eq!(s.play.sessions.len(), 1);
 }
@@ -237,26 +231,15 @@ fn aid_responses_belong_to_their_match_and_closed_matches_reject_them() {
     s.play.show_eval = true;
     s.start_play();
     let key = s.play.active.expect("match");
-    s.play.game.as_mut().expect("match").aid_request = Some(900);
-    s.save_play();
-    // Keep the parked copy consistent with a queued worker.
-    s.play.sessions[0].game.aid_request = Some(900);
+    s.play.game_mut().expect("match").aid_request = Some(900);
     s.open_play_setup();
     s.start_play();
     s.receive_play_aid(900, Ok(vec![(0, 42)]));
-    assert!(
-        s.play
-            .game
-            .as_ref()
-            .expect("new match")
-            .evaluations
-            .is_empty()
-    );
+    assert!(s.play.game().expect("new match").evaluations.is_empty());
     s.activate_play(key);
     assert!(
         s.play
-            .game
-            .as_ref()
+            .game()
             .expect("assisted match")
             .evaluations
             .is_empty(),
@@ -272,14 +255,14 @@ fn retrying_aids_preserves_existing_scores_and_match_flags() {
     let mut s = State::default();
     s.play.show_eval = true;
     s.start_play();
-    s.play.game.as_mut().expect("match").evaluations = vec![Some(25)];
+    s.play.game_mut().expect("match").evaluations = vec![Some(25)];
     s.play.sessions[0].game.evaluations = vec![Some(25)];
     s.play.sessions[0].game.aid_request = Some(801);
-    s.play.game.as_mut().expect("match").aid_request = Some(801);
+    s.play.game_mut().expect("match").aid_request = Some(801);
     s.receive_play_aid(801, Err("temporary failure".into()));
-    assert!(s.play.game.as_ref().expect("match").aid_error.is_some());
+    assert!(s.play.game().expect("match").aid_error.is_some());
     s.retry_play_aids();
-    let game = s.play.game.as_ref().expect("match");
+    let game = s.play.game().expect("match");
     assert!(game.aid_error.is_none());
     assert!(s.play.sessions[0].game.aid_error.is_none());
     assert_eq!(game.evaluations, vec![Some(25)]);
@@ -292,18 +275,11 @@ fn parking_a_match_clears_pending_aids_without_changing_flags() {
     let mut s = State::default();
     s.play.show_feedback = true;
     s.start_play();
-    let game = s.play.game.as_mut().expect("match");
+    let game = s.play.game_mut().expect("match");
     game.aid_request = Some(450);
     s.play.sessions[0].game.aid_request = Some(450);
     s.navigate(Page::Home);
     assert!(s.play.sessions[0].game.aid_request.is_none());
-    assert!(
-        s.play
-            .game
-            .as_ref()
-            .expect("parked match")
-            .aid_request
-            .is_none()
-    );
+    assert!(s.play.game().expect("parked match").aid_request.is_none());
     assert!(s.play.sessions[0].game.show_feedback);
 }

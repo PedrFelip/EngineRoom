@@ -219,8 +219,8 @@ fn evaluation_from(
     analysis: Option<&engineroom_backend::review::types::PositionAnalysis>,
 ) -> Evaluation {
     if s.page == crate::state::Page::Play {
-        return match s.play.game.as_ref() {
-            Some(game) => match game.evaluations.get(s.play.cursor).copied().flatten() {
+        return match s.play.game() {
+            Some(game) => match game.evaluations.get(s.play.cursor()).copied().flatten() {
                 Some(white_cp) => Evaluation::Scored {
                     white_cp,
                     preliminary: true,

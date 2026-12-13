@@ -264,7 +264,7 @@ fn play_row(
     let key = entry.key;
     let active = s.play.active == Some(key) && s.page == Page::Play;
     let game = if active {
-        s.play.game.as_ref().unwrap_or(&entry.game)
+        s.play.game().unwrap_or(&entry.game)
     } else {
         &entry.game
     };
@@ -360,7 +360,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
         SidebarRow::new(title)
             .icon(icon)
             .selected(
-                (s.page == page && (page != Page::Play || s.play.game.is_none()))
+                (s.page == page && (page != Page::Play || s.play.game().is_none()))
                     || (page == Page::Home && s.page == Page::Configure),
             )
             .height(36.0)

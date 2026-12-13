@@ -41,7 +41,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         shell_size[1] - 16.0,
     ];
     let layout = layout::Layout::new(
-        if s.page == Page::Review || (s.page == Page::Play && s.play.game.is_some()) {
+        if s.page == Page::Review || (s.page == Page::Play && s.play.game().is_some()) {
             review_size
         } else {
             cx.layout_size("page-body").unwrap_or([984.0, 836.0])
@@ -73,7 +73,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         content
     };
-    let trailing = ((s.page == Page::Review || (s.page == Page::Play && s.play.game.is_some()))
+    let trailing = ((s.page == Page::Review || (s.page == Page::Play && s.play.game().is_some()))
         && s.review_sidebar.is_open()
         && !layout.stacked_review())
     .then(|| {
@@ -109,7 +109,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if !matches!(s.page, Page::Review | Page::Play)
-        || (s.page == Page::Play && s.play.game.is_none())
+        || (s.page == Page::Play && s.play.game().is_none())
         || s.analysis_settings_open
         || s.folder_editor.is_some()
         || s.session_drag.is_some()
@@ -141,8 +141,8 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
 
 fn reveal_move(s: &State, tx: &mut rune::Tx) {
     if s.page == Page::Play {
-        tx.scroll_into_view(if s.play.cursor > 0 {
-            format!("move-{}", s.play.cursor)
+        tx.scroll_into_view(if s.play.cursor() > 0 {
+            format!("move-{}", s.play.cursor())
         } else {
             "move-list".into()
         });
@@ -189,16 +189,13 @@ fn spec() -> AppSpec<State> {
             }),
             ("play-draw-game", |s| {
                 *s = fixtures::play_scene(1);
-                if let Some(game) = &mut s.play.game {
+                if let Some(game) = s.play.game_mut() {
                     game.set_mode(play::PlayMode::Draw);
-                }
-                if let Some(entry) = s.play.sessions.first_mut() {
-                    entry.game.set_mode(play::PlayMode::Draw);
                 }
             }),
             ("play-assisted", |s| {
                 *s = fixtures::play_scene(1);
-                if let Some(game) = &mut s.play.game {
+                if let Some(game) = s.play.game_mut() {
                     game.show_eval = true;
                     game.show_feedback = true;
                     game.evaluations = vec![
@@ -686,7 +683,7 @@ fn spec() -> AppSpec<State> {
                 return true;
             }
             // Control is literal on every platform; cmd is also set with it on Linux/Windows.
-            if (s.page == Page::Review || (s.page == Page::Play && s.play.game.is_some()))
+            if (s.page == Page::Review || (s.page == Page::Play && s.play.game().is_some()))
                 && key.mods.ctrl
                 && key.mods.alt
                 && !key.mods.shift
