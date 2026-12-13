@@ -1952,7 +1952,7 @@ impl State {
             self.play_exploration_move(m);
         }
     }
-    fn play_exploration_move(&mut self, m: shakmaty::Move) {
+    pub(crate) fn play_exploration_move(&mut self, m: shakmaty::Move) {
         if self.page == Page::Play {
             self.push_play_move(m);
             return;

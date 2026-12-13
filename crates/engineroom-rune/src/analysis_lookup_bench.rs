@@ -27,7 +27,7 @@ fn analysis_lookup_bench() {
         core,
         types::{RawLine, RawPosition},
     };
-    use shakmaty::{CastlingMode, Position, san::SanPlus};
+    use shakmaty::san::SanPlus;
 
     const N: u32 = 20_000;
 
@@ -36,19 +36,19 @@ fn analysis_lookup_bench() {
         .positions
         .iter()
         .enumerate()
-        .map(|(ply, board)| {
+        .map(|(ply, _)| {
             let ply_cp = i32::try_from(ply).expect("bench ply fits in i32");
-            let first = board
-                .legal_moves()
-                .into_iter()
-                .next()
-                .map(|m| m.to_uci(CastlingMode::Standard).to_string());
+            let pv: Vec<_> = core_game.moves[ply..]
+                .iter()
+                .take(8)
+                .map(|m| m.uci.clone())
+                .collect();
             let lines = (0_u32..3)
                 .map(|i| RawLine {
                     unstable: false,
                     multipv: i + 1,
                     cp: ply_cp - i.cast_signed() * 10,
-                    pv: first.clone().into_iter().collect(),
+                    pv: pv.clone(),
                     san: None,
                     depth: Some(18),
                 })
@@ -57,7 +57,7 @@ fn analysis_lookup_bench() {
                 fen: core_game.fens[ply].clone(),
                 cp: ply_cp,
                 depth: 18,
-                pv: first.into_iter().collect(),
+                pv,
                 lines,
             }
         })
@@ -66,13 +66,13 @@ fn analysis_lookup_bench() {
 
     let mut state = State::fixture();
     state.game = crate::game::parse(BENCH_GAME).expect("legal bench PGN");
-    state.ply = state.game.moves.len();
+    state.ply = 32;
     state.real_result = Some(review);
 
     // A variation with cursor > 0 makes current_mainline_ply() return None so the
-    // FEN lookup scans the whole positions vector, as it does for branch moves.
+    // FEN lookup scans the positions vector, as it does for branch moves.
     let mut variation = crate::variation::Variation::new(0, state.game.positions()[0].clone());
-    for san in &state.game.moves {
+    for san in &state.game.moves[..state.ply] {
         let mv = san
             .parse::<SanPlus>()
             .expect("legal SAN")
@@ -84,6 +84,7 @@ fn analysis_lookup_bench() {
     state.variations.push(variation);
     state.active_variation = Some(0);
 
+    assert_eq!(state.candidates()[0].moves.len(), 8);
     for _ in 0..200 {
         black_box(state.position_analysis().map(|a| a.cp));
         black_box(state.candidate_roots().len());
@@ -107,4 +108,35 @@ fn analysis_lookup_bench() {
         black_box(state.candidate_roots().len());
         black_box(state.candidate_previews().len());
     });
+}
+
+#[test]
+#[ignore = "paired Strobe workload for branching and session snapshots"]
+fn variation_branch_bench() {
+    use shakmaty::Position;
+    let mut state = State::fixture();
+    state.page = Page::Review;
+    state.game = crate::game::parse(BENCH_GAME).unwrap();
+    state.ply = 0;
+    for _ in 0..100 {
+        state.variations.clear();
+        state.active_variation = None;
+        for san in state.game.moves.clone() {
+            let m = san
+                .parse::<shakmaty::san::SanPlus>()
+                .unwrap()
+                .san
+                .to_move(state.position())
+                .unwrap();
+            state.play_exploration_move(m);
+        }
+        for _ in 0..256 {
+            state.active_variation = Some(0);
+            state.variations[0].cursor = 32;
+            let m = state.position().legal_moves()[0];
+            state.play_exploration_move(m);
+        }
+        assert_eq!(state.variations.len(), 257);
+        black_box(state.variations.clone());
+    }
 }
