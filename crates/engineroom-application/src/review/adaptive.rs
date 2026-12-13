@@ -320,6 +320,18 @@ pub fn targets(critical: &[Critical], count: usize, profile: Profile) -> Vec<Tar
 /// Context follows the played sequence; Stockfish already searches continuations
 /// inside each position. Only selected decisions may open an optional sequence.
 pub fn review_targets(game: &Game, raw: &[RawPosition], profile: Profile) -> Vec<Target> {
+    let chances: Vec<_> = raw.iter().map(|r| win_pct(r.cp)).collect();
+    let book = opening(&game.moves).map_or(0, |(n, _)| n);
+    ranked_targets(game, &chances, rank(game, raw), book, profile)
+}
+
+pub(super) fn ranked_targets(
+    game: &Game,
+    chances: &[f64],
+    mut critical: Vec<Critical>,
+    book: usize,
+    profile: Profile,
+) -> Vec<Target> {
     let positions = &game.positions;
     let mut forcing = FixedBitSet::with_capacity(game.moves.len());
     for (i, m) in game.moves.iter().enumerate() {
@@ -331,9 +343,7 @@ pub fn review_targets(game: &Game, raw: &[RawPosition], profile: Profile) -> Vec
                 || (positions[i].is_check() || positions[i].legal_moves().len() == 1),
         );
     }
-    let unstable = |i: usize| (win_pct(raw[i].cp) - (100.0 - win_pct(raw[i + 1].cp))).abs() >= 2.0;
-    let mut critical = rank(game, raw);
-    let book = opening(&game.moves).map_or(0, |(n, _)| n);
+    let unstable = |i: usize| (chances[i] - (100.0 - chances[i + 1])).abs() >= 2.0;
     let mut sacrifices = FixedBitSet::with_capacity(game.moves.len());
     for (i, candidate) in critical.iter_mut().enumerate().skip(book) {
         if i + 2 >= positions.len() {
@@ -348,7 +358,7 @@ pub fn review_targets(game: &Game, raw: &[RawPosition], profile: Profile) -> Vec
             && (material(before, color) - material(before, !color))
                 - (material(after, color) - material(after, !color))
                 >= 200
-            && win_pct(raw[i].cp) - win_pct(raw[i + 2].cp) <= 5.0
+            && chances[i] - chances[i + 2] <= 5.0
             && game.moves[i + 1].uci.is_capture();
         if is_sacrifice {
             sacrifices.insert(i);
@@ -358,13 +368,13 @@ pub fn review_targets(game: &Game, raw: &[RawPosition], profile: Profile) -> Vec
             }
         }
     }
-    let mut selected = targets(&critical, raw.len(), profile);
+    let mut selected = targets(&critical, chances.len(), profile);
     let limit = profile
         .minimum
-        .max((raw.len() as f64 * profile.fraction).ceil() as usize);
+        .max((chances.len() as f64 * profile.fraction).ceil() as usize);
     const WORD_BITS: usize = u64::BITS as usize;
     let word_and_mask = |index: usize| (index / WORD_BITS, 1_u64 << (index % WORD_BITS));
-    let mut selected_positions = vec![0_u64; raw.len().div_ceil(WORD_BITS)];
+    let mut selected_positions = vec![0_u64; chances.len().div_ceil(WORD_BITS)];
     for target in &selected {
         let (word, mask) = word_and_mask(target.position_index);
         selected_positions[word] |= mask;
