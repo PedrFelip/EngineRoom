@@ -78,7 +78,7 @@ impl State {
             .and_then(|entry| entry.request.take())
             && let Some(bridge) = &self.bridge
         {
-            bridge.cancel_play(request);
+            let _ = bridge.send(crate::bridge::Command::CancelPlay(request));
         }
     }
     // Request identity belongs to the match, never to the visible page.
@@ -138,7 +138,7 @@ impl State {
             if let Some(request) = entry.game.aid_request.take()
                 && let Some(bridge) = &self.bridge
             {
-                bridge.cancel_play(request);
+                let _ = bridge.send(crate::bridge::Command::CancelPlay(request));
             }
         }
     }
@@ -260,7 +260,7 @@ impl State {
                 .into_iter()
                 .flatten()
             {
-                bridge.cancel_play(request);
+                let _ = bridge.send(crate::bridge::Command::CancelPlay(request));
             }
         }
         if self.play.active == Some(key) {

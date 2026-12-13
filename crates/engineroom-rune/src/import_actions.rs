@@ -30,7 +30,7 @@ impl State {
     pub fn cancel_chesscom(&mut self) {
         let id = self.import.chess.invalidate();
         if let Some(bridge) = &self.bridge {
-            bridge.cancel_chesscom(id);
+            let _ = bridge.send(crate::bridge::Command::CancelChessCom { request_id: id });
         }
     }
     pub fn chess_username_changed(&mut self) {
@@ -68,8 +68,11 @@ impl State {
             .bridge
             .as_ref()
             .ok_or_else(|| "Serviço de importação indisponível.".to_string())
-            .and_then(|bridge| bridge.search_chesscom(request))
-        {
+            .and_then(|bridge| {
+                bridge
+                    .send(crate::bridge::Command::SearchChessCom(request))
+                    .map_err(|error| error.to_string())
+            }) {
             Ok(()) => self.import.chess.loading = true,
             Err(error) => {
                 self.import.chess.loading = false;
@@ -170,8 +173,11 @@ impl State {
             .bridge
             .as_ref()
             .ok_or_else(|| "Serviço de importação indisponível.".to_string())
-            .and_then(|bridge| bridge.read_file(path))
-        {
+            .and_then(|bridge| {
+                bridge
+                    .send(crate::bridge::Command::ReadFile(path))
+                    .map_err(|error| error.to_string())
+            }) {
             Ok(()) => {
                 self.import.file.loading = true;
                 self.import.file.context = Some(self.import.context(self.page));

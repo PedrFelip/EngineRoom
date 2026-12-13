@@ -56,7 +56,9 @@ impl State {
     }
     pub fn refresh_storage(&mut self) {
         if let Some(bridge) = &self.bridge {
-            let result = bridge.storage_stats();
+            let result = bridge
+                .query(crate::bridge::Query::StorageStats)
+                .map_err(|error| error.to_string());
             self.storage.submitted(result);
         }
     }
@@ -72,11 +74,13 @@ impl State {
         }
         self.storage.confirm_clear_history = false;
         if let Some(bridge) = &self.bridge {
-            let result = if history {
-                bridge.clear_history()
-            } else {
-                bridge.clear_cache()
-            };
+            let result = bridge
+                .send(if history {
+                    crate::bridge::Command::ClearHistory
+                } else {
+                    crate::bridge::Command::ClearCache
+                })
+                .map_err(|error| error.to_string());
             if result.is_ok() {
                 self.storage.message = None;
             }
@@ -96,8 +100,10 @@ impl State {
             return;
         }
         if let Some(bridge) = &self.bridge {
-            self.engine_probe = crate::engine_probe::Status::Running;
-            bridge.start_probe();
+            self.engine_probe = match bridge.send(crate::bridge::Command::StartProbe) {
+                Ok(()) => crate::engine_probe::Status::Running,
+                Err(error) => crate::engine_probe::Status::Error(error.to_string()),
+            };
         } else {
             self.engine_probe =
                 crate::engine_probe::Status::Error("Serviço de motor indisponível.".into());

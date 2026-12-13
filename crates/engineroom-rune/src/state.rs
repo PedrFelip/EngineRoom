@@ -1,4 +1,5 @@
 //! Typed navigation and view state. No engine or database work runs in UI handlers.
+use crate::bridge::BackendEvent;
 use crate::{
     game::{self, Game},
     review_data,
@@ -482,39 +483,31 @@ impl State {
             .bridge
             .as_ref()
             .map_or_else(Vec::new, |bridge| bridge.drain());
-        let lifecycle = self
-            .bridge
-            .as_ref()
-            .map_or_else(Vec::new, |bridge| bridge.drain_lifecycle());
-        let files = self
-            .bridge
-            .as_ref()
-            .map_or_else(Vec::new, |bridge| bridge.drain_files());
         let picks = self
             .import
             .file
             .dialog
             .as_ref()
             .map_or_else(Vec::new, |dialog| dialog.drain());
-        let data = self
-            .bridge
-            .as_ref()
-            .map_or_else(Vec::new, |bridge| bridge.drain_data());
-        let imports = self
-            .bridge
-            .as_ref()
-            .map_or_else(Vec::new, |bridge| bridge.drain_imports());
         let mut changed = preferences_changed | avatars_changed;
-        for event in imports {
-            changed |= self.apply_import_event(event);
-        }
-        for event in data {
-            self.apply_data_event(event);
-            changed = true;
-        }
-        for result in files {
-            self.apply_file_read(result);
-            changed = true;
+        // The backend drains imports, data and files before lifecycle and
+        // review events; file picks keep their place after file reads.
+        let mut lifecycle = Vec::new();
+        let mut envelopes = Vec::new();
+        for event in events {
+            match event {
+                BackendEvent::Import(event) => changed |= self.apply_import_event(event),
+                BackendEvent::Data(event) => {
+                    self.apply_data_event(event);
+                    changed = true;
+                }
+                BackendEvent::File(result) => {
+                    self.apply_file_read(result.map_err(|error| error.to_string()));
+                    changed = true;
+                }
+                BackendEvent::Lifecycle(event) => lifecycle.push(event),
+                BackendEvent::Review(envelope) => envelopes.push(envelope),
+            }
         }
         for result in picks {
             self.apply_file_pick(result);
@@ -525,36 +518,51 @@ impl State {
         for event in lifecycle {
             changed |= self.apply_lifecycle(event);
         }
-        for envelope in events {
+        for envelope in envelopes {
             changed |= self.apply_review_envelope(envelope);
         }
         self.sync_live();
         changed
     }
-    /// Routes one data event to the feature that owns it.
+    /// Routes one data event to the feature that owns it. Structured
+    /// backend errors become presentation messages here.
     fn apply_data_event(&mut self, event: crate::bridge::DataEvent) {
-        use crate::bridge::DataEvent;
+        use crate::bridge::{BackendError, DataEvent};
+        let message = |error: BackendError| error.to_string();
         match event {
             DataEvent::PgnExport(result) => {
                 if let Some(key) = self.export_pending.take() {
-                    self.export_outcome = result.transpose().map(|outcome| (key, outcome));
+                    self.export_outcome = result
+                        .map_err(message)
+                        .transpose()
+                        .map(|outcome| (key, outcome));
                 }
             }
             DataEvent::Probe(result) => {
                 self.engine_probe = match result {
                     Ok(name) => crate::engine_probe::Status::Success(name),
-                    Err(error) => crate::engine_probe::Status::Error(error),
+                    Err(error) => crate::engine_probe::Status::Error(error.to_string()),
                 };
             }
-            DataEvent::PlayAid(request, result) => self.receive_play_aid(request, result),
-            DataEvent::PlayMove(request, result) => self.receive_play_move(request, result),
-            DataEvent::Deleted(id, result) => self.history.apply_deleted(id, result),
+            DataEvent::PlayAid(request, result) => {
+                self.receive_play_aid(request, result.map_err(message))
+            }
+            DataEvent::PlayMove(request, result) => {
+                self.receive_play_move(request, result.map_err(message))
+            }
+            DataEvent::Deleted(id, result) => {
+                self.history.apply_deleted(id, result.map_err(message));
+            }
             DataEvent::Games(Ok(page), append) => self.history.apply_page(page, append),
-            DataEvent::Games(Err(error), append) => self.history.apply_page_error(error, append),
-            DataEvent::Storage(result) => self.storage.apply_stats(result),
-            DataEvent::Cleared(result, history) => self.apply_storage_cleared(result, history),
+            DataEvent::Games(Err(error), append) => {
+                self.history.apply_page_error(message(error), append);
+            }
+            DataEvent::Storage(result) => self.storage.apply_stats(result.map_err(message)),
+            DataEvent::Cleared(result, history) => {
+                self.apply_storage_cleared(result.map_err(message), history);
+            }
             DataEvent::Game(result, reanalyze, request_id) => {
-                self.apply_history_load(request_id, result, reanalyze);
+                self.apply_history_load(request_id, result.map_err(message), reanalyze);
             }
         }
     }

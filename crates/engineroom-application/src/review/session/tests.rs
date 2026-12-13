@@ -347,6 +347,23 @@ async fn public_open_then_close_acknowledges_cleanup_and_shutdown() {
 }
 
 #[tokio::test]
+async fn close_frees_the_id_before_returning_so_reopen_succeeds() {
+    let manager = ReviewSessions::new(
+        factory(FakeState::default()),
+        Arc::new(MemoryRepo::default()),
+        None,
+    );
+    // A registered session whose task signalled `done` but has not yet
+    // unregistered itself (the window where a reopen used to race).
+    let (_session, _, done) = manager.register("session", "owner").unwrap();
+    done.send_replace(true);
+    manager.close("session", "owner").await.unwrap();
+    manager
+        .register("session", "owner")
+        .expect("close must leave the ID free for an immediate reopen");
+}
+
+#[tokio::test]
 async fn stale_intents_cannot_replace_the_latest_request() {
     let manager = ReviewSessions::new(
         factory(FakeState::default()),
