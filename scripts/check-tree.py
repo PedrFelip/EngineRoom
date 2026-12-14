@@ -6,7 +6,12 @@ ARTIFACTS = Path(__file__).resolve().parent.parent / "artifacts"
 SCENES = (
     "home", "configure", "manual", "review", "opening", "summary", "history",
     "settings", "settings-light", "settings-analysis", "settings-storage",
-    "interaction", "settings-interaction", "import", "compact",
+    "interaction", "settings-interaction", "import", "compact", "page-navigation",
+)
+# Every page root is keyed; the navigation script ends on the play setup.
+PAGES = (
+    "import-page", "configure-page", "review-page", "history-page",
+    "settings-page", "play-setup-page", "special-modes-page",
 )
 def walk(node):
     yield node
@@ -73,4 +78,7 @@ for scene in SCENES:
     if scene == "import":
         assert "04 / 4" in texts, "typed PGN imported and End reached its final position"
         assert "move-5" not in keyed, "uses the typed game, not the bundled demo"
+    if scene == "page-navigation":
+        shown = [page for page in PAGES if page in keyed]
+        assert shown == ["play-setup-page"], ("navigation ends on play setup", shown)
     print(f"{scene}: {len(elements)} elements, bounds and interactions OK")

@@ -368,7 +368,11 @@ pub fn integer_slider<S: 'static>(
 }
 
 /// Creates a bounded, scrollable page body with caller-selected spacing.
-pub fn page(content: El, padding: f32, max_width: f32) -> El {
+///
+/// `key` names the page's content root so that navigating between pages,
+/// which all share this scroll container, never reuses one page's unkeyed
+/// children for another's.
+pub fn page(key: &str, content: El, padding: f32, max_width: f32) -> El {
     col()
         .grow(1.0)
         .min_h(0.0)
@@ -382,7 +386,7 @@ pub fn page(content: El, padding: f32, max_width: f32) -> El {
                 .w_full()
                 .padding(padding)
                 .items_center()
-                .child(content.w_full().max_w(max_width)),
+                .child(content.key(key).w_full().max_w(max_width)),
         )
 }
 

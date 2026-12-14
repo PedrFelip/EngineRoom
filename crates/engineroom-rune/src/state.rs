@@ -163,6 +163,8 @@ pub struct State {
     pub engine_probe: crate::engine_probe::Status,
     avatars: Option<crate::avatar::Avatars>,
     pub bridge: Option<crate::bridge::Bridge>,
+    /// Move sounds: one worker and device for the session, started lazily.
+    pub audio: crate::audio::Audio,
     /// Global bridge failures with no owning review (backend startup and
     /// parse failures before registration). Per-review errors live in the
     /// entry's `ReviewData::bridge_error`; see `review_error`.
@@ -192,6 +194,7 @@ impl Default for State {
             engine_probe: crate::engine_probe::Status::Idle,
             avatars: None,
             bridge: None,
+            audio: Default::default(),
             bridge_error: None,
             export: Default::default(),
             page: Page::Home,

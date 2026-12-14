@@ -1050,6 +1050,7 @@ dependencies = [
  "shakmaty",
  "tempfile",
  "tokio",
+ "toml",
  "unicode-normalization",
 ]
 
@@ -6151,8 +6152,3 @@ dependencies = [
  "syn 3.0.10",
  "winnow",
 ]
-
-[[patch.unused]]
-name = "sctk-adwaita"
-version = "0.10.1"
-source = "git+https://github.com/anomalyco/rune?rev=ec8729ef2605a4ad771a85b986cc357e63b79d62#ec8729ef2605a4ad771a85b986cc357e63b79d62"
