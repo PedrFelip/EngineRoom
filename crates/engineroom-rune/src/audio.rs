@@ -11,7 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -67,7 +67,8 @@ pub struct Audio {
 
 struct Worker {
     requests: SyncSender<(Sound, f32)>,
-    thread: JoinHandle<()>,
+    stopping: Arc<AtomicBool>,
+    done: Receiver<()>,
 }
 
 impl Worker {
@@ -76,15 +77,28 @@ impl Worker {
         retry: Duration,
     ) -> Option<Self> {
         let (requests, inbox) = mpsc::sync_channel(QUEUE);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop = stopping.clone();
+        let (finished, done) = mpsc::channel();
         thread::Builder::new()
             .name("engineroom-audio".into())
-            .spawn(move || serve(make(), &inbox, retry))
+            .spawn(move || {
+                serve(make(), &inbox, retry, &stop, Instant::now);
+                let _ = finished.send(());
+            })
             .ok()
-            .map(|thread| Self { requests, thread })
+            .map(|_| Self {
+                requests,
+                stopping,
+                done,
+            })
     }
     fn stop(self) {
+        self.stopping.store(true, Ordering::Release);
         drop(self.requests);
-        let _ = self.thread.join();
+        // A native driver may hang while opening or releasing the device.
+        // Wait for backend teardown only. A stuck worker exits when the driver returns.
+        let _ = self.done.recv_timeout(Duration::from_millis(250));
     }
 }
 
@@ -126,18 +140,30 @@ impl Drop for Audio {
     }
 }
 
-/// Plays requests until every sender is gone; then the backend drops quietly.
-fn serve<B: Backend>(mut backend: B, inbox: &Receiver<(Sound, f32)>, retry: Duration) {
+/// Discard pending sounds on shutdown, including one waiting for the driver.
+fn serve<B: Backend>(
+    mut backend: B,
+    inbox: &Receiver<(Sound, f32)>,
+    retry: Duration,
+    stopping: &AtomicBool,
+    mut now: impl FnMut() -> Instant,
+) {
     let mut failed_at: Option<Instant> = None;
     while let Ok((sound, gain)) = inbox.recv() {
-        if failed_at.is_some_and(|at| at.elapsed() < retry) {
+        if stopping.load(Ordering::Acquire) {
+            break;
+        }
+        if failed_at.is_some_and(|at| now().duration_since(at) < retry) {
             continue;
         }
         if backend.ensure_open() {
+            if stopping.load(Ordering::Acquire) {
+                break;
+            }
             failed_at = None;
             backend.play(sound, gain);
         } else {
-            failed_at = Some(Instant::now());
+            failed_at = Some(now());
         }
     }
 }
@@ -177,7 +203,10 @@ struct Rodio {
 }
 
 impl Rodio {
-    fn open(&self) -> Option<rodio::MixerDeviceSink> {
+    fn open(&mut self) -> Option<rodio::MixerDeviceSink> {
+        // Every configuration of the default output uses this callback.
+        // Never route to an unrelated output if the selected one fails.
+        self.lost = Arc::new(AtomicBool::new(false));
         let lost = Arc::clone(&self.lost);
         let mut sink = rodio::DeviceSinkBuilder::from_default_device()
             .and_then(|builder| {
@@ -185,7 +214,6 @@ impl Rodio {
                     .with_error_callback(move |_| lost.store(true, Ordering::Relaxed))
                     .open_sink_or_fallback()
             })
-            .or_else(|_| rodio::DeviceSinkBuilder::open_default_sink())
             .ok()?;
         // Closing is expected (shutdown or a lost device), not worth a log line.
         sink.log_on_drop(false);
@@ -241,6 +269,10 @@ mod tests {
         }
         backend.play(Sound::Move, 0.05);
         assert!(backend.ensure_open(), "the open device is reused");
+        let old = backend.lost.clone();
+        old.store(true, Ordering::Relaxed);
+        assert!(backend.ensure_open(), "a lost device is reopened");
+        assert!(!Arc::ptr_eq(&old, &backend.lost));
         drop(backend);
     }
 
@@ -317,6 +349,11 @@ mod tests {
         audio.play_with(Sound::Move, 0.5, make.clone(), RETRY);
         audio.play_with(Sound::Capture, 2.0, make.clone(), RETRY);
         audio.play_with(Sound::Move, 0.0, make, RETRY);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while log.lock().unwrap().played.len() < 2 {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
         drop(audio);
         let log = log.lock().unwrap();
         assert_eq!(log.opens, 1, "the device is opened once and reused");
@@ -325,10 +362,7 @@ mod tests {
             vec![(Sound::Move, 0.5), (Sound::Capture, 1.0)],
             "muted requests never reach the worker"
         );
-        assert!(
-            log.dropped,
-            "dropping Audio joins the worker and closes the device"
-        );
+        assert!(log.dropped, "dropping Audio waits for device teardown");
     }
 
     #[test]
@@ -349,21 +383,49 @@ mod tests {
             requests.send((Sound::Move, 1.0)).unwrap();
         }
         drop(requests);
-        serve(make(), &inbox, RETRY);
-        assert_eq!(
-            log.lock().unwrap().opens,
-            1,
-            "a failed open is not retried at once"
-        );
-        assert!(log.lock().unwrap().played.is_empty());
+        let start = Instant::now();
+        let mut times = [start, start + RETRY / 2, start + RETRY].into_iter();
+        serve(make(), &inbox, RETRY, &AtomicBool::new(false), || {
+            available.store(true, Ordering::SeqCst);
+            times.next().unwrap()
+        });
+        let log = log.lock().unwrap();
+        assert_eq!(log.opens, 2);
+        assert_eq!(log.played, vec![(Sound::Move, 1.0)]);
+    }
 
-        available.store(true, Ordering::SeqCst);
-        let (requests, inbox) = mpsc::sync_channel(QUEUE);
-        requests.send((Sound::Move, 1.0)).unwrap();
-        requests.send((Sound::Capture, 1.0)).unwrap();
-        drop(requests);
-        serve(make(), &inbox, Duration::ZERO);
-        assert_eq!(log.lock().unwrap().played.len(), 2, "the device recovers");
+    #[test]
+    fn shutdown_does_not_wait_forever_or_play_pending_sounds() {
+        struct Blocked(mpsc::Sender<()>, Receiver<()>, mpsc::Sender<()>);
+        impl Backend for Blocked {
+            fn ensure_open(&mut self) -> bool {
+                self.0.send(()).unwrap();
+                self.1.recv().unwrap();
+                true
+            }
+            fn play(&mut self, _: Sound, _: f32) {
+                self.2.send(()).unwrap();
+            }
+        }
+        let (entered, ready) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let (played, events) = mpsc::channel();
+        let worker = Worker::spawn(move || Blocked(entered, blocked, played), RETRY).unwrap();
+        worker.requests.send((Sound::Move, 1.0)).unwrap();
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.requests.send((Sound::Capture, 1.0)).unwrap();
+        let (finished, done) = mpsc::channel();
+        thread::spawn(move || {
+            worker.stop();
+            let _ = finished.send(());
+        });
+        let result = done.recv_timeout(Duration::from_secs(2));
+        release.send(()).unwrap();
+        result.unwrap();
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(2)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 
     #[test]
