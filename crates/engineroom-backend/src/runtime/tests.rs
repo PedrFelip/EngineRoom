@@ -12,7 +12,8 @@ use engineroom_application::db::history::{
 };
 use std::{
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -1007,12 +1008,13 @@ fn play_jobs_publish_unless_cancelled_and_drop_awaits_them() {
         },
         "uncancelled move",
     );
-    // Observe all publications, including those in the first drain.
-    let cancelled = lock(&backend.inner.play_tasks)
-        .as_mut()
-        .and_then(|tasks| tasks.remove(&2))
-        .expect("tracked job");
-    backend.block_on(cancelled.task).expect("job finished");
+    // Observe all publications, including those in the first drain. The
+    // supervisor removes the cancelled job once it has finished.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while backend.inner.play_tasks.contains_active(&2) {
+        assert!(Instant::now() < deadline, "cancelled job never finished");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     seen.pull(&backend);
     assert!(
         !seen
@@ -1038,7 +1040,7 @@ fn play_jobs_publish_unless_cancelled_and_drop_awaits_them() {
     );
     handle.spawn_play_move(4, |_factory, _cancel| async move { Ok("e2e4".into()) });
     assert!(
-        lock(&handle.inner.play_tasks).is_none(),
+        handle.inner.play_tasks.is_closed(),
         "no job starts after shutdown"
     );
 }
@@ -1150,4 +1152,474 @@ fn probe_run_always_shuts_down_the_port() {
             assert_eq!(&commands[..], &["uci", "isready", "shutdown"]);
         }
     }
+}
+
+/// Review construída de "1. e4 e5 *" pelos helpers existentes.
+fn sample_review() -> Box<ReviewResult> {
+    Box::new(config().initial_result.expect("built review"))
+}
+
+fn temp_pgn_path(name: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "engineroom-export-{name}-{}-{nanos}.pgn",
+        std::process::id()
+    ))
+}
+
+fn export_command(id: u64, path: std::path::PathBuf) -> Command {
+    Command::ExportPgn {
+        request_id: id,
+        path,
+        pgn: "1. e4 e5 *".into(),
+        review: sample_review(),
+    }
+}
+
+fn export_event(
+    seen: &Seen,
+    request_id: u64,
+) -> Option<&std::result::Result<std::path::PathBuf, BackendError>> {
+    seen.data.iter().find_map(|event| match event {
+        DataEvent::PgnExport {
+            request_id: id,
+            result,
+        } if *id == request_id => Some(result),
+        _ => None,
+    })
+}
+
+#[test]
+fn panicking_play_jobs_publish_task_failed() {
+    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let mut seen = Seen::default();
+    backend.spawn_play_move(
+        10,
+        |_factory, _cancel| async move { panic!("boom no lance") },
+    );
+    backend.spawn_play_aid(
+        11,
+        |_factory, _cancel| async move { panic!("boom no auxílio") },
+    );
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| {
+            s.data.iter().any(|e| {
+                matches!(
+                    e,
+                    DataEvent::PlayMove(10, Err(BackendError::TaskFailed(TaskKind::Play)))
+                )
+            }) && s.data.iter().any(|e| {
+                matches!(
+                    e,
+                    DataEvent::PlayAid(11, Err(BackendError::TaskFailed(TaskKind::Aid)))
+                )
+            })
+        },
+        "falhas de tarefas de partida publicadas",
+    );
+    let failure = seen
+        .data
+        .iter()
+        .find_map(|e| match e {
+            DataEvent::PlayMove(10, Err(error)) => Some(error.to_string()),
+            _ => None,
+        })
+        .expect("play failure");
+    assert_eq!(failure, "A tarefa de partida falhou inesperadamente.");
+}
+
+struct PanickingFactory;
+impl EngineFactory for PanickingFactory {
+    fn acquire<'a>(&'a self, _: &'a Cancellation) -> Task<'a, Result<Box<dyn EnginePort>>> {
+        panic!("boom na sonda")
+    }
+}
+
+#[test]
+fn panicking_probe_publishes_task_failed() {
+    let (backend, wake) = make_backend(Arc::new(PanickingFactory), None);
+    let mut seen = Seen::default();
+    backend.send(Command::StartProbe).expect("probe");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| {
+            s.data.iter().any(|e| {
+                matches!(
+                    e,
+                    DataEvent::Probe(Err(BackendError::TaskFailed(TaskKind::Probe)))
+                )
+            })
+        },
+        "falha da sonda publicada",
+    );
+    let failure = seen
+        .data
+        .iter()
+        .find_map(|e| match e {
+            DataEvent::Probe(Err(error)) => Some(error.to_string()),
+            _ => None,
+        })
+        .expect("probe failure");
+    assert_eq!(
+        failure,
+        "A tarefa de diagnóstico do motor falhou inesperadamente."
+    );
+}
+
+#[test]
+fn export_success_writes_file_and_publishes_ok_path() {
+    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let mut seen = Seen::default();
+    let path = temp_pgn_path("ok");
+    backend
+        .send(export_command(1, path.clone()))
+        .expect("export");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| matches!(export_event(s, 1), Some(Ok(_))),
+        "exportação concluída",
+    );
+    match export_event(&seen, 1) {
+        Some(Ok(written)) => assert_eq!(written, &path),
+        other => panic!("expected Ok(path), got {other:?}"),
+    }
+    let written = std::fs::read_to_string(&path).expect("exported file");
+    assert!(written.contains("[Event"), "tags preservadas: {written}");
+    assert!(written.contains("1. e4"), "movetext: {written}");
+    assert!(written.trim_end().ends_with('*'));
+    std::fs::remove_file(&path).expect("cleanup");
+}
+
+#[test]
+fn export_io_failure_publishes_structured_export_error() {
+    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let mut seen = Seen::default();
+    let path = temp_pgn_path("missing").join("review.pgn");
+    backend
+        .send(export_command(2, path.clone()))
+        .expect("export");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| {
+            matches!(
+                export_event(s, 2),
+                Some(Err(BackendError::Export(
+                    crate::export::ExportError::Io { .. }
+                )))
+            )
+        },
+        "falha de exportação publicada",
+    );
+    let Some(Err(BackendError::Export(crate::export::ExportError::Io { kind, .. }))) =
+        export_event(&seen, 2)
+    else {
+        panic!("expected structured Io export error")
+    };
+    assert_eq!(*kind, std::io::ErrorKind::NotFound);
+    assert!(!path.exists());
+}
+
+#[test]
+fn export_review_mismatch_publishes_structured_error() {
+    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let mut seen = Seen::default();
+    let path = temp_pgn_path("mismatch");
+    backend
+        .send(Command::ExportPgn {
+            request_id: 3,
+            path: path.clone(),
+            pgn: "1. d4 d5 *".into(),
+            review: sample_review(),
+        })
+        .expect("export");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| {
+            matches!(
+                export_event(s, 3),
+                Some(Err(BackendError::Export(
+                    crate::export::ExportError::ReviewMismatch
+                )))
+            )
+        },
+        "incompatibilidade publicada",
+    );
+    assert!(!path.exists());
+}
+
+fn gated_export_backend(ignore_cancel: bool) -> (Backend, mpsc::Receiver<()>, Arc<ExportGate>) {
+    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let gate = ExportGate::new(ignore_cancel);
+    backend.inner.set_export_gate(Some(gate.clone()));
+    (backend, wake, gate)
+}
+
+#[test]
+fn full_export_queue_rejects_with_busy_exports_without_blocking() {
+    let (backend, wake, gate) = gated_export_backend(false);
+    let mut seen = Seen::default();
+    let mut paths = Vec::new();
+    for id in 1..=3 {
+        let path = temp_pgn_path(&format!("busy{id}"));
+        paths.push(path.clone());
+        backend.send(export_command(id, path)).expect("export");
+    }
+    // A primeira exportação está em execução (bloqueada no gate); as
+    // outras duas ocupam a fila limitada.
+    gate.wait_entered();
+    let rejected = backend.send(export_command(4, temp_pgn_path("busy4")));
+    assert!(matches!(rejected, Err(BackendError::Busy(Queue::Exports))));
+    assert_eq!(
+        rejected.unwrap_err().to_string(),
+        "Fila de exportação ocupada; tente novamente."
+    );
+    gate.release();
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| (1..=3).all(|id| matches!(export_event(s, id), Some(Ok(_)))),
+        "exportações admitidas concluídas",
+    );
+    for path in &paths {
+        assert!(path.exists());
+        std::fs::remove_file(path).expect("cleanup");
+    }
+}
+
+#[test]
+fn cancelling_a_queued_export_publishes_cancelled_and_writes_no_file() {
+    let (backend, wake, gate) = gated_export_backend(false);
+    let mut seen = Seen::default();
+    let path1 = temp_pgn_path("queued1");
+    let path2 = temp_pgn_path("queued2");
+    let path3 = temp_pgn_path("queued3");
+    backend
+        .send(export_command(1, path1.clone()))
+        .expect("export 1");
+    gate.wait_entered();
+    backend
+        .send(export_command(2, path2.clone()))
+        .expect("export 2");
+    backend
+        .send(export_command(3, path3.clone()))
+        .expect("export 3");
+    backend
+        .send(Command::CancelExport { request_id: 2 })
+        .expect("cancel queued");
+    gate.release();
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| {
+            matches!(export_event(s, 1), Some(Ok(_)))
+                && matches!(export_event(s, 2), Some(Err(BackendError::Cancelled)))
+                && matches!(export_event(s, 3), Some(Ok(_)))
+        },
+        "cancelamento da enfileirada publicado",
+    );
+    assert!(path1.exists() && path3.exists());
+    assert!(!path2.exists(), "exportação cancelada não grava arquivo");
+    std::fs::remove_file(&path1).expect("cleanup");
+    std::fs::remove_file(&path3).expect("cleanup");
+}
+
+#[test]
+fn cancelling_a_running_export_publishes_cancelled_without_persisting() {
+    let (backend, wake, gate) = gated_export_backend(false);
+    let mut seen = Seen::default();
+    let path = temp_pgn_path("running");
+    backend
+        .send(export_command(1, path.clone()))
+        .expect("export");
+    gate.wait_entered();
+    backend
+        .send(Command::CancelExport { request_id: 1 })
+        .expect("cancel running");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| matches!(export_event(s, 1), Some(Err(BackendError::Cancelled))),
+        "cancelamento em execução publicado",
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!path.exists(), "cancelada antes de persistir não grava");
+}
+
+#[test]
+fn export_mailbox_cancel_replaces_the_queued_start() {
+    let mailbox = Mailbox::new(Queue::Exports, EXPORT_CAPACITY);
+    mailbox
+        .push(ExportIntent::Start {
+            request_id: 7,
+            path: temp_pgn_path("merge"),
+            pgn: "1. e4 e5 *".into(),
+            review: sample_review(),
+        })
+        .expect("start");
+    mailbox
+        .push(ExportIntent::Cancel(7))
+        .expect("cancel replaces");
+    assert_eq!(mailbox.len(), 1);
+    assert!(matches!(mailbox.try_pop(), Some(ExportIntent::Cancel(7))));
+}
+
+/// Fábrica falsa que registra cada porta criada e cada `shutdown`.
+#[derive(Default)]
+struct TrackingFactory {
+    acquired: Arc<AtomicUsize>,
+    shutdowns: Arc<AtomicUsize>,
+    searches: Arc<AtomicUsize>,
+    flags: Arc<Mutex<Vec<Arc<AtomicBool>>>>,
+}
+
+struct TrackingPort {
+    last: String,
+    flag: Arc<AtomicBool>,
+    shutdowns: Arc<AtomicUsize>,
+    searches: Arc<AtomicUsize>,
+}
+
+impl EngineFactory for TrackingFactory {
+    fn acquire<'a>(&'a self, _: &'a Cancellation) -> Task<'a, Result<Box<dyn EnginePort>>> {
+        let flag = Arc::new(AtomicBool::new(false));
+        self.flags.lock().expect("tracking lock").push(flag.clone());
+        self.acquired.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Ok(Box::new(TrackingPort {
+                last: String::new(),
+                flag,
+                shutdowns: self.shutdowns.clone(),
+                searches: self.searches.clone(),
+            }) as Box<dyn EnginePort>)
+        })
+    }
+}
+
+impl EnginePort for TrackingPort {
+    fn send<'a>(&'a mut self, command: &'a str) -> Task<'a, Result<()>> {
+        self.last = command.to_owned();
+        if command.starts_with("go ") {
+            self.searches.fetch_add(1, Ordering::SeqCst);
+        }
+        Box::pin(async { Ok(()) })
+    }
+    fn next(&mut self) -> Task<'_, Result<String>> {
+        let last = self.last.clone();
+        Box::pin(async move {
+            match last.as_str() {
+                "uci" => Ok("uciok".into()),
+                "isready" => Ok("readyok".into()),
+                _ => std::future::pending().await,
+            }
+        })
+    }
+    fn shutdown(&mut self) -> Task<'_, ()> {
+        self.flag.store(true, Ordering::SeqCst);
+        self.shutdowns.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
+    }
+}
+
+#[test]
+fn drop_under_load_finishes_bounded_and_shuts_down_every_port() {
+    let factory = Arc::new(TrackingFactory::default());
+    let factory_port: Arc<dyn EngineFactory> = factory.clone();
+    let (backend, _wake) = make_backend(factory_port, None);
+    let gate = ExportGate::new(false);
+    backend.inner.set_export_gate(Some(gate.clone()));
+
+    // Sessões analisando ao vivo (busca pendente na porta falsa).
+    for id in ["a", "b", "c"] {
+        backend.send(open(id)).expect("open");
+    }
+    let (request, settings) = live("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    for id in ["a", "b", "c"] {
+        backend
+            .send(Command::AnalyzePosition {
+                id: id.into(),
+                request_id: 1,
+                request: request.clone(),
+                settings: settings.clone(),
+            })
+            .expect("analyze");
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while factory.searches.load(Ordering::SeqCst) < 3 {
+        assert!(Instant::now() < deadline, "live searches never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Partidas em andamento aguardando cancelamento.
+    backend.spawn_play_move(20, |factory, cancel| async move {
+        let mut port = factory.acquire(&cancel).await?;
+        port.shutdown().await;
+        cancel.cancelled().await;
+        Ok("e2e4".to_string())
+    });
+    backend.spawn_play_aid(21, |factory, cancel| async move {
+        let mut port = factory.acquire(&cancel).await?;
+        port.shutdown().await;
+        cancel.cancelled().await;
+        Ok(Vec::new())
+    });
+    // Exportação em andamento, bloqueada no gate cooperativo.
+    let export_path = temp_pgn_path("load");
+    backend
+        .send(export_command(99, export_path.clone()))
+        .expect("export");
+    gate.wait_entered();
+
+    let acquired_before = factory.acquired.load(Ordering::SeqCst);
+    assert!(acquired_before >= 5, "ports in use: {acquired_before}");
+    let started = Instant::now();
+    drop(backend);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "drop sob carga demorou {:?}",
+        started.elapsed()
+    );
+    let flags = factory.flags.lock().expect("tracking lock").clone();
+    assert_eq!(flags.len(), acquired_before);
+    assert!(
+        flags.iter().all(|flag| flag.load(Ordering::SeqCst)),
+        "toda porta adquirida deve receber shutdown antes do drop retornar"
+    );
+}
+
+#[test]
+fn drop_with_stuck_blocking_export_respects_the_grace_deadline() {
+    let (backend, _wake, gate) = gated_export_backend(true);
+    backend
+        .send(export_command(1, temp_pgn_path("stuck")))
+        .expect("export");
+    gate.wait_entered();
+    let handle = backend.handle();
+    let started = Instant::now();
+    drop(backend);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "drop com spawn_blocking travado demorou {:?}",
+        started.elapsed()
+    );
+    assert!(matches!(
+        handle.send(export_command(2, temp_pgn_path("stuck2"))),
+        Err(BackendError::Closed)
+    ));
 }
