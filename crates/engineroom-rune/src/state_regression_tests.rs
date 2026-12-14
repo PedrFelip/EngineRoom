@@ -764,10 +764,10 @@ fn review_and_play_selection_share_the_page_transition_rules() {
     }
 
     // Starting a match follows the same rules as selecting one.
+    state.activate_review(review);
     state.navigate(Page::History);
     state.history_open(10, false);
     let pending = state.history.load_id;
-    state.activate_review(review);
     state.start_play();
     assert_eq!(state.page, Page::Play);
     assert!(state.workspace.active.is_none());

@@ -208,12 +208,19 @@ impl Play {
         self.request += 1;
         self.request
     }
-    pub fn by_request(&mut self, request: u64) -> Option<&mut PlaySession> {
-        let index = self
-            .sessions
+    /// Applies `update` to the selected match. The update reports whether
+    /// it touched saved data, so unsaved fields never mark the match.
+    pub fn update_current<R>(
+        &mut self,
+        update: impl FnOnce(&mut PlaySession) -> (R, bool),
+    ) -> Option<R> {
+        let index = self.session_index(self.active?)?;
+        Some(self.sessions.update(index, update))
+    }
+    pub fn request_index(&self, request: u64) -> Option<usize> {
+        self.sessions
             .iter()
-            .position(|entry| entry.request == Some(request))?;
-        self.sessions.get_mut(index)
+            .position(|entry| entry.request == Some(request))
     }
     pub fn aid_request_index(&self, request: u64) -> Option<usize> {
         self.sessions

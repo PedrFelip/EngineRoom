@@ -72,10 +72,11 @@ impl State {
         self.sync_play();
     }
     pub(super) fn stop_play_search(&mut self) {
+        // The request id is never saved: taking it does not mark the match.
         if let Some(request) = self
             .play
-            .current_mut()
-            .and_then(|entry| entry.request.take())
+            .update_current(|entry| (entry.request.take(), false))
+            .flatten()
             && let Some(bridge) = &self.bridge
         {
             let _ = bridge.send(crate::bridge::Command::CancelPlay(request));
@@ -128,15 +129,21 @@ impl State {
     pub(super) fn receive_play_move(&mut self, request: u64, result: Result<String, String>) {
         let visible = self.page == Page::Play;
         let active = self.play.active;
-        let Some(entry) = self.play.by_request(request) else {
+        let Some(index) = self.play.request_index(request) else {
             return;
         };
-        entry.apply_engine_reply(result);
-        if visible && active == Some(entry.key) {
-            entry
-                .board
-                .apply(BoardIntent::Select(None), PlaySession::BOARD);
-        }
+        self.play.sessions.update(index, |entry| {
+            // A failed reply only clears the request and sets an error,
+            // neither of which is saved.
+            let before = (entry.game.moves.len(), entry.cursor);
+            entry.apply_engine_reply(result);
+            if visible && active == Some(entry.key) {
+                entry
+                    .board
+                    .apply(BoardIntent::Select(None), PlaySession::BOARD);
+            }
+            ((), before != (entry.game.moves.len(), entry.cursor))
+        });
         self.sync_play_aids();
     }
     fn cancel_play_aids(&mut self) {
@@ -208,15 +215,17 @@ impl State {
         self.sync_play_aids();
     }
     pub fn retry_play_aids(&mut self) {
-        if let Some(entry) = self.play.current_mut() {
+        self.play.update_current(|entry| {
             entry.game.aid_error = None;
-        }
+            ((), false)
+        });
         self.sync_play_aids();
     }
     pub fn retry_play(&mut self) {
-        if let Some(entry) = self.play.current_mut() {
+        self.play.update_current(|entry| {
             entry.error = None;
-        }
+            ((), false)
+        });
         self.sync_play();
     }
     pub fn resign_play(&mut self) {

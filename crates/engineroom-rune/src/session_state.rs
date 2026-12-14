@@ -470,6 +470,17 @@ impl State {
 mod revision_tests {
     use super::State;
 
+    /// Plays the human move `text` in match `index`, leaving the engine to move.
+    fn human_move(state: &mut State, index: usize, text: &str) {
+        let game = &mut state.play.sessions[index].game;
+        let m = text
+            .parse::<shakmaty::uci::UciMove>()
+            .unwrap()
+            .to_move(game.position())
+            .unwrap();
+        game.push(m).unwrap();
+    }
+
     #[test]
     fn same_length_draft_edits_and_variation_changes_are_saved() {
         use crate::session_store::SavedSession;
@@ -764,9 +775,10 @@ mod revision_tests {
         assert!(!state.workspace_is_dirty(state.workspace_stamp()));
 
         // An engine reply belongs to the waiting game even on another page.
+        human_move(&mut state, 0, "e2e4");
         state.play.sessions[0].request = Some(9);
         state.capture_checkpoint(state.workspace_stamp());
-        state.receive_play_move(9, Ok("e2e4".into()));
+        state.receive_play_move(9, Ok("e7e5".into()));
         let delta = state.capture_checkpoint(state.workspace_stamp());
         assert!(matches!(
             delta.sessions.as_slice(),
@@ -843,6 +855,44 @@ mod revision_tests {
         };
         assert_eq!(review.view.tab, crate::state::ReviewTab::Summary);
         assert_eq!(review.view.depth, state.depth());
+    }
+
+    #[test]
+    fn unsaved_engine_and_live_state_does_not_capture_sessions() {
+        use crate::{session_store::SavedSession, session_style::SessionKey};
+
+        let mut state = crate::fixtures::play_scene(1);
+        state.take_workspace_changes();
+        let request = 41;
+        state.play.sessions[0].request = Some(request);
+        state.play.sessions[0].error = Some("falhou".into());
+        state.take_workspace_changes();
+        state.retry_play();
+        state.retry_play_aids();
+        state.receive_play_move(request, Err("motor indisponível".into()));
+        assert!(state.play.sessions[0].error.is_some());
+        assert!(state.take_workspace_changes().sessions.is_empty());
+        human_move(&mut state, 0, "g1f3");
+        state.play.sessions[0].request = Some(request + 1);
+        state.take_workspace_changes();
+        state.receive_play_move(request + 1, Ok("b8d7".into()));
+        assert!(matches!(
+            state.take_workspace_changes().sessions.as_slice(),
+            [(SessionKey::Play(1), Some(SavedSession::Play(_)))]
+        ));
+
+        let mut state = crate::fixtures::workspace_scene();
+        state.navigate(crate::state::Page::Review);
+        state.data_mut().session.open("live".into());
+        state.take_workspace_changes();
+        state.preferences.lines += 1;
+        state.sync_live();
+        state.stop_live_with_error("motor indisponível".into());
+        assert!(state.live_error().is_some());
+        // Pausing playback on the mainline changes nothing that is saved.
+        state.toggle_playback();
+        state.toggle_playback();
+        assert!(state.take_workspace_changes().sessions.is_empty());
     }
 
     #[test]

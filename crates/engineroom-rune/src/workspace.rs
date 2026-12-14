@@ -426,6 +426,15 @@ impl Workspace {
         }
     }
 
+    /// Applies `update` to live-search state of the active review, which is
+    /// never saved and so never marks the entry for a checkpoint.
+    pub(crate) fn update_live(&mut self, update: impl FnOnce(&mut ReviewData)) {
+        self.update_data(|data| {
+            update(data);
+            ((), false)
+        });
+    }
+
     /// Sets one analysis setting on the active review, or on the configure
     /// defaults while none is active.
     pub(super) fn update_settings<T: PartialEq>(

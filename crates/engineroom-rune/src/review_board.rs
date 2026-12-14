@@ -255,18 +255,32 @@ impl State {
         let was_not_playing = !self.review.playing;
         self.review.playing = !self.review.playing;
         self.review.next_step = self.review.clock + 0.65;
-        let data = self.data_mut();
-        data.board.selected_square = None;
-        data.selected_candidate = 0;
-        // Restart a finished variation from its branch origin.
-        if was_not_playing
-            && let Some(i) = data.active_variation
-            && data.variations[i].cursor == data.variations[i].len()
-        {
-            data.variations[i].cursor = data.variations[i]
-                .branch_from
-                .map_or(0, |(_, cursor)| cursor);
-        }
+        self.workspace.update_data(|data| {
+            let cursor =
+                |data: &ReviewData| data.active_variation.map(|i| data.variations[i].cursor);
+            let before = (
+                data.board.selected_square,
+                data.selected_candidate,
+                cursor(data),
+            );
+            data.board.selected_square = None;
+            data.selected_candidate = 0;
+            // Restart a finished variation from its branch origin.
+            if was_not_playing
+                && let Some(i) = data.active_variation
+                && data.variations[i].cursor == data.variations[i].len()
+            {
+                data.variations[i].cursor = data.variations[i]
+                    .branch_from
+                    .map_or(0, |(_, cursor)| cursor);
+            }
+            let after = (
+                data.board.selected_square,
+                data.selected_candidate,
+                cursor(data),
+            );
+            ((), before != after)
+        });
     }
     pub fn tick(&mut self, now: f64) -> bool {
         self.review.clock = now;
