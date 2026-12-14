@@ -16,6 +16,38 @@ fn cancel() -> (watch::Sender<bool>, Cancellation) {
     )
 }
 
+/// Executar scripts recém-escritos em paralelo pode falhar com
+/// `ETXTBSY` transitório neste ambiente; repetir o spawn é seguro (a
+/// aquisição só devolve portas após spawned com sucesso).
+#[cfg(unix)]
+async fn acquire_with_retry(
+    factory: &NativeEngineFactory,
+    cancel: &Cancellation,
+) -> Box<dyn EnginePort> {
+    for _ in 0..200 {
+        if let Ok(port) = factory.acquire(cancel).await {
+            return port;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("spawn fixture após tentativas");
+}
+
+#[cfg(unix)]
+async fn acquire_pool_with_retry(
+    factory: &NativeEngineFactory,
+    count: usize,
+    cancel: &Cancellation,
+) -> Vec<Box<dyn EnginePort>> {
+    for _ in 0..200 {
+        if let Ok(ports) = factory.acquire_pool(count, cancel).await {
+            return ports;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("spawn pool após tentativas");
+}
+
 // Explicit integration run: ENGINE_ROOM_STOCKFISH=/path/to/stockfish cargo test -p
 // engineroom-uci real_native_stockfish -- --ignored
 #[tokio::test]
@@ -73,7 +105,7 @@ async fn native_transport_frames_partial_output_and_drains_stderr() {
         .expect("make fixture executable");
     let factory = NativeEngineFactory::new(path.clone());
     let (_sender, cancel) = cancel();
-    let mut port = factory.acquire(&cancel).await.expect("spawn fixture");
+    let mut port = acquire_with_retry(&factory, &cancel).await;
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(3), port.next())
             .await
@@ -101,10 +133,7 @@ async fn blocked_stdin_times_out_and_cancels_without_blocking_runtime() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("chmod fixture");
     let factory = NativeEngineFactory::new(path.clone());
     let (sender, cancellation) = cancel();
-    let mut ports = factory
-        .acquire_pool(2, &cancellation)
-        .await
-        .expect("spawn pool");
+    let mut ports = acquire_pool_with_retry(&factory, 2, &cancellation).await;
     let command = "x".repeat(4 * 1024 * 1024);
     let error = ask(ports[0].as_mut(), &command, "readyok", 30, &cancellation)
         .await
@@ -202,29 +231,13 @@ fn assert_process_dies(pid: u32) {
     }
 }
 
-/// Reexecuta o spawn em caso de `ETXTBSY` transitório ao executar o
-/// script recém-escrito em paralelo com outros testes.
-#[cfg(all(unix, target_os = "linux"))]
-async fn acquire_fake_engine(
-    factory: &NativeEngineFactory,
-    cancel: &Cancellation,
-) -> Box<dyn EnginePort> {
-    for _ in 0..50 {
-        match factory.acquire(cancel).await {
-            Ok(port) => return port,
-            Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
-        }
-    }
-    panic!("spawn fake engine após tentativas");
-}
-
 #[cfg(all(unix, target_os = "linux"))]
 #[tokio::test]
 async fn dropping_without_shutdown_kills_and_reaps_the_process() {
     let (path, pid_file) = fake_engine_ignoring_stdin("drop");
     let factory = NativeEngineFactory::new(path.clone());
     let (_sender, cancel) = cancel();
-    let port = acquire_fake_engine(&factory, &cancel).await;
+    let port = acquire_with_retry(&factory, &cancel).await;
     let pid = read_pid_file(&pid_file);
     assert!(process_alive(pid), "fake engine should be running");
     // Sem shutdown(): o Drop mata síncrono e o reaper colhe o processo.
@@ -244,7 +257,7 @@ fn dropping_without_runtime_still_kills_the_process() {
         .build()
         .expect("test runtime");
     let (_sender, cancel) = cancel();
-    let port = runtime.block_on(acquire_fake_engine(&factory, &cancel));
+    let port = runtime.block_on(acquire_with_retry(&factory, &cancel));
     let pid = read_pid_file(&pid_file);
     assert!(process_alive(pid), "fake engine should be running");
     drop(runtime);
