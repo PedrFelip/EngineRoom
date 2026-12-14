@@ -26,6 +26,8 @@ use crate::{
 };
 use engineroom_metrics::{Kind, Report, Samples};
 use std::{
+    future::Future,
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -142,6 +144,18 @@ impl Repository for NoCache {
     }
 }
 
+/// The harness never imports from Chess.com; any request is a harness bug.
+struct NoHttp;
+impl crate::imports::Http for NoHttp {
+    fn get<'a>(
+        &'a self,
+        url: &'a str,
+        _: usize,
+    ) -> Pin<Box<dyn Future<Output = crate::imports::Result<Vec<u8>>> + Send + 'a>> {
+        unreachable!("runtime metrics never request {url}")
+    }
+}
+
 struct Harness {
     backend: Option<Backend>,
     wake: mpsc::Receiver<()>,
@@ -212,7 +226,7 @@ impl Harness {
             Arc::new(move || {
                 let _ = wake_tx.send(());
             }),
-            Arc::new(crate::imports::ChessComHttp::new().expect("http")),
+            Arc::new(NoHttp),
         );
         Self {
             backend: Some(Backend::new(config).expect("backend")),
