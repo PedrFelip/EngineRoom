@@ -20,12 +20,17 @@ enum Pending {
     Picking { key: u64, snapshot: Snapshot },
     /// Submitted to the backend as `request_id`.
     Writing { key: u64, request_id: u64 },
+    /// The review closed while its dialog was open. The dialog's answer
+    /// still arrives and must be discarded, so no other export may start
+    /// until then: it would otherwise take this stale answer as its own.
+    Abandoned,
 }
 
 impl Pending {
-    fn key(&self) -> u64 {
+    fn key(&self) -> Option<u64> {
         match self {
-            Self::Picking { key, .. } | Self::Writing { key, .. } => *key,
+            Self::Picking { key, .. } | Self::Writing { key, .. } => Some(*key),
+            Self::Abandoned => None,
         }
     }
 }
@@ -46,7 +51,7 @@ impl ExportState {
     }
     /// The review whose export is in flight.
     pub(crate) fn pending_key(&self) -> Option<u64> {
-        self.pending.as_ref().map(Pending::key)
+        self.pending.as_ref().and_then(Pending::key)
     }
     /// The last outcome of `key`'s export, if it is the latest one.
     pub(crate) fn outcome_for(&self, key: Option<u64>) -> Option<&Result<(), String>> {
@@ -68,9 +73,15 @@ impl ExportState {
         &mut self,
         result: Result<Option<std::path::PathBuf>, String>,
     ) -> Option<(u64, std::path::PathBuf, Snapshot)> {
-        let Some(Pending::Picking { key, snapshot }) = self.pending.take() else {
-            // Not ours anymore (closed review); keep any later state.
-            return None;
+        let (key, snapshot) = match self.pending.take() {
+            Some(Pending::Picking { key, snapshot }) => (key, snapshot),
+            // The answer of an abandoned dialog only frees the slot.
+            Some(Pending::Abandoned) | None => return None,
+            // A stray answer never touches a submitted export.
+            writing @ Some(Pending::Writing { .. }) => {
+                self.pending = writing;
+                return None;
+            }
         };
         match result {
             Ok(Some(path)) => {
@@ -121,6 +132,10 @@ impl ExportState {
         }
         match self.pending.take() {
             Some(Pending::Writing { request_id, .. }) => Some(request_id),
+            Some(Pending::Picking { .. }) => {
+                self.pending = Some(Pending::Abandoned);
+                None
+            }
             _ => None,
         }
     }
@@ -182,8 +197,13 @@ mod tests {
         let mut export = ExportState::default();
         export.begin(4, snapshot());
         assert_eq!(export.forget(4), None, "nothing submitted while picking");
-        assert!(!export.busy());
+        assert!(export.busy(), "the open dialog still owns the slot");
+        assert!(
+            !export.begin(9, snapshot()),
+            "a stale answer must not be reused"
+        );
         assert!(export.picked(Ok(Some("/tmp/c.pgn".into()))).is_none());
+        assert!(!export.busy());
 
         export.begin(4, snapshot());
         let (request, ..) = export.picked(Ok(Some("/tmp/c.pgn".into()))).unwrap();

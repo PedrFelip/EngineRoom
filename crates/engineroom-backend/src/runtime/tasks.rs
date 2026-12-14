@@ -137,13 +137,18 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
     }
 
     /// Marca a tarefa como concluída e acorda quem aguarda o sinal.
+    ///
+    /// The entry is marked before `done` fires, so whoever wakes on `done`
+    /// already observes [`TaskState::Finished`]. A finished entry cannot be
+    /// pruned or replaced before this mark, so the key still names this
+    /// supervisor's own task.
     fn finish(&self, key: &K, done: &watch::Sender<bool>) {
-        done.send_replace(true);
         if let Some(tasks) = lock(&self.state).as_mut()
             && let Some(task) = tasks.get_mut(key)
         {
             task.finished = true;
         }
+        done.send_replace(true);
     }
 
     /// Registra `key` antes do spawn e dispara `make` sob um supervisor.
