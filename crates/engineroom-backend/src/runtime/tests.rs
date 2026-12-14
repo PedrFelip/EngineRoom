@@ -3,7 +3,7 @@ use crate::{
     db::mode::Mode,
     review::{
         core,
-        engine::{EnginePort, Task},
+        engine::{Cancellation, EnginePort, Task},
         types::*,
     },
 };
@@ -171,7 +171,7 @@ fn backend_with_repo(
         Arc::new(move || {
             let _ = tx.send(());
         }),
-        Arc::new(crate::imports::ChessComHttp::new().expect("test http")),
+        Arc::new(crate::host::adapters::ChessComHttp::new().expect("test http")),
     );
     config.history = history;
     (Backend::new(config).expect("create backend"), rx)

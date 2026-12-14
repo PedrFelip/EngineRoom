@@ -111,8 +111,8 @@ impl State {
     /// A registered review of `pgn` with a complete deterministic result.
     pub fn fixture_with(pgn: &str) -> Self {
         let mut state = Self::default();
-        *state.game_mut() = game::parse(pgn).expect("fixture PGN");
-        *state.real_result_mut() = Some(result_for(pgn));
+        state.data_mut().game = game::parse(pgn).expect("fixture PGN");
+        state.data_mut().real_result = Some(result_for(pgn));
         state.register_review(engineroom_backend::review::types::ReviewConfig {
             pgn: pgn.into(),
             meta: core::extract(pgn).unwrap().meta,
@@ -210,7 +210,7 @@ pub fn workspace_scene() -> State {
     state.prepare();
     state.start_review();
     state.clear_review_error();
-    *state.real_progress_mut() = Some((5, 17));
+    state.data_mut().real_progress = Some((5, 17));
     state.activate_review(first);
     state
 }

@@ -39,7 +39,7 @@ fn imports_configures_reviews_and_returns_to_the_draft() {
     tap(&mut rt, "profile/segment2");
     assert_eq!(rt.state.profile(), state::Profile::Manual);
     tap(&mut rt, "start-review");
-    *rt.state.real_result_mut() = Some(fixtures::result());
+    rt.state.data_mut().real_result = Some(fixtures::result());
     rt.state.bridge_error = None;
     rt.invalidate();
     rt.frame(0.0);
@@ -253,11 +253,16 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
             let mut first_board = None;
             let mut first_score_y = None;
             for case in cases {
-                *rt.state.flipped_mut() = flipped;
-                *rt.state.real_progress_mut() = None;
-                *rt.state.live_running_mut() = false;
+                rt.state.board_mut().flipped = flipped;
+                rt.state.data_mut().real_progress = None;
+                rt.state.data_mut().live_running = false;
                 {
-                    let result = rt.state.real_result_mut().as_mut().expect("fixture result");
+                    let result = rt
+                        .state
+                        .data_mut()
+                        .real_result
+                        .as_mut()
+                        .expect("fixture result");
                     match case {
                         Case::Scored { cp, preliminary } => {
                             let mut position = original.clone();
@@ -272,7 +277,7 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
                         }
                         Case::Loading => {
                             result.positions.remove(0);
-                            *rt.state.real_progress_mut() = Some((1, 17));
+                            rt.state.data_mut().real_progress = Some((1, 17));
                         }
                         Case::Unavailable => {
                             result.positions.remove(0);
@@ -381,12 +386,13 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
                     Case::Unavailable => assert_eq!(visible_status, "indisponível"),
                 }
                 rt.state
-                    .real_result_mut()
+                    .data_mut()
+                    .real_result
                     .as_mut()
                     .expect("fixture result")
                     .positions = original_positions.clone();
-                *rt.state.real_progress_mut() = None;
-                *rt.state.live_running_mut() = false;
+                rt.state.data_mut().real_progress = None;
+                rt.state.data_mut().live_running = false;
             }
         }
     }
@@ -399,7 +405,7 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
     ] {
         rt.state.go_to(ply);
         for flipped in [false, true] {
-            *rt.state.flipped_mut() = flipped;
+            rt.state.board_mut().flipped = flipped;
             rt.invalidate();
             rt.frame(0.0);
             let tree = rt.accessibility_json();
@@ -415,7 +421,7 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
 fn board_lines_follow_toggle_and_variation_feedback_is_visible() {
     let mut rt = runtime();
     rt.state.page = Page::Review;
-    *rt.state.review_tab_mut() = state::ReviewTab::Moves;
+    rt.state.data_mut().review_tab = state::ReviewTab::Moves;
     rt.invalidate();
     rt.frame(0.0);
     assert!(
@@ -432,7 +438,7 @@ fn board_lines_follow_toggle_and_variation_feedback_is_visible() {
     rt.state.click_square(52);
     rt.state.click_square(36);
     let i = rt.state.active_variation().unwrap();
-    rt.state.variations_mut().set_class(
+    rt.state.data_mut().variations.set_class(
         i,
         1,
         Some(engineroom_backend::review::types::Classification::Bom),
@@ -477,7 +483,7 @@ fn analyzed_feedback_graph_and_critical_navigation_are_interactive() {
         11,
         "Shift+Right finds the next critical analyzed move"
     );
-    *rt.state.real_result_mut() = None;
+    rt.state.data_mut().real_result = None;
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.presented("move-feedback").is_none());
@@ -563,12 +569,12 @@ fn branching_from_variation_preserves_the_original_continuation() {
     assert_eq!(state.variations().san(1), ["e4", "c5"]);
     assert_eq!(state.variations()[1].branch_from, Some((0, 1)));
     assert_eq!(state.active_variation(), Some(1));
-    *state.selected_square_mut() = Some(0);
+    state.board_mut().selected_square = Some(0);
     state.first();
     assert_eq!(state.selected_square(), None);
     assert_eq!(state.variations()[1].cursor, 1);
     assert_eq!(state.visible_variation_cursor(), Some((0, 1)));
-    state.variations_mut().set_class(
+    state.data_mut().variations.set_class(
         0,
         1,
         Some(engineroom_backend::review::types::Classification::Bom),
@@ -581,7 +587,7 @@ fn branching_from_variation_preserves_the_original_continuation() {
     assert_eq!(state.active_variation(), Some(0));
     assert_eq!(state.variations()[0].cursor, 0);
     state.go_to_variation(1, 0);
-    *state.selected_square_mut() = Some(0);
+    state.board_mut().selected_square = Some(0);
     state.last();
     assert_eq!(state.selected_square(), None);
 }
@@ -594,7 +600,7 @@ fn playback_waits_for_feedback_but_manual_navigation_remains_available() {
     state.first();
     state.review.playing = true;
     state.review.next_step = 0.0;
-    *state.live_running_mut() = true;
+    state.data_mut().live_running = true;
     state.preferences.live_engine = true;
     assert!(!state.tick(1.0));
     assert_eq!(state.variations()[i].cursor, 0);
@@ -654,11 +660,11 @@ fn promotion_choice_preserves_all_legal_options_and_cancel_is_safe() {
         (shakmaty::Role::Knight, "a8=N"),
     ] {
         let mut state = State::fixture();
-        *state.game_mut() =
+        state.data_mut().game =
             game::parse("[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *")
                 .unwrap();
         state.go_to(0);
-        state.variations_mut().clear();
+        state.data_mut().variations.clear();
         state.click_square(8);
         state.click_square(0);
         assert_eq!(state.promotion_pending(), Some((8, 0)));
@@ -668,7 +674,7 @@ fn promotion_choice_preserves_all_legal_options_and_cancel_is_safe() {
         assert_eq!(state.promotion_pending(), None);
     }
     let mut state = State::fixture();
-    *state.promotion_pending_mut() = Some((8, 0));
+    state.board_mut().promotion = Some((8, 0));
     state.go_to(0);
     assert_eq!(state.promotion_pending(), None);
 }
@@ -676,11 +682,11 @@ fn promotion_choice_preserves_all_legal_options_and_cancel_is_safe() {
 fn promotion_dialog_applies_selected_piece() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
-    *rt.state.game_mut() =
+    rt.state.data_mut().game =
         game::parse("[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *")
             .unwrap();
     rt.state.go_to(0);
-    rt.state.variations_mut().clear();
+    rt.state.data_mut().variations.clear();
     rt.state.click_square(8);
     rt.state.click_square(0);
     rt.invalidate();
@@ -699,8 +705,8 @@ fn review_settings_and_analysis_states_work() {
     tap(&mut rt, "dialog-lines/segment2");
     assert_eq!(rt.state.preferences.lines, 3);
     tap(&mut rt, "close");
-    *rt.state.real_result_mut() = None;
-    *rt.state.real_progress_mut() = Some((2, 17));
+    rt.state.data_mut().real_result = None;
+    rt.state.data_mut().real_progress = Some((2, 17));
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.presented("analysis-progress").is_some());
@@ -1110,7 +1116,7 @@ fn workspace_switch_restores_board_variations_and_result_without_losing_other_re
     let second = state.workspace.active.unwrap();
     assert_ne!(first, second);
     state.go_to(3);
-    *state.flipped_mut() = true;
+    state.board_mut().flipped = true;
     state.activate_review(first);
     assert_eq!(state.ply(), 8);
     assert_eq!(state.variations().len(), variations);
@@ -1377,8 +1383,8 @@ fn text_file_drop_accepts_extension_and_rejects_other_formats() {
 fn analysis_glare_only_animates_while_running_and_motion_is_enabled() {
     let mut rt = runtime();
     rt.state.page = Page::Review;
-    *rt.state.real_result_mut() = None;
-    *rt.state.real_progress_mut() = Some((3, 17));
+    rt.state.data_mut().real_result = None;
+    rt.state.data_mut().real_progress = Some((3, 17));
     rt.invalidate();
     rt.frame(0.0);
     assert!(
@@ -1395,7 +1401,7 @@ fn analysis_glare_only_animates_while_running_and_motion_is_enabled() {
     );
 
     rt.state.preferences.reduced_motion = false;
-    *rt.state.real_progress_mut() = None;
+    rt.state.data_mut().real_progress = None;
     rt.invalidate();
     rt.frame(0.0);
     assert!(
@@ -1741,7 +1747,7 @@ fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
     let mut state = State::fixture();
     state.go_to(0);
     state.preferences.lines = 2;
-    let lines = &mut state.real_result_mut().as_mut().unwrap().positions[0].lines;
+    let lines = &mut state.data_mut().real_result.as_mut().unwrap().positions[0].lines;
     lines[0].pv = ["e2e4", "e7e5", "g1f3"]
         .map(|s| s.parse().unwrap())
         .to_vec();
@@ -1749,7 +1755,7 @@ fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
         .map(|s| s.parse().unwrap())
         .to_vec();
     for selected in 0..2 {
-        *state.selected_candidate_mut() = selected;
+        state.data_mut().selected_candidate = selected;
         let preview = state.candidate_previews();
         assert_eq!(preview.len(), 2);
         assert_eq!(preview[1 - selected].moves.len(), 1);
@@ -1823,7 +1829,7 @@ fn pages_and_switchable_panels_have_stable_identities() {
     tap(&mut rt, "review-tabs/segment2");
     present(&rt, "review-summary");
     // The empty summary shares the same keyed root.
-    *rt.state.real_result_mut() = None;
+    rt.state.data_mut().real_result = None;
     rt.invalidate();
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);

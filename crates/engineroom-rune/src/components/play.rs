@@ -677,7 +677,7 @@ pub fn view(
             )
             .label("Painéis da partida")
             .width(None)
-            .on_pick(|s: &mut State, i, _| *s.compact_panel_mut() = i == 1)
+            .on_pick(|s: &mut State, i, _| s.set_compact_panel(i == 1))
             .build(k)
             .key("play-panels")
         }))

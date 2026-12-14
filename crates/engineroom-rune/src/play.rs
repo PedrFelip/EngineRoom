@@ -1,4 +1,5 @@
 //! Local games against Stockfish, independent of review and variation state.
+use crate::features::board::{BoardIntent, BoardView, Persisted};
 use crate::game::Game;
 use engineroom_backend::runtime::BackendError;
 use shakmaty::{Chess, Color, EnPassantMode, Move, Position, fen::Fen, san::SanPlus, uci::UciMove};
@@ -27,28 +28,28 @@ pub struct PlaySession {
     pub folder_id: Option<String>,
     pub game: Match,
     pub cursor: usize,
-    pub flipped: bool,
     pub error: Option<String>,
-    pub promotion: Option<(usize, usize)>,
-    /// Transient square selection; never persisted, cleared on activation.
-    pub selected_square: Option<usize>,
-    /// Compact move list toggle; never persisted, reset on activation.
-    pub compact_panel: bool,
+    /// Board presentation. Orientation and the pending promotion are saved;
+    /// the square selection and the compact list are reset on activation.
+    pub board: BoardView,
 }
 
 impl PlaySession {
+    /// Board fields a match writes to its checkpoint.
+    pub(crate) const BOARD: Persisted = Persisted::OrientationAndPromotion;
+
     pub fn new(key: u64, game: Match) -> Self {
         Self {
             request: None,
             key,
             folder_id: None,
-            flipped: game.human.is_black(),
+            board: BoardView {
+                flipped: game.human.is_black(),
+                ..BoardView::default()
+            },
             game,
             cursor: 0,
             error: None,
-            promotion: None,
-            selected_square: None,
-            compact_panel: false,
         }
     }
     /// Whether the human may move on the visible board right now.
@@ -62,10 +63,11 @@ impl PlaySession {
             && self.request.is_none()
             && self.error.is_none()
     }
+    /// Changes saved fields; the caller marks the match (`current_mut`).
     pub fn push_move(&mut self, m: Move) {
         self.error = self.game.push(m).err();
         self.cursor = self.game.moves.len();
-        self.selected_square = None;
+        self.board.apply(BoardIntent::Select(None), Self::BOARD);
     }
     /// Applies the engine reply. A reader following the live end of the
     /// game keeps following it; one browsing history stays where it is.
@@ -93,32 +95,23 @@ impl PlaySession {
             Err(error) => self.game.aid_error = Some(error),
         }
     }
+    /// Changes the saved cursor and may clear the saved promotion; the
+    /// caller marks the match (`current_mut`).
     pub fn go_to(&mut self, ply: usize) {
         self.cursor = ply.min(self.game.moves.len());
-        self.selected_square = None;
-        self.promotion = None;
+        self.board.apply(BoardIntent::ClearInput, Self::BOARD);
     }
+    /// Changes the saved result and may clear the saved promotion; the
+    /// caller marks the match (`current_mut`).
     pub fn resign(&mut self) {
         self.game.resign();
-        self.selected_square = None;
-        self.promotion = None;
-    }
-    /// Resets transient view state when the match becomes visible.
-    pub fn enter_view(&mut self) {
-        self.selected_square = None;
-        self.compact_panel = false;
+        self.board.apply(BoardIntent::ClearInput, Self::BOARD);
     }
 }
 
 /// Board controls used while the Play page shows no match (setup screen).
 /// Writes land here and are discarded by the next match; no session reads it.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct IdleBoard {
-    pub flipped: bool,
-    pub selected_square: Option<usize>,
-    pub promotion: Option<(usize, usize)>,
-    pub compact_panel: bool,
-}
+pub type IdleBoard = BoardView;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PlaySetup {
@@ -220,12 +213,19 @@ impl Play {
         self.request += 1;
         self.request
     }
-    pub fn by_request(&mut self, request: u64) -> Option<&mut PlaySession> {
-        let index = self
-            .sessions
+    /// Applies `update` to the selected match. The update reports whether
+    /// it touched saved data, so unsaved fields never mark the match.
+    pub fn update_current<R>(
+        &mut self,
+        update: impl FnOnce(&mut PlaySession) -> (R, bool),
+    ) -> Option<R> {
+        let index = self.session_index(self.active?)?;
+        Some(self.sessions.update(index, update))
+    }
+    pub fn request_index(&self, request: u64) -> Option<usize> {
+        self.sessions
             .iter()
-            .position(|entry| entry.request == Some(request))?;
-        self.sessions.get_mut(index)
+            .position(|entry| entry.request == Some(request))
     }
     pub fn aid_request_index(&self, request: u64) -> Option<usize> {
         self.sessions
@@ -1157,7 +1157,7 @@ mod tests {
     #[test]
     #[ignore = "requires ENGINE_ROOM_STOCKFISH"]
     fn real_stockfish_draw_mode_returns_legal_moves_for_both_sides() {
-        use engineroom_backend::review::native_engine::NativeEngineFactory;
+        use engineroom_backend::host::adapters::NativeEngineFactory;
         let factory = NativeEngineFactory::new(
             std::env::var_os("ENGINE_ROOM_STOCKFISH")
                 .expect("stockfish")
@@ -1474,7 +1474,7 @@ mod tests {
     #[test]
     #[ignore = "requires ENGINE_ROOM_STOCKFISH pointing to a real Stockfish executable"]
     fn real_stockfish_training_aids_evaluate_both_sides() {
-        use engineroom_backend::review::native_engine::NativeEngineFactory;
+        use engineroom_backend::host::adapters::NativeEngineFactory;
         let factory = NativeEngineFactory::new(
             std::env::var_os("ENGINE_ROOM_STOCKFISH")
                 .expect("stockfish path")
@@ -1519,7 +1519,7 @@ mod tests {
     #[test]
     #[ignore = "requires ENGINE_ROOM_STOCKFISH pointing to a real Stockfish executable"]
     fn real_stockfish_returns_a_legal_move_at_rating_limits() {
-        use engineroom_backend::review::native_engine::NativeEngineFactory;
+        use engineroom_backend::host::adapters::NativeEngineFactory;
         let factory = NativeEngineFactory::new(
             std::env::var_os("ENGINE_ROOM_STOCKFISH")
                 .expect("set ENGINE_ROOM_STOCKFISH")

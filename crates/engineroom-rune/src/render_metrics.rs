@@ -140,7 +140,7 @@ fn review(plies: usize, tab: ReviewTab) -> Runtime<State> {
         "generated game is complete"
     );
     state.page = Page::Review;
-    *state.review_tab_mut() = tab;
+    state.set_review_tab(tab);
     runtime(state)
 }
 

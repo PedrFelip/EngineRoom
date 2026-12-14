@@ -9,6 +9,17 @@
 //! talks to the backend through the typed [`Command`]/[`Query`]/
 //! [`BackendEvent`] API re-exported here, never through infrastructure
 //! types; errors stay [`BackendError`] until the UI presents them.
+#[cfg(test)]
+use engineroom_backend::{
+    host::adapters::{ChessComHttp, NativeEngineFactory, SqliteRepository},
+    imports,
+    review::{
+        engine::EngineFactory,
+        repository::{BypassCacheRepository, Repository},
+        session::Resources,
+    },
+    runtime::{Config as BackendConfig, Library},
+};
 use engineroom_backend::{
     host::{
         self,
@@ -17,17 +28,6 @@ use engineroom_backend::{
     },
     review::{repository::CacheMode, session::SchedulerMode},
     runtime::Backend,
-};
-#[cfg(test)]
-use engineroom_backend::{
-    imports,
-    review::{
-        engine::EngineFactory,
-        native_engine::NativeEngineFactory,
-        repository::{BypassCacheRepository, Repository, SqliteRepository},
-        session::Resources,
-    },
-    runtime::{Config as BackendConfig, Library},
 };
 use std::{path::PathBuf, sync::Arc};
 // Test modules in `bridge/` historically imported these through `super::*`.
@@ -103,7 +103,7 @@ impl Bridge {
             repository,
             None,
             wake,
-            Arc::new(imports::ChessComHttp::new().map_err(|e| e.to_string())?),
+            Arc::new(ChessComHttp::new().map_err(|e| e.to_string())?),
             resources,
             scheduler,
         )
