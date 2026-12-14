@@ -30,7 +30,7 @@ for scene in home-light review-light configure history settings settings-light d
     run_app --scene "$scene" --size "$size" --snap "artifacts/sidebar-$scene-$size.png" --tree "artifacts/sidebar-$scene-$size.json" --scale 1
   done
 done
-run_app --script scripts/page-navigation.json --at 5.5 --snap artifacts/page-navigation.png --tree artifacts/page-navigation.json --scale 1
+run_app --script scripts/page-navigation.json --at 9 --snap artifacts/page-navigation.png --tree artifacts/page-navigation.json --scale 1
 # The play captures and their assertions are produced by check-play.py.
 python3 scripts/check-play.py
 python3 scripts/check-sidebar.py

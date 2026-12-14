@@ -49,6 +49,10 @@ rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "ec8729
 pgn-reader = "0.29"
 shakmaty = "0.30"
 
+[dev-dependencies]
+# Reads the manifests in `rune_pin_and_patches_stay_consistent_and_used`.
+toml = "1"
+
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 

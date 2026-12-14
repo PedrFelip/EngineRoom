@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rodio::{Source, buffer::SamplesBuffer};
+use rodio::{CpalError, CpalErrorKind, Source, buffer::SamplesBuffer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sound {
@@ -194,6 +194,20 @@ impl Clips {
     }
 }
 
+/// Whether a stream error means the output must be reopened.
+///
+/// The sink follows the system default output through the stream's own
+/// notifications: WASAPI invalidates a default-device stream when the default
+/// changes (reopening reaches the new one), CoreAudio reroutes it in place and
+/// reports `DeviceChanged`, and on Linux the sound server moves the ALSA
+/// `default` stream. Glitches and refused real-time priority keep playing.
+fn stream_lost(kind: CpalErrorKind) -> bool {
+    !matches!(
+        kind,
+        CpalErrorKind::DeviceChanged | CpalErrorKind::Xrun | CpalErrorKind::RealtimeDenied
+    )
+}
+
 #[derive(Default)]
 struct Rodio {
     clips: Option<Clips>,
@@ -211,7 +225,11 @@ impl Rodio {
         let mut sink = rodio::DeviceSinkBuilder::from_default_device()
             .and_then(|builder| {
                 builder
-                    .with_error_callback(move |_| lost.store(true, Ordering::Relaxed))
+                    .with_error_callback(move |error: CpalError| {
+                        if stream_lost(error.kind()) {
+                            lost.store(true, Ordering::Relaxed);
+                        }
+                    })
                     .open_sink_or_fallback()
             })
             .ok()?;
@@ -274,6 +292,18 @@ mod tests {
         assert!(backend.ensure_open(), "a lost device is reopened");
         assert!(!Arc::ptr_eq(&old, &backend.lost));
         drop(backend);
+    }
+
+    #[test]
+    fn only_errors_that_end_the_stream_reopen_the_output() {
+        // WASAPI reports a new default output as an invalidated stream.
+        assert!(stream_lost(CpalErrorKind::StreamInvalidated));
+        assert!(stream_lost(CpalErrorKind::DeviceNotAvailable));
+        assert!(stream_lost(CpalErrorKind::HostUnavailable));
+        // Rerouted in place, or still playing: keep the open sink.
+        assert!(!stream_lost(CpalErrorKind::DeviceChanged));
+        assert!(!stream_lost(CpalErrorKind::Xrun));
+        assert!(!stream_lost(CpalErrorKind::RealtimeDenied));
     }
 
     #[test]

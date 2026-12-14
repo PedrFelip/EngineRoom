@@ -768,7 +768,7 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
     let content = match s.review_tab() {
         ReviewTab::Moves => moves_panel(s, k).key("review-moves"),
         ReviewTab::Analysis => review_analysis::view(s, k, frame).key("review-analysis"),
-        ReviewTab::Summary => review_summary::view(s, k),
+        ReviewTab::Summary => review_summary::view(s, k).key("review-summary"),
     };
     col()
         .key("review-inspector")
@@ -1030,7 +1030,8 @@ pub fn view(
             })
             .child(board)
     };
-    col()
+    let page = col()
+        .key("review-page")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
@@ -1048,5 +1049,8 @@ pub fn view(
                 .then(|| toolbar(s, k, layout.stacked_review() && s.review_sidebar.is_open())),
         )
         .child(ui::rule(k))
-        .child(body)
+        .child(body);
+    // The caller keys this wrapper `page-body`; the keyed child is the page
+    // root, so switching from another page never reuses its unkeyed children.
+    col().grow(1.0).min_h(0.0).w_full().child(page)
 }

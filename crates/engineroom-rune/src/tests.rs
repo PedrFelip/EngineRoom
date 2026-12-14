@@ -1770,15 +1770,26 @@ fn pages_and_switchable_panels_have_stable_identities() {
     // root is keyed: switching never reuses another page's unkeyed children.
     let mut rt = runtime();
     let present = |rt: &Runtime<State>, key: &str| {
-        assert!(
-            rt.presented(key).is_some(),
-            "{key} must be keyed and presented"
-        );
+        rt.presented(key)
+            .unwrap_or_else(|| panic!("{key} must be keyed and presented"))
+            .0
+    };
+    let contains = |outer: [f32; 4], inner: [f32; 4]| {
+        outer[0] <= inner[0] + 0.5
+            && outer[1] <= inner[1] + 0.5
+            && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+            && inner[1] + inner[3] <= outer[1] + outer[3] + 0.5
     };
     present(&rt, "import-page");
+    rt.state.load_fixture();
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "continue");
+    present(&rt, "configure-page");
+    assert!(rt.presented("import-page").is_none());
     tap(&mut rt, "history-nav");
     present(&rt, "history-page");
-    assert!(rt.presented("import-page").is_none());
+    assert!(rt.presented("configure-page").is_none());
     tap(&mut rt, "settings-nav");
     present(&rt, "settings-page");
     present(&rt, "settings-preferences");
@@ -1790,10 +1801,20 @@ fn pages_and_switchable_panels_have_stable_identities() {
         tap(&mut rt, tab);
         present(&rt, key);
     }
+    // The About key is on the tab's root, around the update controls too.
+    let about = present(&rt, "settings-about");
+    let update = present(&rt, "update-check");
+    assert!(contains(about, update), "settings-about keys the whole tab");
     tap(&mut rt, "play-nav");
+    present(&rt, "play-setup-page");
+    tap(&mut rt, "play-special-modes");
+    present(&rt, "special-modes-page");
+    assert!(rt.presented("play-setup-page").is_none());
+    tap(&mut rt, "play-normal-back");
     present(&rt, "play-setup-page");
     tap(&mut rt, "history-nav");
     tap(&mut rt, "session-1");
+    present(&rt, "review-page");
     present(&rt, "review-inspector-header");
     present(&rt, "review-moves");
     tap(&mut rt, "review-tabs/segment1");
@@ -1801,25 +1822,145 @@ fn pages_and_switchable_panels_have_stable_identities() {
     assert!(rt.presented("review-moves").is_none());
     tap(&mut rt, "review-tabs/segment2");
     present(&rt, "review-summary");
+    // The empty summary shares the same keyed root.
+    *rt.state.real_result_mut() = None;
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    present(&rt, "review-page");
+    present(&rt, "review-summary");
 }
 
 #[test]
 fn rune_pin_and_patches_stay_consistent_and_used() {
+    // Patches Rune applies upstream at this rev that enter EngineRoom's graph.
+    // Moving the pin means checking upstream's `[patch.crates-io]` again.
+    const PIN: &str = "ec8729ef2605a4ad771a85b986cc357e63b79d62";
+    const PATCHES: [&str; 8] = [
+        "accesskit_atspi_common",
+        "accesskit_macos",
+        "accesskit_unix",
+        "accesskit_windows",
+        "naga",
+        "parley_engine",
+        "wgpu-hal",
+        "winit",
+    ];
+    const RUNE: &str = "https://github.com/anomalyco/rune";
+    use std::collections::BTreeSet;
+    use toml::{Table, Value};
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("root manifest");
-    let lock = std::fs::read_to_string(root.join("Cargo.lock")).expect("lockfile");
-    let revs: std::collections::BTreeSet<&str> = manifest
-        .lines()
-        .filter(|line| line.contains("github.com/anomalyco/rune"))
-        .filter_map(|line| line.split("rev = \"").nth(1)?.split('"').next())
-        .collect();
-    assert_eq!(
-        revs.len(),
-        1,
-        "every Rune dependency and patch shares one rev: {revs:?}"
-    );
+    let read = |path: &std::path::Path| -> Table {
+        std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+            .parse()
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    };
+    // Every Rune dependency of one table: name -> rev (None when missing).
+    fn rune_deps(table: Option<&Value>) -> Vec<(String, Option<String>)> {
+        table
+            .and_then(Value::as_table)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, spec)| {
+                let spec = spec.as_table()?;
+                (spec.get("git")?.as_str()?.trim_end_matches(".git") == RUNE).then(|| {
+                    let rev = spec.get("rev").and_then(Value::as_str).map(str::to_owned);
+                    (name.clone(), rev)
+                })
+            })
+            .collect()
+    }
+    fn dependency_tables(manifest: &Table) -> Vec<&Value> {
+        const KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+        let targets = manifest
+            .get("target")
+            .and_then(Value::as_table)
+            .into_iter()
+            .flat_map(|targets| targets.values().filter_map(Value::as_table));
+        KINDS
+            .iter()
+            .filter_map(|kind| manifest.get(*kind))
+            .chain(targets.flat_map(|target| KINDS.iter().filter_map(|kind| target.get(*kind))))
+            .collect()
+    }
+    let mut manifests = vec![root.join("Cargo.toml")];
+    for entry in std::fs::read_dir(root.join("crates")).expect("crates directory") {
+        let path = entry.expect("crate entry").path().join("Cargo.toml");
+        if path.is_file() {
+            manifests.push(path);
+        }
+    }
+    let mut users = BTreeSet::new();
+    for path in &manifests {
+        let manifest = read(path);
+        let deps: Vec<_> = dependency_tables(&manifest)
+            .into_iter()
+            .flat_map(|table| rune_deps(Some(table)))
+            .collect();
+        for (name, rev) in &deps {
+            assert_eq!(
+                rev.as_deref(),
+                Some(PIN),
+                "{} pins {name} to the shared Rune rev",
+                path.display()
+            );
+        }
+        let names: BTreeSet<_> = deps.iter().map(|(name, _)| name.as_str()).collect();
+        if !names.is_empty() {
+            assert_eq!(
+                names,
+                BTreeSet::from(["rune", "rune-kit", "rune-theme-opencode"]),
+                "{} uses Rune, rune-kit and rune-theme-opencode together",
+                path.display()
+            );
+            users.insert(path.strip_prefix(root).unwrap().to_owned());
+        }
+    }
     assert!(
-        !lock.contains("[[patch.unused]]"),
+        users.contains(std::path::Path::new("Cargo.toml"))
+            && users.contains(std::path::Path::new("crates/engineroom-ui/Cargo.toml")),
+        "the app and engineroom-ui depend on Rune: {users:?}"
+    );
+    let manifest = read(&root.join("Cargo.toml"));
+    let patches = rune_deps(
+        manifest
+            .get("patch")
+            .and_then(|patch| patch.get("crates-io")),
+    );
+    for (name, rev) in &patches {
+        assert_eq!(
+            rev.as_deref(),
+            Some(PIN),
+            "patch {name} uses the shared rev"
+        );
+    }
+    let names: BTreeSet<_> = patches.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        BTreeSet::from(PATCHES),
+        "active Rune patches at {PIN}"
+    );
+    let lock = read(&root.join("Cargo.lock"));
+    assert!(
+        lock.get("patch")
+            .and_then(|patch| patch.get("unused"))
+            .is_none(),
         "a [patch.crates-io] entry is not in the crate graph; drop it or enable its feature"
     );
+    let source = format!("git+{RUNE}?rev={PIN}#{PIN}");
+    let locked: BTreeSet<_> = lock["package"]
+        .as_array()
+        .expect("locked packages")
+        .iter()
+        .filter(|package| package.get("source").and_then(Value::as_str) == Some(&source))
+        .filter_map(|package| package.get("name")?.as_str())
+        .collect();
+    for name in PATCHES
+        .iter()
+        .chain(&["rune", "rune-kit", "rune-theme-opencode"])
+    {
+        assert!(locked.contains(name), "{name} resolves to Rune at {PIN}");
+    }
 }
