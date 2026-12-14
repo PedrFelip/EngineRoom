@@ -417,6 +417,10 @@ struct Inner {
     probe_tasks: Arc<TaskRegistry<()>>,
     /// Running PGN exports by request ID.
     export_tasks: Arc<TaskRegistry<u64>>,
+    /// Export IDs whose cancellation is still in flight. Checked after an
+    /// export registers, so a cancellation racing the registration is
+    /// never lost; consumed by the matching `Cancel` intent.
+    export_cancels: Mutex<std::collections::HashSet<u64>>,
     /// Test-only blocking gate inside the export closure (see [`ExportGate`]).
     #[cfg(test)]
     export_gate: Mutex<Option<Arc<ExportGate>>>,
@@ -533,6 +537,7 @@ impl Backend {
             play_tasks: TaskRegistry::new(),
             probe_tasks: TaskRegistry::new(),
             export_tasks: TaskRegistry::new(),
+            export_cancels: Mutex::new(std::collections::HashSet::new()),
             #[cfg(test)]
             export_gate: Mutex::new(None),
         });
@@ -638,8 +643,14 @@ impl BackendHandle {
                 // descarta a exportação que ainda não começou (o merge
                 // substitui a `Start` correspondente) ou reconhece a que
                 // já publicou o próprio cancelamento.
+                lock(&inner.export_cancels).insert(request_id);
                 inner.export_tasks.cancel(&request_id);
-                inner.exports.push(ExportIntent::Cancel(request_id))
+                inner
+                    .exports
+                    .push(ExportIntent::Cancel(request_id))
+                    .inspect_err(|_| {
+                        lock(&inner.export_cancels).remove(&request_id);
+                    })
             }
         }
     }
@@ -893,12 +904,15 @@ async fn export_actor(inner: Arc<Inner>) {
                 );
                 match spawned {
                     Spawned::Started => {
+                        if lock(&inner.export_cancels).contains(&request_id) {
+                            inner.export_tasks.cancel(&request_id);
+                        }
                         if let Some(done) = done.as_mut() {
                             done.wait().await;
                         }
                     }
-                    // O mesmo ID já está em execução: o primeiro resultado
-                    // é o que vale; este intento é descartado em silêncio.
+                    // Inalcançável enquanto o ator aguarda cada exportação;
+                    // `request_id` é único por operação (ver `ExportPgn`).
                     Spawned::Duplicate => {}
                     Spawned::Closed => {
                         inner.data(DataEvent::PgnExport {
@@ -909,6 +923,7 @@ async fn export_actor(inner: Arc<Inner>) {
                 }
             }
             ExportIntent::Cancel(request_id) => {
+                lock(&inner.export_cancels).remove(&request_id);
                 match inner.export_tasks.state_of(&request_id) {
                     // Já concluiu e publicou o próprio desfecho (inclusive
                     // um `Cancelled`): só limpar o registro.

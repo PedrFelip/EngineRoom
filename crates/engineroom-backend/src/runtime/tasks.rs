@@ -39,6 +39,8 @@ pub(crate) struct TrackedTask {
     pub(crate) cancel: watch::Sender<bool>,
     task: Option<tokio::task::JoinHandle<()>>,
     finished: bool,
+    /// Distinguishes this spawn from a later one under the same key.
+    generation: u64,
 }
 
 impl TrackedTask {
@@ -73,12 +75,14 @@ pub(crate) enum TaskState {
 /// cancelamento por `watch` e encerramento em lote.
 pub(crate) struct TaskRegistry<K> {
     state: Mutex<Option<HashMap<K, TrackedTask>>>,
+    generations: std::sync::atomic::AtomicU64,
 }
 
 impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(Some(HashMap::new())),
+            generations: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -142,13 +146,19 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
     /// already observes [`TaskState::Finished`]. A finished entry cannot be
     /// pruned or replaced before this mark, so the key still names this
     /// supervisor's own task.
-    fn finish(&self, key: &K, done: &watch::Sender<bool>) {
+    fn finish(&self, key: &K, generation: u64, done: &watch::Sender<bool>) {
+        self.mark_finished(key, generation);
+        done.send_replace(true);
+    }
+
+    /// Marks `key` finished if it still names the spawn `generation`.
+    fn mark_finished(&self, key: &K, generation: u64) {
         if let Some(tasks) = lock(&self.state).as_mut()
             && let Some(task) = tasks.get_mut(key)
+            && task.generation == generation
         {
             task.finished = true;
         }
-        done.send_replace(true);
     }
 
     /// Registra `key` antes do spawn e dispara `make` sob um supervisor.
@@ -176,10 +186,24 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
         // The host closure only builds the future, outside the lock: a
         // panic while building it never poisons or holds the registry.
         // A duplicate or closed registry drops the unpolled future.
+        let generation = self
+            .generations
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let job = make(Cancellation {
             closed: cancel_rx.clone(),
             revision: None,
         });
+        // A job is finished as soon as it returns (it already published its
+        // outcome), so a host that re-submits right after draining that
+        // outcome is never deduplicated against it.
+        let job = {
+            let registry = self.clone();
+            let key = key.clone();
+            async move {
+                job.await;
+                registry.mark_finished(&key, generation);
+            }
+        };
         // The registry stays locked until the supervisor handle is stored:
         // a concurrent `begin_shutdown` must never take an entry whose
         // supervisor it could not await. Spawning does not block, and the
@@ -202,7 +226,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
             {
                 on_failure(BackendError::TaskFailed(kind));
             }
-            registry.finish(&running_key, &done_tx);
+            registry.finish(&running_key, generation, &done_tx);
         });
         tasks.insert(
             key,
@@ -210,6 +234,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
                 cancel: cancel_tx,
                 task: Some(supervisor),
                 finished: false,
+                generation,
             },
         );
         drop(guard);

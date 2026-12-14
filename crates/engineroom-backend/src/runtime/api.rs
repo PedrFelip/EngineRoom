@@ -60,7 +60,8 @@ pub enum Command {
     CancelPlay(u64),
     /// Generates the annotated PGN of `review` and writes it to `path` on
     /// the isolated export queue; acknowledged by
-    /// [`DataEvent::PgnExport`] with this `request_id`.
+    /// [`DataEvent::PgnExport`] with this `request_id`, which must be unique
+    /// per export: each request gets exactly one outcome.
     ExportPgn {
         request_id: u64,
         path: PathBuf,

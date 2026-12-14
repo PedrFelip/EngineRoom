@@ -1588,8 +1588,13 @@ fn drop_under_load_finishes_bounded_and_shuts_down_every_port() {
         .expect("export");
     gate.wait_entered();
 
+    // Os jobs de partida adquirem a porta de forma assíncrona.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while factory.acquired.load(Ordering::SeqCst) < 5 {
+        assert!(Instant::now() < deadline, "play jobs never acquired a port");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let acquired_before = factory.acquired.load(Ordering::SeqCst);
-    assert!(acquired_before >= 5, "ports in use: {acquired_before}");
     let started = Instant::now();
     drop(backend);
     assert!(

@@ -147,6 +147,8 @@ impl State {
             }
         }
         let Some(dialog) = &self.export.dialog else {
+            self.export.begin(key, snapshot);
+            self.apply_export_pick(Err(crate::file_dialog::DialogError::new("indisponível")));
             return;
         };
         if let Err(error) = dialog.request() {
