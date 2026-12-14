@@ -10,7 +10,6 @@ mod file_dialog;
 mod fixtures;
 mod game;
 mod layout;
-mod pgn_export;
 mod play;
 mod preference_migration;
 mod preferences;
