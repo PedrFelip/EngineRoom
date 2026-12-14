@@ -13,9 +13,9 @@ use rune_kit::{Badge, Button, ButtonVariant, ControlSize, Kit, TextInput};
 pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     let empty_library = show_empty_history(
         s.bridge.is_some(),
-        s.history.is_empty(),
-        s.history_loading,
-        s.history_error.is_some(),
+        s.history.items.is_empty(),
+        s.history.loading,
+        s.history.error.is_some(),
     );
     let mut content = col()
         .gap(ui::PAGE_GAP)
@@ -31,25 +31,27 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         ));
     if !empty_library {
         content = content.child(
-            TextInput::new(&s.history_filter)
+            TextInput::new(&s.history.filter)
                 .label("Buscar jogador nas partidas carregadas")
                 .placeholder("Nome de jogador")
                 .height(40.0)
                 .width(None)
-                .on_edit(|s: &mut State| &mut s.history_filter)
+                .on_edit(|s: &mut State| &mut s.history.filter)
                 .build(k)
                 .key("history-search"),
         );
     }
-    let search = history_search::HistorySearch::new(&s.history_filter.text);
+    let search = history_search::HistorySearch::new(&s.history.filter.text);
     let filtered: Vec<_> = s
         .history
+        .items
         .iter()
         .filter(|game| search.matches(&game.white, &game.black))
         .collect();
     if let Some(game) = s
-        .history_confirm_delete
-        .and_then(|id| s.history.iter().find(|game| game.id == id))
+        .history
+        .confirm_delete
+        .and_then(|id| s.history.items.iter().find(|game| game.id == id))
     {
         let id = game.id;
         let mut confirmation = col()
@@ -78,7 +80,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 )
                 .wrap(),
             );
-        if let Some(error) = &s.history_delete_error {
+        if let Some(error) = &s.history.delete_error {
             confirmation =
                 confirmation.child(ui::label(error, 12.0, k.c.danger.fg).role("alert").wrap());
         }
@@ -92,31 +94,31 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                         .build(k)
                         .key("history-delete-cancel")
                         .autofocus()
-                        .disabled(s.history_delete_pending)
+                        .disabled(s.history.delete_pending)
                         .on_press(State::cancel_history_delete),
                 )
                 .child(
                     ui::danger_button(
                         "history-delete-confirm",
-                        if s.history_delete_pending {
+                        if s.history.delete_pending {
                             "Excluindo…"
                         } else {
                             "Excluir revisão"
                         },
                         k,
                     )
-                    .disabled(s.history_delete_pending)
+                    .disabled(s.history.delete_pending)
                     .on_press(State::confirm_history_delete),
                 ),
         );
         content = content.child(ui::group(confirmation, k).max_w(520.0));
     }
-    if s.history_loading {
+    if s.history.loading {
         content = content.child(ui::label("Carregando histórico…", 12.0, k.c.text_muted));
     }
-    if let Some(error) = &s.history_error {
+    if let Some(error) = &s.history.error {
         content = content.child(
-            ui::error_callout(&format!("{}: {error}", s.history_error_context()), k).w_full(),
+            ui::error_callout(&format!("{}: {error}", s.history.error_context()), k).w_full(),
         );
     }
     if empty_library {
@@ -132,13 +134,13 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         ));
     }
     if show_empty_search(
-        &s.history_filter.text,
-        s.history.is_empty(),
+        &s.history.filter.text,
+        s.history.items.is_empty(),
         filtered.is_empty(),
-        s.history_loading,
-        s.history_error.is_some(),
+        s.history.loading,
+        s.history.error.is_some(),
     ) {
-        let message = if s.history_cursor.is_some() {
+        let message = if s.history.cursor.is_some() {
             "Nenhuma partida carregada corresponde à busca. Carregue mais para continuar buscando."
         } else {
             "Nenhuma partida corresponde à busca."
@@ -151,19 +153,19 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
             k,
         ));
     }
-    if s.history_error.is_some() && !s.history_loading {
+    if s.history.error.is_some() && !s.history.loading {
         content = content.child(
             ui::button("history-retry", "Tentar novamente", k).on_press(State::retry_history),
         );
     }
-    if s.history_total > 0 {
+    if s.history.total > 0 {
         content = content.child(
             ui::label(
                 format!(
                     "{} correspondentes entre {} de {} revisões carregadas",
                     filtered.len(),
-                    s.history.len(),
-                    s.history_total
+                    s.history.items.len(),
+                    s.history.total
                 ),
                 12.0,
                 k.c.text_muted,
@@ -270,7 +272,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                             .variant(ButtonVariant::Ghost)
                             .build(k)
                             .key(format!("delete-{id}"))
-                            .disabled(s.history_delete_pending)
+                            .disabled(s.history.delete_pending)
                             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                                 s.request_history_delete(id);
                                 tx.scroll_into_view("history-delete-confirm");
@@ -279,10 +281,10 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
             );
         content = content.child(ui::group(entry, k));
     }
-    if s.history_cursor.is_some() {
+    if s.history.cursor.is_some() {
         content = content.child(
             ui::button("history-more", "Carregar mais", k)
-                .disabled(s.history_loading)
+                .disabled(s.history.loading)
                 .on_press(State::next_history),
         );
     }
@@ -341,6 +343,7 @@ mod tests {
             rt.state.page = Page::History;
             rt.state
                 .history
+                .items
                 .push(engineroom_backend::db::games::GameSummary {
                     id: 1,
                     white: "José Silva".into(),
@@ -356,7 +359,7 @@ mod tests {
                     accuracy_black: 70.0,
                     created_at: "2026-11-10".into(),
                 });
-            rt.state.history_total = 1;
+            rt.state.history.total = 1;
             rt.state.request_history_delete(1);
             rt.invalidate();
             rt.frame(0.0);
@@ -393,7 +396,7 @@ mod tests {
             });
             rt.frame(0.0);
             assert!(
-                rt.state.history_delete_error.is_some(),
+                rt.state.history.delete_error.is_some(),
                 "unavailable bridge reports an error"
             );
             rt.key(KeyEvent {
@@ -402,10 +405,10 @@ mod tests {
             });
             rt.frame(0.0);
             assert!(
-                rt.state.history_delete_error.is_some(),
+                rt.state.history.delete_error.is_some(),
                 "retry remains available"
             );
-            rt.state.history_delete_pending = true;
+            rt.state.history.delete_pending = true;
             rt.invalidate();
             rt.frame(0.0);
             rt.key(KeyEvent {
@@ -414,11 +417,11 @@ mod tests {
             });
             rt.frame(0.0);
             assert_eq!(
-                rt.state.history_confirm_delete,
+                rt.state.history.confirm_delete,
                 Some(1),
                 "pending deletion cannot be cancelled"
             );
-            rt.state.history_delete_pending = false;
+            rt.state.history.delete_pending = false;
             rt.invalidate();
             rt.frame(0.0);
             rt.key(KeyEvent {
@@ -427,7 +430,7 @@ mod tests {
             });
             rt.frame(0.0);
             assert_eq!(
-                rt.state.history_confirm_delete, None,
+                rt.state.history.confirm_delete, None,
                 "escape cancels after failure"
             );
         }

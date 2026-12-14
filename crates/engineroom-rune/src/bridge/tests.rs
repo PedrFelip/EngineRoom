@@ -95,6 +95,30 @@ pub(crate) fn bridge(
     .expect("create test runtime");
     (bridge, rx)
 }
+/// Events pulled from the single [`Bridge::drain`], split by category so that
+/// reading one category never discards another.
+#[derive(Default)]
+pub(super) struct Seen {
+    pub(super) reviews: Vec<Envelope>,
+    pub(super) lifecycle: Vec<BridgeLifecycle>,
+    pub(super) files: Vec<std::result::Result<String, BackendError>>,
+    pub(super) data: Vec<DataEvent>,
+    pub(super) imports: Vec<imports::Event>,
+}
+impl Seen {
+    pub(super) fn pull(&mut self, bridge: &Bridge) {
+        for event in bridge.drain() {
+            match event {
+                BackendEvent::Review(envelope) => self.reviews.push(envelope),
+                BackendEvent::Lifecycle(event) => self.lifecycle.push(event),
+                BackendEvent::File(result) => self.files.push(result),
+                BackendEvent::Data(event) => self.data.push(event),
+                BackendEvent::Import(event) => self.imports.push(event),
+            }
+        }
+    }
+}
+
 fn until(
     bridge: &Bridge,
     wake: &mpsc::Receiver<()>,
@@ -102,7 +126,9 @@ fn until(
 ) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if check(bridge.drain(), bridge.drain_lifecycle()) {
+        let mut seen = Seen::default();
+        seen.pull(bridge);
+        if check(seen.reviews, seen.lifecycle) {
             return;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -156,7 +182,9 @@ fn data_bridge(db: PathBuf) -> (Bridge, Arc<SqliteRepository>, mpsc::Receiver<()
 fn next_data(bridge: &Bridge, wake: &mpsc::Receiver<()>) -> DataEvent {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if let Some(event) = bridge.drain_data().pop() {
+        let mut seen = Seen::default();
+        seen.pull(bridge);
+        if let Some(event) = seen.data.pop() {
             return event;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -218,7 +246,9 @@ fn missing_stockfish_does_not_block_bridge_creation_or_storage() {
         Arc::new(NativeEngineFactory::new(engine_fallback(Some(missing)))),
     );
 
-    bridge.storage_stats().expect("enqueue storage stats");
+    bridge
+        .query(Query::StorageStats)
+        .expect("enqueue storage stats");
     let stats = wait_storage(&bridge, &wake);
     assert!(
         stats.db_bytes > 0,
@@ -253,7 +283,9 @@ fn storage_stats_reports_database_file_and_clears_data() {
         .block_on(repo.put(&[cached], Mode::Depth, 1, 1))
         .expect("cache position");
 
-    bridge.storage_stats().expect("enqueue storage stats");
+    bridge
+        .query(Query::StorageStats)
+        .expect("enqueue storage stats");
     let stats = wait_storage(&bridge, &wake);
     assert!(stats.db_bytes > 0, "database file size was not reported");
     assert!(stats.cache_bytes > 0, "cache table size was not reported");
@@ -265,19 +297,23 @@ fn storage_stats_reports_database_file_and_clears_data() {
         .games[0]
         .id;
 
-    bridge.clear_cache().expect("clear cache");
+    bridge.send(Command::ClearCache).expect("clear cache");
     wait_cleared(&bridge, &wake, false);
-    bridge.storage_stats().expect("enqueue storage stats");
+    bridge
+        .query(Query::StorageStats)
+        .expect("enqueue storage stats");
     let stats = wait_storage(&bridge, &wake);
     assert_eq!(stats.cache_bytes, 0, "cache rows survived clear_cache");
     assert!(stats.games_bytes > 0, "clear_cache removed saved games");
 
-    bridge.delete_game(id).expect("delete game");
+    bridge.send(Command::DeleteGame(id)).expect("delete game");
     assert!(matches!(
         next_data(&bridge, &wake),
         DataEvent::Deleted(_, Ok(()))
     ));
-    bridge.list_games(None).expect("refresh games");
+    bridge
+        .query(Query::ListGames { cursor: None })
+        .expect("refresh games");
     let page = wait_games(&bridge, &wake, false);
     assert!(page.games.is_empty(), "deleted game still listed");
     assert_eq!(page.total, 0);
@@ -285,9 +321,11 @@ fn storage_stats_reports_database_file_and_clears_data() {
     bridge
         .block_on(repo.save(&saved, &reviewed))
         .expect("save game again");
-    bridge.clear_history().expect("clear history");
+    bridge.send(Command::ClearHistory).expect("clear history");
     wait_cleared(&bridge, &wake, true);
-    bridge.list_games(None).expect("list games after clear");
+    bridge
+        .query(Query::ListGames { cursor: None })
+        .expect("list games after clear");
     let page = wait_games(&bridge, &wake, false);
     assert!(page.games.is_empty(), "cleared history still listed");
     assert_eq!(page.total, 0);
@@ -327,14 +365,20 @@ fn list_games_paginates_through_real_sqlite() {
     }
 
     let (bridge, repo, wake) = data_bridge(db);
-    bridge.list_games(None).expect("first page");
+    bridge
+        .query(Query::ListGames { cursor: None })
+        .expect("first page");
     let first = wait_games(&bridge, &wake, false);
     assert_eq!(first.total, 101);
     assert_eq!(first.games.len(), 100);
     assert_eq!(first.games.last().expect("last game").id, 2);
     let cursor = first.next_cursor.expect("second page cursor");
 
-    bridge.list_games(Some(cursor)).expect("second page");
+    bridge
+        .query(Query::ListGames {
+            cursor: Some(cursor),
+        })
+        .expect("second page");
     let second = wait_games(&bridge, &wake, true);
     assert_eq!(second.total, 101);
     assert_eq!(second.games.len(), 1);
@@ -342,13 +386,15 @@ fn list_games_paginates_through_real_sqlite() {
     assert!(second.next_cursor.is_none(), "unexpected third page");
 
     bridge
-        .delete_game(second.games[0].id)
+        .send(Command::DeleteGame(second.games[0].id))
         .expect("delete last game");
     assert!(matches!(
         next_data(&bridge, &wake),
         DataEvent::Deleted(_, Ok(()))
     ));
-    bridge.list_games(None).expect("refresh games");
+    bridge
+        .query(Query::ListGames { cursor: None })
+        .expect("refresh games");
     let page = wait_games(&bridge, &wake, false);
     assert_eq!(page.total, 100);
     assert_eq!(page.games.len(), 100);
@@ -363,13 +409,21 @@ fn list_games_paginates_through_real_sqlite() {
 fn opening_another_review_keeps_existing_sessions_until_explicit_close() {
     let repo = Arc::new(MemoryRepo::default());
     let (b, wake) = bridge(Arc::new(NoEngine), repo.clone());
-    b.open("first", config(true)).unwrap();
+    b.send(Command::OpenReview {
+        id: "first".into(),
+        config: config(true),
+    })
+    .unwrap();
     until(&b, &wake, |_, events| {
         events
             .iter()
             .any(|e| matches!(e, BridgeLifecycle::Opened { id } if id == "first"))
     });
-    b.open("second", config(true)).unwrap();
+    b.send(Command::OpenReview {
+        id: "second".into(),
+        config: config(true),
+    })
+    .unwrap();
     until(&b, &wake, |events, lifecycle| {
         assert!(
             events
@@ -389,13 +443,15 @@ fn opening_another_review_keeps_existing_sessions_until_explicit_close() {
         }
         false
     });
-    b.close("second".into());
+    let _ = b.send(Command::CloseReview {
+        id: "second".into(),
+    });
     until(&b, &wake, |_, events| {
         events
             .iter()
             .any(|e| matches!(e, BridgeLifecycle::Closed { id } if id == "second"))
     });
-    b.close("first".into());
+    let _ = b.send(Command::CloseReview { id: "first".into() });
     until(&b, &wake, |_, events| {
         events
             .iter()
@@ -406,8 +462,14 @@ fn opening_another_review_keeps_existing_sessions_until_explicit_close() {
 #[test]
 fn closing_immediately_and_invalid_open_are_acknowledged() {
     let (b, wake) = bridge(Arc::new(NoEngine), Arc::new(MemoryRepo::default()));
-    b.open("cancelled", config(true)).unwrap();
-    b.close("cancelled".into());
+    b.send(Command::OpenReview {
+        id: "cancelled".into(),
+        config: config(true),
+    })
+    .unwrap();
+    let _ = b.send(Command::CloseReview {
+        id: "cancelled".into(),
+    });
     until(&b, &wake, |events, lifecycle| {
         assert!(events.is_empty(), "cancelled generation reached UI");
         lifecycle
@@ -416,7 +478,11 @@ fn closing_immediately_and_invalid_open_are_acknowledged() {
     });
     let mut invalid = config(true);
     invalid.lines = 0;
-    b.open("invalid", invalid).unwrap();
+    b.send(Command::OpenReview {
+        id: "invalid".into(),
+        config: invalid,
+    })
+    .unwrap();
     until(&b, &wake, |_, events| {
         events.iter().any(|e| matches!(e, BridgeLifecycle::Error { id, error, .. } if id == "invalid" && error.code == ReviewErrorCode::InvalidPayload))
     });
@@ -425,7 +491,11 @@ fn closing_immediately_and_invalid_open_are_acknowledged() {
 fn dropping_bridge_drains_owned_session() {
     let repo = Arc::new(MemoryRepo::default());
     let (b, wake) = bridge(Arc::new(NoEngine), repo.clone());
-    b.open("owned", config(true)).unwrap();
+    b.send(Command::OpenReview {
+        id: "owned".into(),
+        config: config(true),
+    })
+    .unwrap();
     until(&b, &wake, |_, events| {
         events
             .iter()
@@ -506,7 +576,7 @@ fn close_during_stalled_initial_review_is_not_blocked_by_live_cancel() {
     );
     let mut state = crate::state::State::default();
     state.bridge = Some(bridge);
-    state.pgn.replace_text("1. e4 e5 *");
+    state.import.pgn.replace_text("1. e4 e5 *");
     state.prepare();
     *state.profile_mut() = crate::state::Profile::Manual;
     *state.depth_mut() = 3;
@@ -537,9 +607,14 @@ fn close_during_stalled_initial_review_is_not_blocked_by_live_cancel() {
             .bridge
             .as_ref()
             .expect("bridge")
-            .drain_lifecycle()
+            .drain()
             .iter()
-            .any(|event| matches!(event, BridgeLifecycle::Closed { .. }));
+            .any(|event| {
+                matches!(
+                    event,
+                    BackendEvent::Lifecycle(BridgeLifecycle::Closed { .. })
+                )
+            });
         if closed {
             break;
         }
@@ -567,7 +642,7 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     let (bridge, wake) = bridge(Arc::new(NativeEngineFactory::new(engine)), repo);
     let mut state = crate::state::State::default();
     state.bridge = Some(bridge);
-    state.pgn.replace_text("1. e4 e5 *");
+    state.import.pgn.replace_text("1. e4 e5 *");
     state.prepare();
     *state.profile_mut() = crate::state::Profile::Manual;
     *state.depth_mut() = 3;
@@ -666,7 +741,11 @@ fn real_stockfish_bridge_completion_live_cancel_and_reopen() {
     let mut review = config(false);
     review.pgn = "1. Nf3 Nf6 2. Ng1 Ng8".into();
     review.meta = core::extract(&review.pgn).unwrap().meta;
-    b.open("real", review.clone()).unwrap();
+    b.send(Command::OpenReview {
+        id: "real".into(),
+        config: review.clone(),
+    })
+    .unwrap();
     let mut result = None;
     until(&b, &wake, |events, lifecycle| {
         assert!(
@@ -700,16 +779,16 @@ fn real_stockfish_bridge_completion_live_cancel_and_reopen() {
             assert!(evidence.observed_lines > 0);
         }
     }
-    b.analyze(
-        "real",
-        1,
-        LiveRequest {
+    b.send(Command::AnalyzePosition {
+        id: "real".into(),
+        request_id: 1,
+        request: LiveRequest {
             fen: result.positions[0].fen.clone(),
             variation_node_id: None,
             source_fen: None,
             source_analysis: None,
         },
-        LiveSettings {
+        settings: LiveSettings {
             search_seconds: 1,
             lines: 1,
             threads_auto: false,
@@ -718,15 +797,18 @@ fn real_stockfish_bridge_completion_live_cancel_and_reopen() {
             move_feedback_enabled: false,
             fast_pass: false,
         },
-    )
+    })
     .unwrap();
     until(&b, &wake, |events, _| {
         events
             .iter()
             .any(|e| e.request_id == Some(1) && matches!(e.event, Event::LiveCompleted { .. }))
     });
-    b.cancel_live("real".into(), 2);
-    b.close("real".into());
+    let _ = b.send(Command::CancelLive {
+        id: "real".into(),
+        request_id: 2,
+    });
+    let _ = b.send(Command::CloseReview { id: "real".into() });
     until(&b, &wake, |_, events| {
         events
             .iter()
@@ -739,13 +821,21 @@ fn real_stockfish_bridge_completion_live_cancel_and_reopen() {
         .unwrap()
         .unwrap();
     assert!(saved.initial_result.is_some());
-    b.open("reopened", saved).unwrap();
+    b.send(Command::OpenReview {
+        id: "reopened".into(),
+        config: saved,
+    })
+    .unwrap();
     until(&b, &wake, |events, _| {
         events
             .iter()
             .any(|e| matches!(e.event, Event::Completed { .. }))
     });
-    b.open("warm", review).unwrap();
+    b.send(Command::OpenReview {
+        id: "warm".into(),
+        config: review,
+    })
+    .unwrap();
     until(&b, &wake, |events, _| {
         events.into_iter().any(|envelope| match envelope.event {
             Event::Completed { result } => {
@@ -779,7 +869,7 @@ fn dropped_pgn_without_pointer_is_read_and_opens_configuration() {
         },
     );
     rt.state.bridge = Some(bridge);
-    rt.state.import_source = crate::state::ImportSource::File;
+    rt.state.import.source = crate::state::ImportSource::File;
     rt.invalidate();
     rt.frame(0.0);
     rt.drop_files(vec![path.clone()], None);
@@ -788,7 +878,7 @@ fn dropped_pgn_without_pointer_is_read_and_opens_configuration() {
         .expect("file read wake");
     rt.state.poll_bridge();
     assert_eq!(rt.state.page, crate::state::Page::Configure);
-    assert_eq!(rt.state.pgn.text, "1. e4 e5 *");
+    assert_eq!(rt.state.import.pgn.text, "1. e4 e5 *");
     std::fs::remove_file(path).expect("remove PGN");
 }
 
@@ -797,22 +887,25 @@ fn file_import_runs_through_bridge_and_reports_errors() {
     let (bridge, wake) = bridge(Arc::new(NoEngine), Arc::new(MemoryRepo::default()));
     let path = std::env::temp_dir().join(format!("engineroom-import-{}.pgn", std::process::id()));
     std::fs::write(&path, "1. e4 e5 *").expect("write test PGN");
-    bridge.read_file(path.clone()).expect("enqueue file read");
+    bridge
+        .send(Command::ReadFile(path.clone()))
+        .expect("enqueue file read");
     wake.recv_timeout(Duration::from_secs(5))
         .expect("file read wake");
+    let mut seen = Seen::default();
+    seen.pull(&bridge);
     assert_eq!(
-        bridge
-            .drain_files()
-            .pop()
-            .expect("file result")
-            .expect("read PGN"),
+        seen.files.pop().expect("file result").expect("read PGN"),
         "1. e4 e5 *"
     );
     std::fs::remove_file(&path).expect("remove test PGN");
-    bridge.read_file(path).expect("enqueue missing file");
+    bridge
+        .send(Command::ReadFile(path))
+        .expect("enqueue missing file");
     wake.recv_timeout(Duration::from_secs(5))
         .expect("missing file wake");
-    assert!(bridge.drain_files().pop().expect("file result").is_err());
+    seen.pull(&bridge);
+    assert!(seen.files.pop().expect("file result").is_err());
 }
 
 struct FakeImports;
@@ -853,12 +946,20 @@ fn import_bridge_search_cancel_and_replace() {
         username: "player".into(),
         cursor: None,
     };
-    bridge.search_chesscom(request("1")).expect("first search");
-    bridge.cancel_chesscom("1".into());
-    bridge.search_chesscom(request("2")).expect("replacement");
+    bridge
+        .send(Command::SearchChessCom(request("1")))
+        .expect("first search");
+    let _ = bridge.send(Command::CancelChessCom {
+        request_id: "1".into(),
+    });
+    bridge
+        .send(Command::SearchChessCom(request("2")))
+        .expect("replacement");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if bridge.drain_imports().into_iter().any(|event| {
+        let mut seen = Seen::default();
+        seen.pull(&bridge);
+        if seen.imports.into_iter().any(|event| {
             event.request_id == "2" && matches!(event.body, EventBody::Completed { .. })
         }) {
             break;
@@ -872,7 +973,7 @@ fn import_bridge_search_cancel_and_replace() {
 fn chess_selection_uses_the_result_pgn() {
     use engineroom_backend::imports::{Player, RemoteGame};
     let mut state = crate::state::State::default();
-    state.chess_games.push(RemoteGame {
+    state.import.chess.games.push(RemoteGame {
         url: "https://www.chess.com/game/live/1".into(),
         end_time: 1,
         time_class: None,
@@ -888,7 +989,7 @@ fn chess_selection_uses_the_result_pgn() {
         pgn: "1. e4 e5 *".into(),
     });
     state.select_chesscom(0);
-    assert_eq!(state.pgn.text, "1. e4 e5 *");
+    assert_eq!(state.import.pgn.text, "1. e4 e5 *");
     assert_eq!(
         state.game().avatar_key,
         Some(crate::avatar::game_key("1. e4 e5 *"))
@@ -940,57 +1041,57 @@ fn chess_controller_fetches_next_page() {
     .expect("test bridge");
     let mut state = crate::state::State::default();
     state.bridge = Some(bridge);
-    state.chess_username.replace_text("player");
+    state.import.chess.username.replace_text("player");
     state.search_chesscom();
     for expected in [0usize, 20, 40, 60, 80, 100, 120, 121] {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while state.chess_loading {
+        while state.import.chess.loading {
             rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .expect("search completes");
             state.poll_bridge();
         }
         assert_eq!(
-            state.chess_games.len(),
+            state.import.chess.games.len(),
             expected.min(100),
             "page results: {:?}",
-            state.import_error
+            state.import.error
         );
-        assert!(state.chess_warning.is_none());
-        assert_eq!(state.chess_skipped.is_some(), expected == 0);
-        assert!(state.import_error.is_none());
-        assert_eq!(state.chess_offset, expected.saturating_sub(100));
-        for (i, game) in state.chess_games.iter().enumerate() {
+        assert!(state.import.chess.warning.is_none());
+        assert_eq!(state.import.chess.skipped.is_some(), expected == 0);
+        assert!(state.import.error.is_none());
+        assert_eq!(state.import.chess.offset, expected.saturating_sub(100));
+        for (i, game) in state.import.chess.games.iter().enumerate() {
             assert_eq!(
                 game.end_time,
-                1_700_000_121 - (state.chess_offset + i) as u64
+                1_700_000_121 - (state.import.chess.offset + i) as u64
             );
         }
         if expected == 100 {
             state.chess_select(20);
         }
         if expected == 120 {
-            assert_eq!(state.chess_selected, Some(0));
+            assert_eq!(state.import.chess.selected, Some(0));
         }
         if expected < 121 {
-            assert!(state.chess_cursor.is_some());
+            assert!(state.import.chess.cursor.is_some());
             if expected == 100 {
                 state.next_chesscom();
                 state.cancel_chesscom();
-                assert_eq!(state.chess_games.len(), 100);
-                assert!(state.chess_cursor.is_some());
+                assert_eq!(state.import.chess.games.len(), 100);
+                assert!(state.import.chess.cursor.is_some());
             }
             state.next_chesscom();
             assert!(
-                state.chess_cursor.is_some(),
+                state.import.chess.cursor.is_some(),
                 "the cursor is retained while the next page is pending, so a cancel or error can retry it"
             );
         }
     }
-    assert!(state.chess_cursor.is_none());
-    assert!(state.chess_selected.is_none());
+    assert!(state.import.chess.cursor.is_none());
+    assert!(state.import.chess.selected.is_none());
     state.chess_username_changed();
-    assert_eq!(state.chess_offset, 0);
-    assert!(state.chess_games.is_empty());
+    assert_eq!(state.import.chess.offset, 0);
+    assert!(state.import.chess.games.is_empty());
 }
 
 #[test]
@@ -1013,7 +1114,7 @@ fn real_stockfish_workspace_switch_during_analysis_preserves_completed_review() 
     state.bridge = Some(b);
     *state.profile_mut() = Profile::Manual;
     *state.depth_mut() = 3;
-    state.pgn.replace_text("1. e4 e5 *");
+    state.import.pgn.replace_text("1. e4 e5 *");
     state.prepare();
     state.start_review();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -1030,15 +1131,15 @@ fn real_stockfish_workspace_switch_during_analysis_preserves_completed_review() 
         wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("first review completion");
     }
-    let first = state.active_workspace.unwrap();
+    let first = state.workspace.active.unwrap();
     state.go_to(2);
     *state.flipped_mut() = true;
     state.navigate(Page::Home);
-    state.pgn.replace_text("1. d4 d5 2. c4 e6 *");
+    state.import.pgn.replace_text("1. d4 d5 2. c4 e6 *");
     state.prepare();
     *state.depth_mut() = 30;
     state.start_review();
-    let second = state.active_workspace.unwrap();
+    let second = state.workspace.active.unwrap();
     assert_ne!(first, second);
     state.activate_review(first);
     assert_eq!(state.game().moves.len(), 2);
@@ -1071,17 +1172,27 @@ fn real_stockfish_bridge_resumes_interrupted_review_from_cache() {
     review.meta = game.meta;
     review.mode = Mode::Time;
     review.movetime_ms = Some(200);
-    b.open("interrupted", review.clone()).unwrap();
+    b.send(Command::OpenReview {
+        id: "interrupted".into(),
+        config: review.clone(),
+    })
+    .unwrap();
     until(&b, &wake, |events, _| {
         events.iter().any(|e| matches!(&e.event, Event::Progress{progress} if progress.completed >= 9 && progress.completed < progress.total))
     });
-    b.close("interrupted".into());
+    let _ = b.send(Command::CloseReview {
+        id: "interrupted".into(),
+    });
     until(&b, &wake, |_, lifecycle| {
         lifecycle
             .iter()
             .any(|e| matches!(e, BridgeLifecycle::Closed { id } if id == "interrupted"))
     });
-    b.open("other", config(true)).unwrap();
+    b.send(Command::OpenReview {
+        id: "other".into(),
+        config: config(true),
+    })
+    .unwrap();
     until(&b, &wake, |_, events| {
         events
             .iter()
@@ -1095,7 +1206,11 @@ fn real_stockfish_bridge_resumes_interrupted_review_from_cache() {
         cached >= 8 && cached < game.fens.len(),
         "expected partial persisted contextual cache, got {cached}"
     );
-    b.open("resumed", review).unwrap();
+    b.send(Command::OpenReview {
+        id: "resumed".into(),
+        config: review,
+    })
+    .unwrap();
     let mut reused = false;
     until(&b, &wake, |events, lifecycle| {
         assert!(
@@ -1138,7 +1253,7 @@ fn real_stockfish_bridge_resumes_interrupted_review_from_cache() {
 #[test]
 fn probe_delivers_error_and_wakes_ui() {
     let (bridge, wake) = bridge(Arc::new(NoEngine), Arc::new(MemoryRepo::default()));
-    bridge.start_probe();
+    let _ = bridge.send(Command::StartProbe);
     assert!(matches!(
         next_data(&bridge, &wake),
         DataEvent::Probe(Err(_))
@@ -1179,7 +1294,7 @@ fn dropping_bridge_cancels_probe_and_awaits_teardown() {
         }),
         Arc::new(MemoryRepo::default()),
     );
-    bridge.start_probe();
+    let _ = bridge.send(Command::StartProbe);
     received
         .recv_timeout(Duration::from_secs(5))
         .expect("probe started");
@@ -1200,12 +1315,12 @@ fn duplicate_probe_while_stalled_does_not_detach_the_first_task() {
         }),
         Arc::new(MemoryRepo::default()),
     );
-    bridge.start_probe();
+    let _ = bridge.send(Command::StartProbe);
     received
         .recv_timeout(Duration::from_secs(5))
         .expect("first probe started");
 
-    bridge.start_probe();
+    let _ = bridge.send(Command::StartProbe);
 
     // Drop cancels and awaits the single in-flight task. A detached duplicate
     // would also run here and shut down, which this count would reveal.
@@ -1222,7 +1337,7 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
     use rune::{Env, Runtime};
     fn settle(rt: &mut Runtime<crate::state::State>, wake: &mpsc::Receiver<()>) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while rt.state.history_loading {
+        while rt.state.history.loading {
             wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .expect("history response before deadline");
             rt.state.poll_bridge();
@@ -1246,7 +1361,7 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
                 // The frame also polls the bridge. A fast response can already
                 // have cleared history_loading before the assertion runs.
                 assert!(
-                    rt.state.history_error.is_none(),
+                    rt.state.history.error.is_none(),
                     "retry must clear the previous error"
                 );
                 return;
@@ -1275,18 +1390,18 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
     rt.state.navigate(crate::state::Page::History);
     settle(&mut rt, &wake);
     assert!(
-        rt.state.history_error.is_some(),
+        rt.state.history.error.is_some(),
         "missing directory must fail initial load"
     );
     // A stale total proves a response was actually applied even if the
     // worker completed within the same frame as the key press.
-    rt.state.history_total = 42;
+    rt.state.history.total = 42;
     std::fs::create_dir(&data_dir).expect("restore database directory");
     retry(&mut rt);
     settle(&mut rt, &wake);
-    assert!(rt.state.history_error.is_none());
-    assert_eq!(rt.state.history_total, 0);
-    assert!(rt.state.history.is_empty());
+    assert!(rt.state.history.error.is_none());
+    assert_eq!(rt.state.history.total, 0);
+    assert!(rt.state.history.items.is_empty());
 
     let saved = config(false);
     let game = core::extract(&saved.pgn).expect("legal PGN");
@@ -1302,7 +1417,7 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
         .expect("bridge")
         .block_on(repo.save(&saved, &reviewed))
         .expect("save game");
-    rt.state.history_cursor = Some(engineroom_backend::db::games::GameCursor {
+    rt.state.history.cursor = Some(engineroom_backend::db::games::GameCursor {
         created_at: "9999".into(),
         id: i64::MAX,
     });
@@ -1311,17 +1426,17 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
     rt.state.next_history();
     settle(&mut rt, &wake);
     assert!(
-        rt.state.history_error.is_some(),
+        rt.state.history.error.is_some(),
         "pagination failure must be visible"
     );
     std::fs::rename(&moved, &data_dir).expect("restore database");
     retry(&mut rt);
     settle(&mut rt, &wake);
-    assert!(rt.state.history_error.is_none());
-    assert_eq!(rt.state.history_total, 1);
-    assert!(rt.state.history_cursor.is_none());
+    assert!(rt.state.history.error.is_none());
+    assert_eq!(rt.state.history.total, 1);
+    assert!(rt.state.history.cursor.is_none());
     assert_eq!(
-        rt.state.history.len(),
+        rt.state.history.items.len(),
         1,
         "retry must append the saved game"
     );
@@ -1561,17 +1676,27 @@ fn cancelling_navigation_does_not_delay_closing_a_busy_pipeline_review() {
         }),
     )
     .unwrap();
-    bridge.open("busy", config(false)).unwrap();
+    bridge
+        .send(Command::OpenReview {
+            id: "busy".into(),
+            config: config(false),
+        })
+        .unwrap();
     received
         .recv_timeout(Duration::from_secs(3))
         .expect("the review should acquire its engine");
 
-    bridge.cancel_live("busy".into(), 1);
-    bridge.close("busy".into());
+    let _ = bridge.send(Command::CancelLive {
+        id: "busy".into(),
+        request_id: 1,
+    });
+    let _ = bridge.send(Command::CloseReview { id: "busy".into() });
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        if bridge
-            .drain_lifecycle()
+        let mut seen = Seen::default();
+        seen.pull(&bridge);
+        if seen
+            .lifecycle
             .iter()
             .any(|event| matches!(event, BridgeLifecycle::Closed { id } if id == "busy"))
         {
@@ -1604,20 +1729,25 @@ fn real_stockfish_native_scheduler_serves_navigation_before_review_completion() 
     review.pgn = pgn.into();
     review.meta = core::extract(pgn).unwrap().meta;
     review.analysis_kind = AnalysisKind::Fast;
-    bridge.open("native", review).unwrap();
+    bridge
+        .send(Command::OpenReview {
+            id: "native".into(),
+            config: review,
+        })
+        .unwrap();
 
     let fen = core::extract("1. d4 *").unwrap().fens.pop().unwrap();
     bridge
-        .analyze(
-            "native",
-            1,
-            LiveRequest {
+        .send(Command::AnalyzePosition {
+            id: "native".into(),
+            request_id: 1,
+            request: LiveRequest {
                 fen: fen.clone(),
                 variation_node_id: None,
                 source_fen: None,
                 source_analysis: None,
             },
-            LiveSettings {
+            settings: LiveSettings {
                 search_seconds: 1,
                 lines: 1,
                 threads_auto: false,
@@ -1626,7 +1756,7 @@ fn real_stockfish_native_scheduler_serves_navigation_before_review_completion() 
                 move_feedback_enabled: false,
                 fast_pass: true,
             },
-        )
+        })
         .unwrap();
     until(&bridge, &wake, |events, lifecycle| {
         assert!(
@@ -1649,7 +1779,9 @@ fn real_stockfish_native_scheduler_serves_navigation_before_review_completion() 
         }
         false
     });
-    bridge.close("native".into());
+    let _ = bridge.send(Command::CloseReview {
+        id: "native".into(),
+    });
     until(&bridge, &wake, |_, lifecycle| {
         lifecycle
             .iter()
@@ -1683,7 +1815,12 @@ fn real_stockfish_default_scheduler_uses_contextual_evidence_in_both_profiles() 
         ("mate-deep", AnalysisKind::Deep, 6000),
     ] {
         review.analysis_kind = kind;
-        bridge.open(id, review.clone()).unwrap();
+        bridge
+            .send(Command::OpenReview {
+                id: id.into(),
+                config: review.clone(),
+            })
+            .unwrap();
         until(&bridge, &wake, |events, lifecycle| {
             assert!(
                 !lifecycle

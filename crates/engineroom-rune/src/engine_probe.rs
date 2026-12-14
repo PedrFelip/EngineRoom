@@ -19,13 +19,15 @@ pub enum Status {
 /// Acquires the review lease, checks UCI readiness, and waits for process teardown.
 ///
 /// Retained for callers/tests that probe outside the backend runtime;
-/// production probes run through `Backend::start_probe`.
+/// production probes run through `Command::StartProbe`.
 #[cfg(test)]
 pub async fn run(
     factory: &dyn EngineFactory,
     cancel: &Cancellation,
 ) -> Result<Option<String>, String> {
-    engineroom_backend::runtime::probe::run(factory, cancel).await
+    engineroom_backend::runtime::probe::run(factory, cancel)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

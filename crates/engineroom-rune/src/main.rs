@@ -5,6 +5,7 @@ mod bridge;
 mod components;
 mod desktop_paths;
 mod engine_probe;
+mod features;
 mod file_dialog;
 mod fixtures;
 mod game;
@@ -41,7 +42,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         shell_size[1] - 16.0,
     ];
     let layout = layout::Layout::new(
-        if s.page == Page::Review || (s.page == Page::Play && s.play.game.is_some()) {
+        if s.page == Page::Review || (s.page == Page::Play && s.play.game().is_some()) {
             review_size
         } else {
             cx.layout_size("page-body").unwrap_or([984.0, 836.0])
@@ -73,7 +74,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         content
     };
-    let trailing = ((s.page == Page::Review || (s.page == Page::Play && s.play.game.is_some()))
+    let trailing = ((s.page == Page::Review || (s.page == Page::Play && s.play.game().is_some()))
         && s.review_sidebar.is_open()
         && !layout.stacked_review())
     .then(|| {
@@ -101,18 +102,18 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         layers,
     )
     .on_drop_files(|s: &mut State, files, _| {
-        if s.page == Page::Home && s.import_source == ImportSource::File {
-            s.file_drag_over = false;
+        if s.page == Page::Home && s.import.source == ImportSource::File {
+            s.import.file.drag_over = false;
             s.drop_pgn_files(files);
         }
     })
 }
 fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if !matches!(s.page, Page::Review | Page::Play)
-        || (s.page == Page::Play && s.play.game.is_none())
-        || s.analysis_settings_open
-        || s.folder_editor.is_some()
-        || s.session_drag.is_some()
+        || (s.page == Page::Play && s.play.game().is_none())
+        || s.review.settings_open
+        || s.sessions.folder_editor.is_some()
+        || s.sessions.drag.is_some()
         || s.promotion_pending().is_some()
         || key.mods.ctrl
         || key.mods.alt
@@ -141,8 +142,8 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
 
 fn reveal_move(s: &State, tx: &mut rune::Tx) {
     if s.page == Page::Play {
-        tx.scroll_into_view(if s.play.cursor > 0 {
-            format!("move-{}", s.play.cursor)
+        tx.scroll_into_view(if s.play.cursor() > 0 {
+            format!("move-{}", s.play.cursor())
         } else {
             "move-list".into()
         });
@@ -189,16 +190,13 @@ fn spec() -> AppSpec<State> {
             }),
             ("play-draw-game", |s| {
                 *s = fixtures::play_scene(1);
-                if let Some(game) = &mut s.play.game {
+                if let Some(game) = s.play.game_mut() {
                     game.set_mode(play::PlayMode::Draw);
-                }
-                if let Some(entry) = s.play.sessions.first_mut() {
-                    entry.game.set_mode(play::PlayMode::Draw);
                 }
             }),
             ("play-assisted", |s| {
                 *s = fixtures::play_scene(1);
-                if let Some(game) = &mut s.play.game {
+                if let Some(game) = s.play.game_mut() {
                     game.show_eval = true;
                     game.show_feedback = true;
                     game.evaluations = vec![
@@ -219,7 +217,7 @@ fn spec() -> AppSpec<State> {
             ("sessions", |s| *s = fixtures::workspace_scene()),
             ("sessions-colors", |s| {
                 *s = fixtures::workspace_scene();
-                let keys: Vec<u64> = s.workspace.iter().map(|e| e.key).collect();
+                let keys: Vec<u64> = s.workspace.reviews.iter().map(|e| e.key).collect();
                 for (index, key) in keys.into_iter().enumerate() {
                     let color = match index % 3 {
                         0 => session_style::SessionColor::Blue,
@@ -231,11 +229,11 @@ fn spec() -> AppSpec<State> {
             }),
             ("sessions-grouped", |s| {
                 *s = fixtures::workspace_scene();
-                s.pgn.replace_text("1. d4 d5 2. c4 e6 *");
+                s.import.pgn.replace_text("1. d4 d5 2. c4 e6 *");
                 s.prepare();
                 s.start_review();
                 s.clear_review_error();
-                let keys: Vec<u64> = s.workspace.iter().map(|e| e.key).collect();
+                let keys: Vec<u64> = s.workspace.reviews.iter().map(|e| e.key).collect();
                 for (index, key) in keys.into_iter().enumerate() {
                     let color = match index % 3 {
                         0 => session_style::SessionColor::Blue,
@@ -247,11 +245,11 @@ fn spec() -> AppSpec<State> {
             }),
             ("sessions-drag", |s| {
                 *s = fixtures::workspace_scene();
-                let first = s.workspace[0].key;
-                let second = s.workspace[1].key;
+                let first = s.workspace.reviews[0].key;
+                let second = s.workspace.reviews[1].key;
                 fixtures::file_session(s, first, session_style::SessionColor::Blue);
                 fixtures::file_session(s, second, session_style::SessionColor::Amber);
-                s.session_drag = Some(session_style::SessionDrag {
+                s.sessions.drag = Some(session_style::SessionDrag {
                     item: session_style::DragItem::Session(session_style::SessionKey::Review(
                         second,
                     )),
@@ -279,7 +277,7 @@ fn spec() -> AppSpec<State> {
                 let second = s.play.sessions[1].key;
                 fixtures::file_play_session(s, first, session_style::SessionColor::Blue);
                 fixtures::file_play_session(s, second, session_style::SessionColor::Amber);
-                s.session_drag = Some(session_style::SessionDrag {
+                s.sessions.drag = Some(session_style::SessionDrag {
                     item: session_style::DragItem::Session(session_style::SessionKey::Play(second)),
                     point: [100.0, 238.0],
                     target: Some(session_style::SessionDropTarget::Folder(
@@ -293,7 +291,7 @@ fn spec() -> AppSpec<State> {
             }),
             ("folder-menu", |s| {
                 *s = fixtures::workspace_scene();
-                let key = s.workspace[0].key;
+                let key = s.workspace.reviews[0].key;
                 fixtures::file_session(s, key, session_style::SessionColor::Blue);
                 s.open_folder_menu(
                     "fixture-blue".into(),
@@ -302,7 +300,7 @@ fn spec() -> AppSpec<State> {
             }),
             ("sessions-menu", |s| {
                 *s = fixtures::workspace_scene();
-                let key = s.workspace[0].key;
+                let key = s.workspace.reviews[0].key;
                 fixtures::file_session(s, key, session_style::SessionColor::Blue);
                 s.open_session_menu(
                     session_style::SessionKey::Review(key),
@@ -312,7 +310,7 @@ fn spec() -> AppSpec<State> {
             ("sessions-grouped-light", |s| {
                 *s = fixtures::workspace_scene();
                 s.preferences.appearance = Appearance::Light;
-                let keys: Vec<u64> = s.workspace.iter().map(|e| e.key).collect();
+                let keys: Vec<u64> = s.workspace.reviews.iter().map(|e| e.key).collect();
                 for (index, key) in keys.into_iter().enumerate() {
                     let color = if index == 0 {
                         session_style::SessionColor::Violet
@@ -322,15 +320,15 @@ fn spec() -> AppSpec<State> {
                     fixtures::file_session(s, key, color);
                 }
             }),
-            ("home-file", |s| s.import_source = ImportSource::File),
+            ("home-file", |s| s.import.source = ImportSource::File),
             ("home-chesscom", |s| {
-                s.import_source = ImportSource::ChessCom
+                s.import.source = ImportSource::ChessCom
             }),
             ("home-chesscom-results", |s| {
                 use engineroom_backend::imports::{Player, RemoteGame};
-                s.import_source = ImportSource::ChessCom;
-                s.chess_username.replace_text("jogador");
-                s.chess_games = (1..=20)
+                s.import.source = ImportSource::ChessCom;
+                s.import.chess.username.replace_text("jogador");
+                s.import.chess.games = (1..=20)
                     .map(|i| RemoteGame {
                         url: String::new(),
                         end_time: 0,
@@ -347,11 +345,11 @@ fn spec() -> AppSpec<State> {
                         pgn: "[UTCDate \"2026.11.08\"]\n\n1. e4 e5 *".into(),
                     })
                     .collect();
-                s.chess_selected = Some(0);
+                s.import.chess.selected = Some(0);
             }),
             ("home-valid", |s| s.load_fixture()),
             ("home-invalid", |s| {
-                s.pgn.replace_text("1. e4 e5 2. Invalid")
+                s.import.pgn.replace_text("1. e4 e5 2. Invalid")
             }),
             ("home-light", |s| {
                 s.preferences.appearance = Appearance::Light
@@ -522,43 +520,45 @@ fn spec() -> AppSpec<State> {
                 s.data_mut().real_result = None;
             }),
             ("home-search-error", |s| {
-                s.import_source = ImportSource::ChessCom;
-                s.chess_username.replace_text("jogador");
-                s.chess_searched = true;
-                s.import_error = Some("Não foi possível buscar partidas.".into());
+                s.import.source = ImportSource::ChessCom;
+                s.import.chess.username.replace_text("jogador");
+                s.import.chess.searched = true;
+                s.import.error = Some("Não foi possível buscar partidas.".into());
             }),
             ("history-loading", |s| {
                 s.page = Page::History;
-                s.history_loading = true;
+                s.history.loading = true;
             }),
             ("history-error", |s| {
                 s.page = Page::History;
-                s.history_error = Some("Não foi possível carregar o histórico.".into());
+                s.history.error = Some("Não foi possível carregar o histórico.".into());
             }),
             ("history-no-results", |s| {
                 s.page = Page::History;
-                s.history_filter.replace_text("sem resultados");
+                s.history.filter.replace_text("sem resultados");
             }),
             ("history-delete-pending", |s| {
                 s.page = Page::History;
-                s.history.push(engineroom_backend::db::games::GameSummary {
-                    id: 1,
-                    white: "José Silva".into(),
-                    black: "Ana Costa".into(),
-                    result: "1-0".into(),
-                    plies: 40,
-                    engine_tier: "custom".into(),
-                    mode: engineroom_backend::db::mode::Mode::Depth,
-                    analysis_kind: "manual".into(),
-                    depth: 20,
-                    multipv: 2,
-                    accuracy_white: 80.0,
-                    accuracy_black: 70.0,
-                    created_at: "2026-11-10".into(),
-                });
-                s.history_total = 1;
-                s.history_confirm_delete = Some(1);
-                s.history_delete_pending = true;
+                s.history
+                    .items
+                    .push(engineroom_backend::db::games::GameSummary {
+                        id: 1,
+                        white: "José Silva".into(),
+                        black: "Ana Costa".into(),
+                        result: "1-0".into(),
+                        plies: 40,
+                        engine_tier: "custom".into(),
+                        mode: engineroom_backend::db::mode::Mode::Depth,
+                        analysis_kind: "manual".into(),
+                        depth: 20,
+                        multipv: 2,
+                        accuracy_white: 80.0,
+                        accuracy_black: 70.0,
+                        created_at: "2026-11-10".into(),
+                    });
+                s.history.total = 1;
+                s.history.confirm_delete = Some(1);
+                s.history.delete_pending = true;
             }),
             ("settings-probe-running", |s| {
                 s.open_settings();
@@ -573,25 +573,27 @@ fn spec() -> AppSpec<State> {
             ("history", |s| s.page = Page::History),
             ("history-search-delete", |s| {
                 s.page = Page::History;
-                s.history.push(engineroom_backend::db::games::GameSummary {
-                    id: 1,
-                    white: "José Silva".into(),
-                    black: "Ana Costa".into(),
-                    result: "1-0".into(),
-                    plies: 40,
-                    engine_tier: "custom".into(),
-                    mode: engineroom_backend::db::mode::Mode::Depth,
-                    analysis_kind: "manual".into(),
-                    depth: 20,
-                    multipv: 2,
-                    accuracy_white: 80.0,
-                    accuracy_black: 70.0,
-                    created_at: "2026-11-10".into(),
-                });
-                s.history_total = 1;
-                s.history_filter.replace_text("jose");
+                s.history
+                    .items
+                    .push(engineroom_backend::db::games::GameSummary {
+                        id: 1,
+                        white: "José Silva".into(),
+                        black: "Ana Costa".into(),
+                        result: "1-0".into(),
+                        plies: 40,
+                        engine_tier: "custom".into(),
+                        mode: engineroom_backend::db::mode::Mode::Depth,
+                        analysis_kind: "manual".into(),
+                        depth: 20,
+                        multipv: 2,
+                        accuracy_white: 80.0,
+                        accuracy_black: 70.0,
+                        created_at: "2026-11-10".into(),
+                    });
+                s.history.total = 1;
+                s.history.filter.replace_text("jose");
                 s.request_history_delete(1);
-                s.history_delete_error = Some("Não foi possível excluir a revisão.".into());
+                s.history.delete_error = Some("Não foi possível excluir a revisão.".into());
             }),
             ("settings-probe-error", |s| {
                 s.open_settings();
@@ -660,33 +662,33 @@ fn spec() -> AppSpec<State> {
             let before = cursor(s);
             let changed =
                 s.poll_startup(now, tx) | s.tick(now) | s.poll_bridge() | s.updater.poll(tx);
-            if s.history_focus_after_delete {
-                s.history_focus_after_delete = false;
+            if s.history.focus_after_delete {
+                s.history.focus_after_delete = false;
                 tx.focus("history-search", true);
             }
-            if s.review_blur_focus_after_enter {
-                s.review_blur_focus_after_enter = false;
+            if s.review.blur_focus_after_enter {
+                s.review.blur_focus_after_enter = false;
                 tx.blur();
             }
             let after = cursor(s);
             if before != after {
                 reveal_move(s, tx);
             }
-            if s.playing {
+            if s.review.playing {
                 tx.wake_after(std::time::Duration::from_millis(50));
             }
             changed
         }),
         on_key: Some(|s, key, tx| {
             if s.page == Page::History
-                && s.history_confirm_delete.is_some()
+                && s.history.confirm_delete.is_some()
                 && matches!(key.key, rune::Key::Escape)
             {
                 s.cancel_history_delete();
                 return true;
             }
             // Control is literal on every platform; cmd is also set with it on Linux/Windows.
-            if (s.page == Page::Review || (s.page == Page::Play && s.play.game.is_some()))
+            if (s.page == Page::Review || (s.page == Page::Play && s.play.game().is_some()))
                 && key.mods.ctrl
                 && key.mods.alt
                 && !key.mods.shift
@@ -695,8 +697,8 @@ fn spec() -> AppSpec<State> {
                     || matches!(&key.key, rune::Key::Text(text) if text.eq_ignore_ascii_case("b"))
                     || tx.key_base() == Some('b'))
             {
-                if !s.analysis_settings_open
-                    && s.folder_editor.is_none()
+                if !s.review.settings_open
+                    && s.sessions.folder_editor.is_none()
                     && s.promotion_pending().is_none()
                     && !tx.key_repeat()
                 {
@@ -707,7 +709,7 @@ fn spec() -> AppSpec<State> {
             if (key.is_command('b') && !key.mods.shift && !key.mods.alt)
                 || rune_kit::shell::is_sidebar_toggle(key)
             {
-                s.session_drag = None;
+                s.sessions.drag = None;
                 s.sidebar.toggle();
                 return true;
             }

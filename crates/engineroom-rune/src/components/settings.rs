@@ -175,12 +175,12 @@ fn analysis(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
         .label("Linhas candidatas")
         .width(140.0)
         .current(Some(&line))
-        .open(s.select_open)
-        .on_toggle(|s: &mut State| s.select_open = !s.select_open)
-        .on_close(|s: &mut State| s.select_open = false)
+        .open(s.review.select_open)
+        .on_toggle(|s: &mut State| s.review.select_open = !s.review.select_open)
+        .on_close(|s: &mut State| s.review.select_open = false)
         .on_choose(|s: &mut State, v, _| {
             s.preferences.lines = v.parse().unwrap_or(1);
-            s.select_open = false;
+            s.review.select_open = false;
         })
         .build(k, layers);
     col()
@@ -334,18 +334,18 @@ fn storage_destructive(key: &str, title: &str, disabled: bool, k: &Kit) -> El {
         .key(key)
 }
 fn storage(s: &State, k: &Kit) -> El {
-    let disabled = s.storage_loading || s.bridge.is_none();
+    let disabled = s.storage.loading || s.bridge.is_none();
     let mut details = col().w_full().gap(8.0);
-    if s.storage_loading {
+    if s.storage.loading {
         details = details.child(ui::label("Carregando dados locais…", 12.0, k.c.text_muted));
     }
-    if let Some(error) = &s.storage_error {
+    if let Some(error) = &s.storage.error {
         details = details.child(ui::error_callout(error, k).w_full());
     }
-    if let Some(message) = &s.storage_message {
+    if let Some(message) = &s.storage.message {
         details = details.child(ui::success_callout(message, k).w_full());
     }
-    if let Some(stats) = &s.storage_stats {
+    if let Some(stats) = &s.storage.stats {
         details = details
             .child(
                 ui::setting(
@@ -376,7 +376,7 @@ fn storage(s: &State, k: &Kit) -> El {
                 )
                 .key("storage-database"),
             );
-    } else if !s.storage_loading && s.storage_error.is_none() {
+    } else if !s.storage.loading && s.storage.error.is_none() {
         details = details.child(
             ui::label("Nenhum dado local encontrado.", 13.0, k.c.text_muted)
                 .wrap()
@@ -401,7 +401,7 @@ fn storage(s: &State, k: &Kit) -> El {
     let mut maintenance = col().w_full().gap(8.0)
         .child(ui::label("Limpar o cache remove avaliações reutilizáveis. Limpar o histórico remove as revisões salvas.", 12.0, k.c.text_muted).wrap().w_full())
         .child(actions);
-    if s.confirm_clear_history {
+    if s.storage.confirm_clear_history {
         maintenance = maintenance.child(ui::rule(k)).child(
             col()
                 .gap(10.0)
@@ -582,7 +582,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
             2 => SettingsSection::Storage,
             _ => SettingsSection::About,
         };
-        s.select_open = false;
+        s.review.select_open = false;
         if index == 2 {
             s.refresh_storage();
         }
@@ -610,7 +610,8 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
             .child(header)
             .child(tabs)
             .children(
-                s.preference_error
+                s.preference_sync
+                    .error
                     .as_ref()
                     .map(|error| ui::error_callout(error, k).w_full()),
             )

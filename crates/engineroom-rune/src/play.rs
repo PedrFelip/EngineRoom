@@ -1,5 +1,6 @@
 //! Local games against Stockfish, independent of review and variation state.
 use crate::game::Game;
+use engineroom_backend::runtime::BackendError;
 use shakmaty::{Chess, Color, EnPassantMode, Move, Position, fen::Fen, san::SanPlus, uci::UciMove};
 
 pub const MIN_ELO: u32 = 1320;
@@ -15,6 +16,9 @@ pub enum Side {
     Random,
 }
 
+/// One match against Stockfish: the single owner of its board, cursor,
+/// engine request and view state. `Play` only selects one by key; nothing
+/// is copied in or out when the selection changes.
 #[derive(Clone)]
 pub struct PlaySession {
     pub request: Option<u64>,
@@ -26,6 +30,94 @@ pub struct PlaySession {
     pub flipped: bool,
     pub error: Option<String>,
     pub promotion: Option<(usize, usize)>,
+    /// Transient square selection; never persisted, cleared on activation.
+    pub selected_square: Option<usize>,
+    /// Compact move list toggle; never persisted, reset on activation.
+    pub compact_panel: bool,
+}
+
+impl PlaySession {
+    pub fn new(key: u64, game: Match) -> Self {
+        Self {
+            request: None,
+            key,
+            folder_id: None,
+            flipped: game.human.is_black(),
+            game,
+            cursor: 0,
+            error: None,
+            promotion: None,
+            selected_square: None,
+            compact_panel: false,
+        }
+    }
+    /// Whether the human may move on the visible board right now.
+    pub fn can_move(&self) -> bool {
+        self.game.human_turn() && self.cursor == self.game.moves.len() && self.request.is_none()
+    }
+    /// Whether the engine owes this match a reply that has not been requested.
+    pub fn awaits_engine(&self) -> bool {
+        self.game.result.is_none()
+            && !self.game.human_turn()
+            && self.request.is_none()
+            && self.error.is_none()
+    }
+    pub fn push_move(&mut self, m: Move) {
+        self.error = self.game.push(m).err();
+        self.cursor = self.game.moves.len();
+        self.selected_square = None;
+    }
+    /// Applies the engine reply. A reader following the live end of the
+    /// game keeps following it; one browsing history stays where it is.
+    pub fn apply_engine_reply(&mut self, result: Result<String, String>) {
+        self.request = None;
+        let following = self.cursor == self.game.moves.len();
+        self.error = result.and_then(|text| self.game.engine_move(&text)).err();
+        if following {
+            self.cursor = self.game.moves.len();
+        }
+    }
+    pub fn apply_aid(&mut self, result: Result<Vec<(usize, i32)>, String>) {
+        self.game.aid_request = None;
+        match result {
+            Ok(scores) => {
+                self.game
+                    .evaluations
+                    .resize(self.game.game.positions().len(), None);
+                for (ply, cp) in scores {
+                    if let Some(value) = self.game.evaluations.get_mut(ply) {
+                        *value = Some(cp);
+                    }
+                }
+            }
+            Err(error) => self.game.aid_error = Some(error),
+        }
+    }
+    pub fn go_to(&mut self, ply: usize) {
+        self.cursor = ply.min(self.game.moves.len());
+        self.selected_square = None;
+        self.promotion = None;
+    }
+    pub fn resign(&mut self) {
+        self.game.resign();
+        self.selected_square = None;
+        self.promotion = None;
+    }
+    /// Resets transient view state when the match becomes visible.
+    pub fn enter_view(&mut self) {
+        self.selected_square = None;
+        self.compact_panel = false;
+    }
+}
+
+/// Board controls used while the Play page shows no match (setup screen).
+/// Writes land here and are discarded by the next match; no session reads it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IdleBoard {
+    pub flipped: bool,
+    pub selected_square: Option<usize>,
+    pub promotion: Option<(usize, usize)>,
+    pub compact_panel: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,6 +141,7 @@ pub enum Opponent {
     Draw,
 }
 
+/// Setup choices plus the open matches, selected by key.
 pub struct Play {
     pub setup: PlaySetup,
     pub show_eval: bool,
@@ -58,28 +151,15 @@ pub struct Play {
     pub draw_show_eval: bool,
     pub draw_show_feedback: bool,
     pub sessions: Vec<PlaySession>,
+    /// Key of the selected match. It stays selected while another page is
+    /// visible; `Page::Play` shows it again on return.
     pub active: Option<u64>,
     pub next_key: u64,
-    pub cursor: usize,
     pub rating: u32,
     pub side: Side,
-    pub game: Option<Match>,
+    /// Last issued engine request id, shared by moves and training aids.
     pub request: u64,
-    pub thinking: bool,
-    pub error: Option<String>,
-    /// Live board orientation for the active match; parked into its
-    /// `PlaySession` by `save_play`, mirroring `promotion`.
-    pub flipped: bool,
-    /// Live square selection for the active match. Session-local like
-    /// `flipped`; never shared with the review entries.
-    pub selected_square: Option<usize>,
-    /// Pending promotion choice for the active match (see `PlaySession`).
-    pub promotion_pending: Option<(usize, usize)>,
-    /// Play never explores review variations; kept so the shared board
-    /// accessors resolve uniformly by page.
-    pub active_variation: Option<usize>,
-    /// Whether the side panel shows the compact move list on the Play page.
-    pub compact_panel: bool,
+    pub idle: IdleBoard,
 }
 impl Default for Play {
     fn default() -> Self {
@@ -93,19 +173,61 @@ impl Default for Play {
             sessions: Vec::new(),
             active: None,
             next_key: 0,
-            cursor: 0,
             rating: 1500,
             side: Side::White,
-            game: None,
             request: 0,
-            thinking: false,
-            error: None,
-            flipped: false,
-            selected_square: None,
-            promotion_pending: None,
-            active_variation: None,
-            compact_panel: false,
+            idle: IdleBoard::default(),
         }
+    }
+}
+
+impl Play {
+    pub fn session_index(&self, key: u64) -> Option<usize> {
+        self.sessions.iter().position(|entry| entry.key == key)
+    }
+    pub fn session(&self, key: u64) -> Option<&PlaySession> {
+        self.sessions.iter().find(|entry| entry.key == key)
+    }
+    pub fn session_mut(&mut self, key: u64) -> Option<&mut PlaySession> {
+        self.sessions.iter_mut().find(|entry| entry.key == key)
+    }
+    /// The selected match, read in place.
+    pub fn current(&self) -> Option<&PlaySession> {
+        self.session(self.active?)
+    }
+    pub fn current_mut(&mut self) -> Option<&mut PlaySession> {
+        let key = self.active?;
+        self.session_mut(key)
+    }
+    pub fn game(&self) -> Option<&Match> {
+        self.current().map(|entry| &entry.game)
+    }
+    pub fn game_mut(&mut self) -> Option<&mut Match> {
+        self.current_mut().map(|entry| &mut entry.game)
+    }
+    pub fn cursor(&self) -> usize {
+        self.current().map_or(0, |entry| entry.cursor)
+    }
+    /// The selected match is waiting for the engine's reply.
+    pub fn thinking(&self) -> bool {
+        self.current().is_some_and(|entry| entry.request.is_some())
+    }
+    pub fn error(&self) -> Option<&String> {
+        self.current()?.error.as_ref()
+    }
+    pub fn next_request(&mut self) -> u64 {
+        self.request += 1;
+        self.request
+    }
+    pub fn by_request(&mut self, request: u64) -> Option<&mut PlaySession> {
+        self.sessions
+            .iter_mut()
+            .find(|entry| entry.request == Some(request))
+    }
+    pub fn by_aid_request(&mut self, request: u64) -> Option<&mut PlaySession> {
+        self.sessions
+            .iter_mut()
+            .find(|entry| entry.game.aid_request == Some(request))
     }
 }
 
@@ -311,8 +433,8 @@ pub async fn best_move(
     cancel: &engineroom_backend::review::engine::Cancellation,
     rating: u32,
     position: &str,
-) -> Result<String, String> {
-    let mut port = factory.acquire(cancel).await.map_err(|e| e.to_string())?;
+) -> Result<String, BackendError> {
+    let mut port = factory.acquire(cancel).await?;
     let result = search(port.as_mut(), cancel, rating, position).await;
     port.shutdown().await;
     result
@@ -324,11 +446,11 @@ pub async fn opponent_move(
     cancel: &engineroom_backend::review::engine::Cancellation,
     opponent: Opponent,
     position: &str,
-) -> Result<String, String> {
+) -> Result<String, BackendError> {
     match opponent {
         Opponent::Rated(rating) => best_move(factory, cancel, rating, position).await,
         Opponent::Draw => {
-            let mut port = factory.acquire(cancel).await.map_err(|e| e.to_string())?;
+            let mut port = factory.acquire(cancel).await?;
             let result = draw_search(port.as_mut(), cancel, position).await;
             port.shutdown().await;
             result
@@ -358,49 +480,39 @@ async fn draw_search(
     port: &mut dyn engineroom_backend::review::engine::EnginePort,
     cancel: &engineroom_backend::review::engine::Cancellation,
     position: &str,
-) -> Result<String, String> {
+) -> Result<String, BackendError> {
     use engineroom_backend::review::engine;
 
     let mut board = Chess::default();
     let tail = position
         .strip_prefix("position startpos")
-        .ok_or("Posição de partida inválida.")?;
+        .ok_or_else(|| BackendError::Job("Posição de partida inválida.".into()))?;
     if !tail.is_empty() {
         let moves = tail
             .strip_prefix(" moves ")
-            .ok_or("Lista de lances inválida.")?;
+            .ok_or_else(|| BackendError::Job("Lista de lances inválida.".into()))?;
         for text in moves.split_whitespace() {
             let m = text
                 .parse::<UciMove>()
-                .map_err(|e| e.to_string())?
+                .map_err(|e| BackendError::Job(e.to_string()))?
                 .to_move(&board)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| BackendError::Job(e.to_string()))?;
             board.play_unchecked(m);
         }
     }
     let count = board.legal_moves().len();
     if count == 0 {
-        return Err("A posição não tem lances legais.".into());
+        return Err(BackendError::Job("A posição não tem lances legais.".into()));
     }
-    engine::configure(port, Some(1), Some(32), count as u32, cancel)
-        .await
-        .map_err(|e| e.to_string())?;
-    engine::send(port, "setoption name UCI_LimitStrength value false", cancel)
-        .await
-        .map_err(|e| e.to_string())?;
-    engine::ask(port, "isready", "readyok", 10_000, cancel)
-        .await
-        .map_err(|e| e.to_string())?;
-    engine::send(port, position, cancel)
-        .await
-        .map_err(|e| e.to_string())?;
+    engine::configure(port, Some(1), Some(32), count as u32, cancel).await?;
+    engine::send(port, "setoption name UCI_LimitStrength value false", cancel).await?;
+    engine::ask(port, "isready", "readyok", 10_000, cancel).await?;
+    engine::send(port, position, cancel).await?;
     let read = async {
-        engine::send(port, "go movetime 1500", cancel)
-            .await
-            .map_err(|e| e.to_string())?;
+        engine::send(port, "go movetime 1500", cancel).await?;
         let mut depths = std::collections::BTreeMap::new();
         loop {
-            let line = port.next().await.map_err(|e| e.to_string())?;
+            let line = port.next().await?;
             if let Some(info) = engine::parse_info(&line)
                 && let (Some(depth), Some(text)) = (info.depth, info.pv.first())
                 && text.uci().to_move(&board).is_ok()
@@ -418,11 +530,13 @@ async fn draw_search(
             .into_values()
             .rev()
             .find_map(draw_candidate)
-            .ok_or_else(|| "Stockfish não completou a avaliação dos candidatos.".into())
+            .ok_or_else(|| {
+                BackendError::Job("Stockfish não completou a avaliação dos candidatos.".into())
+            })
     };
     tokio::select! {
-        _ = cancel.cancelled() => Err("Partida interrompida.".into()),
-        result = tokio::time::timeout(std::time::Duration::from_secs(15), read) => result.unwrap_or_else(|_| Err("Stockfish excedeu o tempo de resposta.".into())),
+        _ = cancel.cancelled() => Err(BackendError::Job("Partida interrompida.".into())),
+        result = tokio::time::timeout(std::time::Duration::from_secs(15), read) => result.unwrap_or_else(|_| Err(BackendError::Job("Stockfish excedeu o tempo de resposta.".into()))),
     }
 }
 
@@ -431,21 +545,21 @@ async fn search(
     cancel: &engineroom_backend::review::engine::Cancellation,
     rating: u32,
     position: &str,
-) -> Result<String, String> {
+) -> Result<String, BackendError> {
     use engineroom_backend::review::engine;
-    let options = engine::ask(port, "uci", "uciok", 10_000, cancel)
-        .await
-        .map_err(|e| e.to_string())?;
+    let options = engine::ask(port, "uci", "uciok", 10_000, cancel).await?;
     if !options
         .iter()
         .any(|line| line.starts_with("option name UCI_LimitStrength type check "))
     {
-        return Err("Este motor não oferece limitação de força por Elo.".into());
+        return Err(BackendError::Job(
+            "Este motor não oferece limitação de força por Elo.".into(),
+        ));
     }
     let elo = options
         .iter()
         .find(|line| line.starts_with("option name UCI_Elo type spin "))
-        .ok_or("Este motor não oferece UCI_Elo.")?;
+        .ok_or_else(|| BackendError::Job("Este motor não oferece UCI_Elo.".into()))?;
     let words: Vec<_> = elo.split_whitespace().collect();
     let bound = |name| {
         words
@@ -453,12 +567,12 @@ async fn search(
             .find(|pair| pair[0] == name)
             .and_then(|pair| pair[1].parse::<u32>().ok())
     };
-    let min = bound("min").ok_or("Limite Elo inválido.")?;
-    let max = bound("max").ok_or("Limite Elo inválido.")?;
+    let min = bound("min").ok_or_else(|| BackendError::Job("Limite Elo inválido.".into()))?;
+    let max = bound("max").ok_or_else(|| BackendError::Job("Limite Elo inválido.".into()))?;
     if !(MIN_ELO..=MAX_ELO).contains(&rating) || !(min..=max).contains(&rating) {
-        return Err(format!(
+        return Err(BackendError::Job(format!(
             "Escolha um Elo entre {MIN_ELO} e {MAX_ELO}, dentro dos limites do motor ({min}–{max})."
-        ));
+        )));
     }
     for command in [
         "setoption name Threads value 1".to_string(),
@@ -468,34 +582,26 @@ async fn search(
         format!("setoption name UCI_Elo value {}", rating),
         "ucinewgame".into(),
     ] {
-        engine::send(port, &command, cancel)
-            .await
-            .map_err(|e| e.to_string())?;
+        engine::send(port, &command, cancel).await?;
     }
-    engine::ask(port, "isready", "readyok", 10_000, cancel)
-        .await
-        .map_err(|e| e.to_string())?;
-    engine::send(port, position, cancel)
-        .await
-        .map_err(|e| e.to_string())?;
+    engine::ask(port, "isready", "readyok", 10_000, cancel).await?;
+    engine::send(port, position, cancel).await?;
     let read = async {
-        engine::send(port, "go movetime 1000", cancel)
-            .await
-            .map_err(|e| e.to_string())?;
+        engine::send(port, "go movetime 1000", cancel).await?;
         loop {
-            let line = port.next().await.map_err(|e| e.to_string())?;
+            let line = port.next().await?;
             if let Some(best) = line.strip_prefix("bestmove ") {
                 return best
                     .split_whitespace()
                     .next()
                     .map(str::to_owned)
-                    .ok_or_else(|| "Stockfish não retornou um lance.".into());
+                    .ok_or_else(|| BackendError::Job("Stockfish não retornou um lance.".into()));
             }
         }
     };
     tokio::select! {
-        _ = cancel.cancelled() => Err("Partida interrompida.".into()),
-        result = tokio::time::timeout(std::time::Duration::from_secs(15), read) => result.unwrap_or_else(|_| Err("Stockfish excedeu o tempo de resposta.".into())),
+        _ = cancel.cancelled() => Err(BackendError::Job("Partida interrompida.".into())),
+        result = tokio::time::timeout(std::time::Duration::from_secs(15), read) => result.unwrap_or_else(|_| Err(BackendError::Job("Stockfish excedeu o tempo de resposta.".into()))),
     }
 }
 
@@ -512,13 +618,11 @@ pub async fn evaluate_aids(
     factory: &dyn engineroom_backend::review::engine::EngineFactory,
     cancel: &engineroom_backend::review::engine::Cancellation,
     positions: Vec<(usize, AidPosition)>,
-) -> Result<Vec<(usize, i32)>, String> {
+) -> Result<Vec<(usize, i32)>, BackendError> {
     use engineroom_backend::{db::mode::Mode, review::engine};
-    let mut port = factory.acquire(cancel).await.map_err(|e| e.to_string())?;
+    let mut port = factory.acquire(cancel).await?;
     let result = async {
-        engine::configure(port.as_mut(), Some(1), Some(32), 1, cancel)
-            .await
-            .map_err(|e| e.to_string())?;
+        engine::configure(port.as_mut(), Some(1), Some(32), 1, cancel).await?;
         let mut scores = Vec::new();
         for (ply, position) in positions {
             let cp = match position {
@@ -526,18 +630,19 @@ pub async fn evaluate_aids(
                 // by the match adjudicator; a raw FEN cannot express that history.
                 AidPosition::DecidedDraw => 0,
                 AidPosition::Fen(fen) => {
-                    let parsed: Fen = fen.parse().map_err(|_| "FEN inválida.")?;
+                    let parsed: Fen = fen
+                        .parse()
+                        .map_err(|_| BackendError::Job("FEN inválida.".into()))?;
                     let board: Chess = parsed
                         .into_position(shakmaty::CastlingMode::Standard)
-                        .map_err(|_| "Posição inválida.")?;
+                        .map_err(|_| BackendError::Job("Posição inválida.".into()))?;
                     let cp = if board.is_checkmate() {
                         -100_000
                     } else if board.is_stalemate() || board.is_insufficient_material() {
                         0
                     } else {
                         engine::evaluate(port.as_mut(), &fen, Mode::Time, 250, 10_000, cancel)
-                            .await
-                            .map_err(|e| e.to_string())?
+                            .await?
                             .cp
                     };
                     if board.turn().is_white() {
@@ -754,7 +859,7 @@ mod tests {
         board
     }
 
-    fn run_draw_search(lines: VecDeque<String>, position: &str) -> Result<String, String> {
+    fn run_draw_search(lines: VecDeque<String>, position: &str) -> Result<String, BackendError> {
         let rt = tokio::runtime::Runtime::new().expect("runtime");
         let (_tx, closed) = tokio::sync::watch::channel(false);
         let mut port = Port {

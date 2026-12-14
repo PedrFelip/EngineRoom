@@ -32,7 +32,7 @@ fn tap(rt: &mut Runtime<State>, key: &str) {
 fn settings_round_trip_preserves_review_and_import_draft() {
     let mut rt = runtime();
     let draft = "[Event \"unsaved\"]\n\n1. d4 d5 *";
-    rt.state.pgn.replace_text(draft);
+    rt.state.import.pgn.replace_text(draft);
     tap(&mut rt, "session-1");
     tap(&mut rt, "move-16");
     tap(&mut rt, "settings-nav");
@@ -41,14 +41,14 @@ fn settings_round_trip_preserves_review_and_import_draft() {
     assert_eq!(rt.state.page, Page::Review);
     assert_eq!(rt.state.ply(), 16);
     tap(&mut rt, "home-nav");
-    assert_eq!(rt.state.pgn.text, draft);
+    assert_eq!(rt.state.import.pgn.text, draft);
 }
 
 #[test]
 fn closing_review_while_settings_is_open_returns_home_with_draft() {
     let mut rt = runtime();
     let draft = "1. d4 d5 *";
-    rt.state.pgn.replace_text(draft);
+    rt.state.import.pgn.replace_text(draft);
     tap(&mut rt, "session-1");
     tap(&mut rt, "settings-nav");
     rt.state.close_review(1);
@@ -56,8 +56,8 @@ fn closing_review_while_settings_is_open_returns_home_with_draft() {
     rt.frame(0.0);
     tap(&mut rt, "settings-close");
     assert_eq!(rt.state.page, Page::Home);
-    assert_eq!(rt.state.pgn.text, draft);
-    assert!(rt.state.workspace.is_empty());
+    assert_eq!(rt.state.import.pgn.text, draft);
+    assert!(rt.state.workspace.reviews.is_empty());
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn history_filter_input_does_not_navigate_review() {
     });
     rt.frame(0.0);
     assert_eq!(rt.state.page, Page::History);
-    assert_eq!(rt.state.history_filter.text, "f");
+    assert_eq!(rt.state.history.filter.text, "f");
     tap(&mut rt, "session-1");
     assert_eq!(rt.state.ply(), 16);
     assert!(!rt.state.flipped());
@@ -162,16 +162,16 @@ fn delayed_file_read_does_not_override_navigation_or_new_draft() {
     state.bridge = Some(bridge);
     state.select_import_source(ImportSource::File);
     state.drop_pgn_files(std::slice::from_ref(&path));
-    assert!(state.file_loading);
+    assert!(state.import.file.loading);
     state.navigate(Page::Settings);
-    state.pgn.replace_text("1. d4 d5 *");
+    state.import.pgn.replace_text("1. d4 d5 *");
     received
         .recv_timeout(Duration::from_secs(5))
         .expect("file read wakes UI");
     state.poll_bridge();
     std::fs::remove_file(path).expect("remove test PGN");
     assert_eq!(
-        (state.page, state.pgn.text.as_str()),
+        (state.page, state.import.pgn.text.as_str()),
         (Page::Settings, "1. d4 d5 *"),
         "late import must preserve both the current screen and the newer draft"
     );

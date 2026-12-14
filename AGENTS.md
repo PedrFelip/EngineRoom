@@ -24,10 +24,19 @@ e `bun install --frozen-lockfile && bun run test` em `.github/scripts/`.
 - `crates/engineroom-uci` gerencia Stockfish e seu ciclo de vida.
   O lease é exclusivo e só é liberado após encerrar e aguardar os processos.
   A navegação mais recente invalida buscas ao vivo anteriores.
+- `crates/engineroom-backend` expõe o runtime por `BackendHandle`
+  (`Command`, `Query`, um único `drain` de `BackendEvent` e `BackendError`
+  estruturado). Cada ator tem fila própria e limitada (`runtime/queue.rs`):
+  filas cheias rejeitam com `Busy` sem bloquear, cancelamentos e fechamentos
+  sempre entram, e fechar uma sessão não bloqueia as outras.
 - `crates/engineroom-sqlite` mantém cache, histórico e migrações idempotentes.
   Preserve consultas de cobertura, tratamento de corrupção e erros de I/O.
 - O aplicativo Rune fica em `crates/engineroom-rune/src`, com manifesto na raiz.
   I/O e tarefas pertencem às portas e à bridge, não aos componentes visuais.
+  O estado por funcionalidade e suas transições puras ficam em `features/`;
+  os efeitos de I/O ficam nos módulos `*_actions.rs` de `State`. Cada revisão
+  (`Workspace`) e cada partida (`Play`) é a única dona dos seus dados e é
+  selecionada por chave, sem cópia para a sessão ativa.
   Chess.com usa HTTP nativo com limites e cancelamento no backend.
 - Rune, rune-kit e rune-theme-opencode usam o mesmo `rev` do `dev` em todos os
   manifestos, mais o bloco `[patch.crates-io]` do manifesto raiz com o mesmo `rev`.

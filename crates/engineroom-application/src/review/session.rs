@@ -170,9 +170,16 @@ impl ReviewSessions {
         self.get(session_id, owner)?.cancel_live(request_id).await
     }
     /// Closes a session and waits for cleanup; repeated closure succeeds.
+    ///
+    /// On return the ID is free: the session is unregistered here rather
+    /// than only by its task, which may still be finishing after `done`, so
+    /// a reopen right after close never sees `SessionExists`.
     pub async fn close(&self, session_id: &str, owner: &str) -> Result<()> {
         match self.get(session_id, owner) {
-            Ok(session) => session.close().await,
+            Ok(session) => {
+                session.close().await;
+                remove(&self.sessions, session_id, &session);
+            }
             Err(error) if error.code == ReviewErrorCode::SessionClosed => (),
             Err(error) => return Err(error),
         }

@@ -1,3 +1,4 @@
+use super::tests::Seen;
 use super::*;
 use engineroom_backend::{
     db::mode::Mode,
@@ -169,7 +170,7 @@ fn cancel_one_queued_or_running_match_does_not_cancel_another() {
     event(&events, "acquired");
     event(&events, "searching");
     bridge.play_move(2, 1500, "position startpos".into());
-    bridge.cancel_play(1);
+    let _ = bridge.send(Command::CancelPlay(1));
     event(&events, "teardown");
     // A second process cannot own the lease until teardown completes.
     assert!(
@@ -188,7 +189,9 @@ fn cancel_one_queued_or_running_match_does_not_cancel_another() {
         wake.recv_timeout(Duration::from_secs(5))
             .expect("move wakes UI");
     }
-    let data = bridge.drain_data();
+    let mut seen = Seen::default();
+    seen.pull(&bridge);
+    let data = seen.data;
     drop(bridge);
     assert_eq!(
         acquired.as_deref(),
@@ -248,9 +251,9 @@ fn completed_live_review_releases_lease_for_background_match() {
     let result = core::build(&game, &raw).expect("restored review");
     let fen = result.positions[0].fen.clone();
     bridge
-        .open(
-            "review",
-            ReviewConfig {
+        .send(Command::OpenReview {
+            id: "review".into(),
+            config: ReviewConfig {
                 pgn: pgn.into(),
                 meta: game.meta,
                 engine: EngineTier {
@@ -265,19 +268,19 @@ fn completed_live_review_releases_lease_for_background_match() {
                 lines: 1,
                 initial_result: Some(result),
             },
-        )
+        })
         .expect("open review");
     bridge
-        .analyze(
-            "review",
-            1,
-            LiveRequest {
+        .send(Command::AnalyzePosition {
+            id: "review".into(),
+            request_id: 1,
+            request: LiveRequest {
                 fen,
                 variation_node_id: None,
                 source_fen: None,
                 source_analysis: None,
             },
-            LiveSettings {
+            settings: LiveSettings {
                 search_seconds: 1,
                 lines: 1,
                 threads_auto: false,
@@ -286,7 +289,7 @@ fn completed_live_review_releases_lease_for_background_match() {
                 move_feedback_enabled: false,
                 fast_pass: false,
             },
-        )
+        })
         .expect("start live analysis");
     event(&events, "acquired");
     event(&events, "searching");
@@ -294,8 +297,10 @@ fn completed_live_review_releases_lease_for_background_match() {
     finish.notify_one();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
-        if bridge
-            .drain()
+        let mut seen = Seen::default();
+        seen.pull(&bridge);
+        if seen
+            .reviews
             .iter()
             .any(|e| matches!(e.event, Event::LiveCompleted { .. }))
         {
@@ -320,14 +325,16 @@ fn completed_live_review_releases_lease_for_background_match() {
         event(&events, "terminated");
     } else {
         // Unblock cleanup if this version retains the review port until close.
-        bridge.close("review".into());
+        let _ = bridge.send(Command::CloseReview {
+            id: "review".into(),
+        });
         if releasing.is_err() {
             event(&events, "teardown");
         }
         teardown.notify_one();
         event(&events, "terminated");
         // Cancel a possibly queued match before dropping the bridge.
-        bridge.cancel_play(22);
+        let _ = bridge.send(Command::CancelPlay(22));
         teardown.notify_one();
     }
     drop(bridge);
@@ -364,11 +371,13 @@ fn review_config(restored: bool) -> ReviewConfig {
 fn wait_for_bridge(
     bridge: &Bridge,
     wake: &mpsc::Receiver<()>,
-    mut accept: impl FnMut(Vec<engineroom_backend::review::types::Envelope>) -> bool,
+    mut accept: impl FnMut(Vec<engineroom_backend::review::types::Envelope>, Vec<DataEvent>) -> bool,
 ) {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     loop {
-        if accept(bridge.drain()) {
+        let mut seen = Seen::default();
+        seen.pull(bridge);
+        if accept(seen.reviews, seen.data) {
             return;
         }
         wake.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
@@ -382,10 +391,15 @@ fn two_live_reviews_search_concurrently_and_closing_one_keeps_the_other_running(
     let (bridge, events, teardown, finish, wake) = setup_with_slots(2);
     let _unblock = UnblockOnDrop(teardown.clone(), finish.clone());
     for id in ["one", "two"] {
-        bridge.open(id, review_config(true)).expect("open review");
+        bridge
+            .send(Command::OpenReview {
+                id: id.into(),
+                config: review_config(true),
+            })
+            .expect("open review");
     }
     let mut completed = std::collections::HashSet::new();
-    wait_for_bridge(&bridge, &wake, |events| {
+    wait_for_bridge(&bridge, &wake, |events, _| {
         for e in events {
             if matches!(e.event, Event::Completed { .. }) {
                 completed.insert(e.session_id);
@@ -395,16 +409,16 @@ fn two_live_reviews_search_concurrently_and_closing_one_keeps_the_other_running(
     });
     for id in ["one", "two"] {
         bridge
-            .analyze(
-                id,
-                1,
-                LiveRequest {
+            .send(Command::AnalyzePosition {
+                id: id.into(),
+                request_id: 1,
+                request: LiveRequest {
                     fen: crate::fixtures::result().positions[0].fen.clone(),
                     variation_node_id: None,
                     source_fen: None,
                     source_analysis: None,
                 },
-                LiveSettings {
+                settings: LiveSettings {
                     search_seconds: 1,
                     lines: 1,
                     threads_auto: false,
@@ -413,7 +427,7 @@ fn two_live_reviews_search_concurrently_and_closing_one_keeps_the_other_running(
                     move_feedback_enabled: false,
                     fast_pass: false,
                 },
-            )
+            })
             .expect("live review");
     }
     let mut acquired = 0;
@@ -428,12 +442,12 @@ fn two_live_reviews_search_concurrently_and_closing_one_keeps_the_other_running(
             other => panic!("unexpected event {other}"),
         }
     }
-    bridge.close("one".into());
+    let _ = bridge.send(Command::CloseReview { id: "one".into() });
     event(&events, "teardown");
     teardown.notify_one();
     event(&events, "terminated");
     finish.notify_one();
-    wait_for_bridge(&bridge, &wake, |events| {
+    wait_for_bridge(&bridge, &wake, |events, _| {
         events
             .iter()
             .any(|e| e.session_id == "two" && matches!(e.event, Event::LiveCompleted { .. }))
@@ -441,7 +455,7 @@ fn two_live_reviews_search_concurrently_and_closing_one_keeps_the_other_running(
     event(&events, "teardown");
     teardown.notify_one();
     event(&events, "terminated");
-    bridge.close("two".into());
+    let _ = bridge.send(Command::CloseReview { id: "two".into() });
 }
 
 #[test]
@@ -460,11 +474,16 @@ fn real_stockfish_multiple_reviews_and_background_match_complete_together() {
     .expect("bridge");
     bridge.play_move(91, 1500, "position startpos".into());
     for id in ["one", "two", "three"] {
-        bridge.open(id, review_config(false)).expect("open");
+        bridge
+            .send(Command::OpenReview {
+                id: id.into(),
+                config: review_config(false),
+            })
+            .expect("open");
     }
     let mut completed = std::collections::HashSet::new();
     let mut played = false;
-    wait_for_bridge(&bridge, &wake, |events| {
+    wait_for_bridge(&bridge, &wake, |events, data| {
         for e in events {
             match e.event {
                 Event::Completed { .. } => {
@@ -474,7 +493,7 @@ fn real_stockfish_multiple_reviews_and_background_match_complete_together() {
                 _ => {}
             }
         }
-        for event in bridge.drain_data() {
+        for event in data {
             if let DataEvent::PlayMove(91, result) = event {
                 let text = result.expect("background move");
                 let mut game = crate::play::Match::new(shakmaty::Color::Black, 1500);
@@ -485,7 +504,7 @@ fn real_stockfish_multiple_reviews_and_background_match_complete_together() {
         completed.len() == 3 && played
     });
     for id in ["one", "two", "three"] {
-        bridge.close(id.into());
+        let _ = bridge.send(Command::CloseReview { id: id.into() });
     }
 }
 
@@ -494,13 +513,23 @@ fn duplicate_session_id_does_not_replace_or_silence_the_existing_session() {
     use engineroom_backend::review::types::Event;
     let (bridge, _events, _teardown, _finish, wake) = setup();
     bridge
-        .open("same", review_config(true))
+        .send(Command::OpenReview {
+            id: "same".into(),
+            config: review_config(true),
+        })
         .expect("first open");
-    assert!(bridge.open("same", review_config(true)).is_err());
-    wait_for_bridge(&bridge, &wake, |events| {
+    assert!(
+        bridge
+            .send(Command::OpenReview {
+                id: "same".into(),
+                config: review_config(true)
+            })
+            .is_err()
+    );
+    wait_for_bridge(&bridge, &wake, |events, _| {
         events
             .iter()
             .any(|e| e.session_id == "same" && matches!(e.event, Event::Completed { .. }))
     });
-    bridge.close("same".into());
+    let _ = bridge.send(Command::CloseReview { id: "same".into() });
 }
