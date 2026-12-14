@@ -127,6 +127,7 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
         .build(k)
         .key("play-level");
     ui::page(
+        "play-setup-page",
         col()
             .w_full()
             .gap(if compact { 12.0 } else { ui::PAGE_GAP })
@@ -274,6 +275,7 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
 }
 fn special_modes(k: &Kit, layout: Layout) -> El {
     ui::page(
+        "special-modes-page",
         col()
             .w_full()
             .gap(ui::PAGE_GAP)

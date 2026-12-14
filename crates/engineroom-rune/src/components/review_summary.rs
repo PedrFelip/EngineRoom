@@ -22,7 +22,6 @@ pub fn view(s: &State, k: &Kit) -> El {
             );
         }
         return col()
-            .key("review-summary")
             .gap(16.0)
             .child(review_graph::chart(s, k))
             .child(accuracy(result.accuracy.white, result.accuracy.black, k))

@@ -589,7 +589,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         },
         ImportSource::File => content,
     };
-    ui::page(content, layout.padding(), 800.0)
+    ui::page("import-page", content, layout.padding(), 800.0)
 }
 
 pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
@@ -689,6 +689,7 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
         ));
     }
     ui::page(
+        "configure-page",
         col()
             .gap(ui::PAGE_GAP)
             .child(steps(true, k))

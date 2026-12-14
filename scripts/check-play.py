@@ -1,6 +1,7 @@
 """Verify play setup sizing, shared board layout, and the game session dock."""
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
@@ -12,12 +13,15 @@ sizes = ("720x560", "900x700", "1440x1080")
 for scene in scenes:
     for size in sizes:
         name = f"{scene}-{size}"
-        subprocess.run(
+        run = subprocess.run(
             [str(binary), "--scene", scene, "--size", size,
              "--snap", str(artifacts / f"{name}.png"),
              "--tree", str(artifacts / f"{name}.json"), "--scale", "1"],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
         )
+        sys.stderr.write(run.stderr)
+        # Debug builds report unkeyed sibling shifts on stderr only.
+        assert "unkeyed sibling shift" not in run.stderr, (name, "unkeyed sibling shift")
 for scene in scenes:
     for size in sizes:
         name = f"{scene}-{size}"
