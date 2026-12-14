@@ -34,7 +34,7 @@ pub(crate) enum Spawned {
     Closed,
 }
 
-///_handle do supervisor de uma tarefa registrada (ou ainda reservada).
+/// Handle do supervisor de uma tarefa registrada (ou ainda reservada).
 pub(crate) struct TrackedTask {
     pub(crate) cancel: watch::Sender<bool>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -150,10 +150,10 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
     ///
     /// `make` recebe o token de cancelamento e constrói o futuro da tarefa,
     /// que publica o próprio desfecho (exceto quando cancelada, conforme a
-    /// semântica de cada chamador). Se o futuro entrar em panic — ou o
-    /// `JoinHandle` for cancelado por outro motivo que não um panic — o
-    /// supervisor publica `on_failure` apenas no caso de panic não
-    /// cancelado.
+    /// semântica de cada chamador). Se o futuro entrar em panic sem ter
+    /// sido cancelado, o supervisor publica `on_failure` com
+    /// [`BackendError::TaskFailed`]; cancelamentos do `JoinHandle` pelo
+    /// runtime não são tratados como falha da tarefa.
     pub(crate) fn spawn_tracked<F, Fut>(
         self: &Arc<Self>,
         runtime: &tokio::runtime::Handle,
