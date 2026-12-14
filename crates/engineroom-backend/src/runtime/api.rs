@@ -61,7 +61,9 @@ pub enum Command {
     /// Generates the annotated PGN of `review` and writes it to `path` on
     /// the isolated export queue; acknowledged by
     /// [`DataEvent::PgnExport`] with this `request_id`, which must be unique
-    /// per export: each request gets exactly one outcome.
+    /// per export: each request gets exactly one outcome, provided any
+    /// [`Command::CancelExport`] follows its export and arrives within the
+    /// last 64 exports.
     ExportPgn {
         request_id: u64,
         path: PathBuf,
@@ -70,8 +72,10 @@ pub enum Command {
     },
     /// Cancels the export registered under this request ID: a queued export
     /// is discarded (and acknowledged as [`BackendError::Cancelled`])
-    /// without writing its file, and a running one is prevented from
-    /// persisting before publishing the same cancellation.
+    /// without writing its file, and a running one is stopped before its
+    /// atomic rename and acknowledged the same way. The rename is the
+    /// commit point: a cancellation that arrives during it is too late, and
+    /// the export reports its written path.
     CancelExport { request_id: u64 },
 }
 
