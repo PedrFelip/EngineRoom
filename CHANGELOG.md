@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.3.0](https://github.com/PedrFelip/EngineRoom/compare/v3.2.3...v3.3.0) (2026-12-14)
+
+
+### Funcionalidades
+
+* **backend:** fechar uma revisão não trava mais as outras e filas cheias não congelam o app ([cbe051e](https://github.com/PedrFelip/EngineRoom/commit/cbe051ef06708c483760b8cecf3297023983bd93))
+
+
+### Correções
+
+* **application:** libera o ID da sessão antes de concluir o fechamento ([d8a6ed6](https://github.com/PedrFelip/EngineRoom/commit/d8a6ed6c1e3b147708608189525d4159fe4e8a9f))
+* **backend:** descarta análise pendente coberta por cancelamento mais novo ([e6147ac](https://github.com/PedrFelip/EngineRoom/commit/e6147ac9de8f062fd00b98b1097ce7250d264472))
+* **backend:** limita intents adiados e garante confirmação de aberturas ([d23ffda](https://github.com/PedrFelip/EngineRoom/commit/d23ffdab596ae9b59599967e21511abb8b266644))
+* preserva a análise ao vivo e permite reabrir sessões imediatamente ([169e20e](https://github.com/PedrFelip/EngineRoom/commit/169e20ec8ac5e84129dbdbeaef5bb47bb82f021f))
+* **rune:** mantém análise ao vivo quando a fila de sessões está ocupada ([23b58a6](https://github.com/PedrFelip/EngineRoom/commit/23b58a694c339029bfc8ba28481a858971afcb9f))
+
 ## [3.2.3](https://github.com/PedrFelip/EngineRoom/compare/v3.2.2...v3.2.3) (2026-12-13)
 
 
