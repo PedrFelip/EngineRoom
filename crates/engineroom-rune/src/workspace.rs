@@ -680,7 +680,12 @@ impl State {
         };
         let live_during_review = State::allows_live_during_review(bridge, &config);
         let id = next_session_id();
-        let opened = bridge.open(&id, config);
+        let opened = bridge
+            .send(crate::bridge::Command::OpenReview {
+                id: id.clone(),
+                config,
+            })
+            .map_err(|error| error.to_string());
         let data = self.data_mut();
         match opened {
             Ok(()) => {
@@ -725,7 +730,7 @@ impl State {
         } else if let Some(id) = self.workspace.reviews[index].data.session.close()
             && let Some(bridge) = &self.bridge
         {
-            bridge.close(id);
+            let _ = bridge.send(crate::bridge::Command::CloseReview { id });
         }
         self.forget_session_order(crate::session_style::SessionKey::Review(key));
         self.workspace.remove(index);
@@ -884,10 +889,13 @@ impl State {
             let id = next_session_id();
             let mut config = entry.config.clone();
             config.initial_result = entry.data.real_result.clone();
-            match bridge.open(&id, config) {
+            match bridge.send(crate::bridge::Command::OpenReview {
+                id: id.clone(),
+                config,
+            }) {
                 Ok(()) => entry.data.session.open(id),
                 Err(error) => {
-                    entry.data.bridge_error = Some(error);
+                    entry.data.bridge_error = Some(error.to_string());
                     entry.data.real_progress = None;
                 }
             }

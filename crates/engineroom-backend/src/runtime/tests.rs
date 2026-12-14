@@ -176,10 +176,54 @@ fn backend_with_repo(
     (Backend::new(config).expect("create backend"), rx)
 }
 
-fn wait_until(wake: &mpsc::Receiver<()>, mut drain: impl FnMut() -> bool, what: &str) {
+/// Everything drained so far, split by category.
+#[derive(Default)]
+struct Seen {
+    lifecycle: Vec<Lifecycle>,
+    data: Vec<DataEvent>,
+    files: Vec<std::result::Result<String, BackendError>>,
+    reviews: Vec<Envelope>,
+}
+
+impl Seen {
+    fn pull(&mut self, backend: &BackendHandle) {
+        for event in backend.drain() {
+            match event {
+                BackendEvent::Lifecycle(event) => self.lifecycle.push(event),
+                BackendEvent::Data(event) => self.data.push(event),
+                BackendEvent::File(result) => self.files.push(result),
+                BackendEvent::Review(envelope) => self.reviews.push(envelope),
+                BackendEvent::Import(_) => {}
+            }
+        }
+    }
+
+    fn opened(&self, session: &str) -> usize {
+        self.lifecycle
+            .iter()
+            .filter(|e| matches!(e, Lifecycle::Opened { id } if id == session))
+            .count()
+    }
+
+    fn closed(&self, session: &str) -> usize {
+        self.lifecycle
+            .iter()
+            .filter(|e| matches!(e, Lifecycle::Closed { id } if id == session))
+            .count()
+    }
+}
+
+fn wait_for(
+    wake: &mpsc::Receiver<()>,
+    backend: &BackendHandle,
+    seen: &mut Seen,
+    mut done: impl FnMut(&Seen) -> bool,
+    what: &str,
+) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if drain() {
+        seen.pull(backend);
+        if done(seen) {
             return;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -189,80 +233,112 @@ fn wait_until(wake: &mpsc::Receiver<()>, mut drain: impl FnMut() -> bool, what: 
     }
 }
 
+fn open(id: &str) -> Command {
+    Command::OpenReview {
+        id: id.into(),
+        config: config(),
+    }
+}
+
+fn close(id: &str) -> Command {
+    Command::CloseReview { id: id.into() }
+}
+
+fn live(fen: &str) -> (LiveRequest, LiveSettings) {
+    (
+        LiveRequest {
+            fen: fen.into(),
+            variation_node_id: None,
+            source_fen: None,
+            source_analysis: None,
+        },
+        LiveSettings {
+            search_seconds: 1,
+            lines: 1,
+            threads_auto: false,
+            threads: 1,
+            memory_mb: 16,
+            move_feedback_enabled: false,
+            fast_pass: false,
+        },
+    )
+}
+
+fn analyze(id: &str, request_id: u64) -> SessionIntent {
+    let (request, settings) = live("fen");
+    SessionIntent::Analyze {
+        id: id.into(),
+        request_id,
+        live: Box::new((request, settings)),
+    }
+}
+
 #[test]
 fn closed_session_queue_does_not_leave_a_registration() {
-    let (mut backend, _wake) = make_backend(Arc::new(NoEngine), None);
-    backend.session_intents.take();
-    assert_eq!(backend.open("session", config()).unwrap_err(), CLOSED);
-    assert!(!lock(&backend.registrations).contains_key("session"));
+    let (backend, _wake) = make_backend(Arc::new(NoEngine), None);
+    backend.inner.sessions.close();
+    assert!(matches!(
+        backend.send(open("session")),
+        Err(BackendError::Closed)
+    ));
+    assert!(backend.inner.registered("session").is_none());
+    assert_eq!(BackendError::Closed.to_string(), CLOSED);
 }
 
 #[test]
 fn lifecycle_and_generation_registration_survive_close_and_reopen() {
     let repo = Arc::new(MemoryRepo::default());
     let (backend, wake) = backend_with_repo(Arc::new(NoEngine), repo.clone(), None);
-    backend.open("session", config()).expect("open");
+    let mut seen = Seen::default();
+    backend.send(open("session")).expect("open");
     assert!(
-        backend.open("session", config()).is_err(),
+        matches!(
+            backend.send(open("session")),
+            Err(BackendError::SessionExists)
+        ),
         "duplicate open must be rejected without replacing the registration"
     );
-    wait_until(
+    wait_for(
         &wake,
-        || {
-            backend
-                .drain_lifecycle()
-                .iter()
-                .any(|e| matches!(e, Lifecycle::Opened { id } if id == "session"))
-        },
+        &backend,
+        &mut seen,
+        |s| s.opened("session") == 1,
         "opened",
     );
 
     // Closing immediately must filter envelopes from the closed generation.
-    backend.open("cancelled", config()).expect("open second");
-    backend.close("cancelled".into());
-    let mut saw_closed = false;
-    wait_until(
+    backend.send(open("cancelled")).expect("open second");
+    backend.send(close("cancelled")).expect("close second");
+    wait_for(
         &wake,
-        || {
-            let events = backend.drain();
-            assert!(
-                events.iter().all(|e| e.session_id == "session"),
-                "closed generation leaked an envelope"
-            );
-            saw_closed |= backend
-                .drain_lifecycle()
-                .iter()
-                .any(|e| matches!(e, Lifecycle::Closed { id } if id == "cancelled"));
-            saw_closed
-        },
+        &backend,
+        &mut seen,
+        |s| s.closed("cancelled") == 1,
         "closed acknowledgement",
     );
+    assert!(
+        seen.reviews.iter().all(|e| e.session_id == "session"),
+        "closed generation leaked an envelope"
+    );
 
-    // The same ID can be reopened after close, as a new generation.
-    backend.open("cancelled", config()).expect("reopen");
-    wait_until(
+    // The same ID can be reopened after close, as a new generation. (The
+    // first open may or may not have been acknowledged before its close.)
+    let opened_before = seen.opened("cancelled");
+    backend.send(open("cancelled")).expect("reopen");
+    wait_for(
         &wake,
-        || {
-            backend
-                .drain_lifecycle()
-                .iter()
-                .any(|e| matches!(e, Lifecycle::Opened { id } if id == "cancelled"))
-        },
+        &backend,
+        &mut seen,
+        |s| s.opened("cancelled") > opened_before,
         "reopened",
     );
-    backend.close("cancelled".into());
-    backend.close("session".into());
-    let mut closed_count = 0;
-    wait_until(
+    backend.send(close("cancelled")).expect("close");
+    backend.send(close("session")).expect("close");
+    wait_for(
         &wake,
-        || {
-            closed_count += backend
-                .drain_lifecycle()
-                .into_iter()
-                .filter(|e| matches!(e, Lifecycle::Closed { .. }))
-                .count();
-            closed_count >= 2
-        },
+        &backend,
+        &mut seen,
+        |s| s.closed("cancelled") == 2 && s.closed("session") == 1,
         "both sessions closed",
     );
     assert!(repo.drains.load(Ordering::SeqCst) >= 2);
@@ -271,40 +347,38 @@ fn lifecycle_and_generation_registration_survive_close_and_reopen() {
 #[test]
 fn missing_history_port_reports_unavailable_without_touching_sessions() {
     let (backend, wake) = make_backend(Arc::new(NoEngine), None);
-    backend.open("session", config()).expect("open");
-    backend.list_games(None).expect("enqueue listing");
-    backend.storage_stats().expect("enqueue stats");
-    let mut saw_games = false;
-    let mut saw_storage = false;
-    wait_until(
+    let mut seen = Seen::default();
+    backend.send(open("session")).expect("open");
+    backend
+        .query(Query::ListGames { cursor: None })
+        .expect("enqueue listing");
+    backend.query(Query::StorageStats).expect("enqueue stats");
+    wait_for(
         &wake,
-        || {
-            for event in backend.drain_data() {
-                match event {
-                    DataEvent::Games(Err(error), false) => {
-                        assert_eq!(error, "Histórico indisponível");
-                        saw_games = true;
-                    }
-                    DataEvent::Storage(Err(error)) => {
-                        assert_eq!(error, "Armazenamento indisponível");
-                        saw_storage = true;
-                    }
-                    _ => {}
-                }
-            }
-            saw_games && saw_storage
-        },
+        &backend,
+        &mut seen,
+        |s| s.data.len() == 2,
         "unavailable history results",
     );
-    backend.close("session".into());
-    wait_until(
+    for event in &seen.data {
+        match event {
+            DataEvent::Games(Err(error), false) => {
+                assert!(matches!(error, BackendError::Unavailable(Service::History)));
+                assert_eq!(error.to_string(), "Histórico indisponível");
+            }
+            DataEvent::Storage(Err(error)) => {
+                assert!(matches!(error, BackendError::Unavailable(Service::Storage)));
+                assert_eq!(error.to_string(), "Armazenamento indisponível");
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+    backend.send(close("session")).expect("close");
+    wait_for(
         &wake,
-        || {
-            backend
-                .drain_lifecycle()
-                .iter()
-                .any(|e| matches!(e, Lifecycle::Closed { id } if id == "session"))
-        },
+        &backend,
+        &mut seen,
+        |s| s.closed("session") == 1,
         "session close after history failure",
     );
 }
@@ -319,42 +393,565 @@ fn blocked_history_listing_does_not_delay_session_open() {
     let release = library.release.clone();
     let history: Arc<dyn Library> = library;
     let (backend, wake) = make_backend(Arc::new(NoEngine), Some(history));
-    backend.list_games(None).expect("enqueue listing");
+    let mut seen = Seen::default();
+    backend
+        .query(Query::ListGames { cursor: None })
+        .expect("enqueue listing");
     entered_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("history listing started");
 
     backend
-        .open("session", config())
+        .send(open("session"))
         .expect("open while history blocked");
-    wait_until(
+    wait_for(
         &wake,
-        || {
-            backend
-                .drain_lifecycle()
-                .iter()
-                .any(|e| matches!(e, Lifecycle::Opened { id } if id == "session"))
-        },
+        &backend,
+        &mut seen,
+        |s| s.opened("session") == 1,
         "opened while history blocked",
     );
 
     release.notify_one();
-    wait_until(
+    wait_for(
         &wake,
-        || {
-            backend
-                .drain_data()
-                .into_iter()
+        &backend,
+        &mut seen,
+        |s| {
+            s.data
+                .iter()
                 .any(|e| matches!(e, DataEvent::Games(Ok(_), false)))
         },
         "history result after release",
     );
-    backend.close("session".into());
+    backend.send(close("session")).expect("close");
+}
+
+#[test]
+fn saturated_history_queue_rejects_without_blocking_and_delivers_admitted_work() {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let library = Arc::new(GatedLibrary {
+        release: Arc::new(tokio::sync::Notify::new()),
+        entered: entered_tx,
+    });
+    let release = library.release.clone();
+    let history: Arc<dyn Library> = library;
+    let (backend, wake) = make_backend(Arc::new(NoEngine), Some(history));
+    let mut seen = Seen::default();
+    backend
+        .query(Query::ListGames { cursor: None })
+        .expect("enqueue listing");
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("history listing started");
+
+    // The actor is blocked: fill the queue with distinct mutations.
+    let capacity = i64::try_from(HISTORY_CAPACITY).expect("small capacity");
+    for id in 0..capacity {
+        backend.send(Command::DeleteGame(id)).expect("admitted");
+    }
+    let started = Instant::now();
+    let rejected = backend.send(Command::DeleteGame(capacity));
+    assert!(matches!(rejected, Err(BackendError::Busy(Queue::History))));
+    assert_eq!(
+        rejected.unwrap_err().to_string(),
+        "Fila do histórico ocupada; tente novamente."
+    );
+    assert!(
+        matches!(
+            backend.query(Query::StorageStats),
+            Err(BackendError::Busy(Queue::History))
+        ),
+        "a read never jumps ahead of queued mutations"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "rejection must not wait"
+    );
+
+    // Other queues are isolated from the saturated one.
+    backend
+        .send(open("session"))
+        .expect("session queue unaffected");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| s.opened("session") == 1,
+        "opened while history is saturated",
+    );
+
+    release.notify_one();
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| {
+            s.data
+                .iter()
+                .filter(|e| matches!(e, DataEvent::Deleted(_, Ok(()))))
+                .count()
+                == HISTORY_CAPACITY
+        },
+        "every admitted mutation result",
+    );
+    let deleted: Vec<_> = seen
+        .data
+        .iter()
+        .filter_map(|e| match e {
+            DataEvent::Deleted(id, _) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deleted, (0..capacity).collect::<Vec<_>>(), "FIFO delivery");
+    backend
+        .query(Query::StorageStats)
+        .expect("space again after draining");
+}
+
+/// Repository whose drain (run when a session closes) waits for a release.
+struct GatedRepo {
+    gated: std::sync::atomic::AtomicBool,
+    entered: Mutex<mpsc::Sender<()>>,
+    release: Arc<tokio::sync::Notify>,
+}
+impl Repository for GatedRepo {
+    fn lookup<'a>(
+        &'a self,
+        fens: &'a [String],
+        _: Mode,
+        _: u32,
+        _: u32,
+    ) -> Task<'a, Result<Vec<Option<RawPosition>>>> {
+        Box::pin(async move { Ok(vec![None; fens.len()]) })
+    }
+    fn put<'a>(&'a self, _: &'a [RawPosition], _: Mode, _: u32, _: u32) -> Task<'a, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn save<'a>(&'a self, _: &'a ReviewConfig, _: &'a ReviewResult) -> Task<'a, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn drain(&self) -> Task<'_, ()> {
+        let gated = self.gated.swap(false, Ordering::SeqCst);
+        if gated {
+            let _ = lock(&self.entered).send(());
+        }
+        let release = self.release.clone();
+        Box::pin(async move {
+            if gated {
+                release.notified().await;
+            }
+        })
+    }
+}
+
+#[test]
+fn closing_one_session_does_not_block_the_others_and_reopen_waits_in_order() {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let repo = Arc::new(GatedRepo {
+        gated: std::sync::atomic::AtomicBool::new(true),
+        entered: Mutex::new(entered_tx),
+        release: Arc::new(tokio::sync::Notify::new()),
+    });
+    let release = repo.release.clone();
+    let (backend, wake) = backend_with_repo(Arc::new(NoEngine), repo, None);
+    let mut seen = Seen::default();
+    backend.send(open("a")).expect("open a");
+    backend.send(open("b")).expect("open b");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| s.opened("a") == 1 && s.opened("b") == 1,
+        "both opened",
+    );
+
+    // A's teardown blocks inside the repository drain.
+    backend.send(close("a")).expect("close a");
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("close of a started its teardown");
+
+    // Reopening A is accepted (its registration is gone) but waits for the
+    // teardown; other sessions open, analyze and close meanwhile.
+    backend.send(open("a")).expect("reopen a");
+    backend.send(open("c")).expect("open c");
+    let (request, settings) = live("8/8/8/8/8/8/8/K6k w - - 0 1");
+    backend
+        .send(Command::CancelLive {
+            id: "b".into(),
+            request_id: 1,
+        })
+        .expect("cancel b");
+    backend.send(close("b")).expect("close b");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| s.opened("c") == 1 && s.closed("b") == 1,
+        "other sessions progress while a is closing",
+    );
+    assert_eq!(seen.closed("a"), 0, "a is still tearing down");
+    assert_eq!(seen.opened("a"), 1, "the reopen waits for the close");
+    // Intents for the closing ID queue behind the reopen, in order.
+    backend
+        .send(Command::AnalyzePosition {
+            id: "a".into(),
+            request_id: 1,
+            request,
+            settings,
+        })
+        .expect("analyze a after reopen");
+
+    release.notify_one();
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| s.opened("a") == 2,
+        "reopen after teardown",
+    );
+    let order: Vec<_> = seen
+        .lifecycle
+        .iter()
+        .filter_map(|e| match e {
+            Lifecycle::Opened { id } if id == "a" => Some("opened"),
+            Lifecycle::Closed { id } if id == "a" => Some("closed"),
+            Lifecycle::Error { id, .. } if id == "a" => Some("error"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["opened", "closed", "opened"]);
+    backend.send(close("a")).expect("close a");
+    backend.send(close("c")).expect("close c");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| s.closed("a") == 2 && s.closed("c") == 1,
+        "final closes",
+    );
+}
+
+#[test]
+fn intents_waiting_on_a_stuck_close_stay_bounded_and_every_open_is_acknowledged() {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let repo = Arc::new(GatedRepo {
+        gated: std::sync::atomic::AtomicBool::new(true),
+        entered: Mutex::new(entered_tx),
+        release: Arc::new(tokio::sync::Notify::new()),
+    });
+    let release = repo.release.clone();
+    let (backend, wake) = backend_with_repo(Arc::new(NoEngine), repo, None);
+    let mut seen = Seen::default();
+    backend.send(open("a")).expect("open a");
+    wait_for(&wake, &backend, &mut seen, |s| s.opened("a") == 1, "opened");
+    backend.send(close("a")).expect("close a");
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("teardown started");
+
+    // Unblock the teardown even if an assertion fails, so dropping the
+    // backend never waits forever on the gated close.
+    struct Release(Arc<tokio::sync::Notify>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+    let release = Release(release);
+
+    // While the teardown is stuck, a host churns open/analyze/close on the
+    // same ID far beyond the mailbox capacity. A busy mailbox is retried,
+    // as a host would; the waiting queue absorbs the rest because each
+    // close supersedes the work before it.
+    let submit = |command: &dyn Fn() -> Command| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match backend.send(command()) {
+                Ok(()) => return,
+                Err(BackendError::Busy(Queue::Sessions)) => {
+                    assert!(Instant::now() < deadline, "session mailbox stayed busy");
+                    std::thread::yield_now();
+                }
+                Err(error) => panic!("unexpected rejection: {error}"),
+            }
+        }
+    };
+    for request_id in 1..=(SESSION_CAPACITY as u64 * 2) {
+        submit(&|| open("a"));
+        submit(&|| {
+            let (request, settings) = live("8/8/8/8/8/8/8/K6k w - - 0 1");
+            Command::AnalyzePosition {
+                id: "a".into(),
+                request_id,
+                request,
+                settings,
+            }
+        });
+        submit(&|| Command::CancelLive {
+            id: "a".into(),
+            request_id,
+        });
+        submit(&|| close("a"));
+    }
+    // Let the actor move everything into the waiting queue first, so all of
+    // it is superseded by the same teardown.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while backend.inner.sessions.len() > 0 {
+        assert!(Instant::now() < deadline, "session mailbox never drained");
+        std::thread::yield_now();
+    }
+    drop(release);
+    // The stuck close and the coalesced pending close each acknowledge once;
+    // the superseded opens never start, and no intent reports an error.
+    wait_for(&wake, &backend, &mut seen, |s| s.closed("a") == 2, "closes");
+    backend.send(open("a")).expect("open after churn");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| s.opened("a") == 2,
+        "final open",
+    );
+    assert!(
+        !seen
+            .lifecycle
+            .iter()
+            .any(|e| matches!(e, Lifecycle::Error { .. })),
+        "superseded intents must not surface as errors"
+    );
+    assert_eq!(seen.closed("a"), 2);
+}
+
+#[test]
+fn shutdown_awaits_in_flight_closes() {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let repo = Arc::new(GatedRepo {
+        gated: std::sync::atomic::AtomicBool::new(true),
+        entered: Mutex::new(entered_tx),
+        release: Arc::new(tokio::sync::Notify::new()),
+    });
+    let release = repo.release.clone();
+    let (backend, wake) = backend_with_repo(Arc::new(NoEngine), repo, None);
+    let mut seen = Seen::default();
+    backend.send(open("a")).expect("open a");
+    wait_for(&wake, &backend, &mut seen, |s| s.opened("a") == 1, "opened");
+    backend.send(close("a")).expect("close a");
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("teardown started");
+    let handle = backend.handle();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        release.notify_one();
+    });
+    drop(backend);
+    releaser.join().expect("releaser");
+    let mut seen = Seen::default();
+    seen.pull(&handle);
+    assert_eq!(seen.closed("a"), 1, "drop waited for the close to finish");
+    assert!(matches!(handle.send(open("b")), Err(BackendError::Closed)));
+}
+
+#[test]
+fn session_mailbox_keeps_latest_navigation_and_prioritizes_cancellation() {
+    let mailbox = Mailbox::new(Queue::Sessions, 3);
+    mailbox.push(analyze("a", 1)).expect("a1");
+    mailbox.push(analyze("b", 1)).expect("b1");
+    // Latest navigation replaces the pending request in place.
+    mailbox.push(analyze("a", 2)).expect("a2");
+    mailbox.push(analyze("a", 3)).expect("a3");
+    // An older request than the pending one is absorbed.
+    mailbox.push(analyze("a", 2)).expect("stale a");
+    assert_eq!(mailbox.len(), 2);
+    mailbox.push(analyze("c", 2)).expect("c2");
+    assert!(matches!(
+        mailbox.push(analyze("d", 1)),
+        Err(BackendError::Busy(Queue::Sessions))
+    ));
+    // Cancellations and closes are admitted at capacity and served ahead
+    // of other sessions, but never ahead of their own session's work (a
+    // cancellation of an older request leaves C's newer request in place).
+    mailbox
+        .push(SessionIntent::Cancel {
+            id: "c".into(),
+            request_id: 1,
+        })
+        .expect("cancel c");
+    mailbox
+        .push(SessionIntent::Close { id: "d".into() })
+        .expect("close d");
+    // Closing B drops its pending live work.
+    mailbox
+        .push(SessionIntent::Close { id: "b".into() })
+        .expect("close b");
+
+    let order: Vec<_> = std::iter::from_fn(|| mailbox.try_pop())
+        .map(|intent| match intent {
+            SessionIntent::Analyze { id, request_id, .. } => format!("analyze {id} {request_id}"),
+            SessionIntent::Cancel { id, .. } => format!("cancel {id}"),
+            SessionIntent::Close { id } => format!("close {id}"),
+            SessionIntent::Open { id, .. } => format!("open {id}"),
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "close d",
+            "close b",
+            "analyze a 3",
+            "analyze c 2",
+            "cancel c"
+        ]
+    );
+}
+
+#[test]
+fn alternating_navigation_and_cancellation_stays_bounded() {
+    let cancel = |request_id| SessionIntent::Cancel {
+        id: "a".into(),
+        request_id,
+    };
+    let mailbox = Mailbox::new(Queue::Sessions, 4);
+    for request_id in 1..=(SESSION_CAPACITY as u64 * 2) {
+        mailbox.push(analyze("a", request_id)).expect("analyze");
+        mailbox.push(cancel(request_id)).expect("cancel");
+    }
+    mailbox.push(analyze("a", 1_000)).expect("latest analyze");
+    // Each cancellation drops the request it covers and replaces the
+    // previous cancellation; only the latest of each remains, in order.
+    let order: Vec<_> = std::iter::from_fn(|| mailbox.try_pop())
+        .map(|intent| match intent {
+            SessionIntent::Analyze { request_id, .. } => format!("analyze {request_id}"),
+            SessionIntent::Cancel { request_id, .. } => format!("cancel {request_id}"),
+            _ => "other".into(),
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            format!("cancel {}", SESSION_CAPACITY * 2),
+            "analyze 1000".into()
+        ]
+    );
+}
+
+#[test]
+fn reopen_between_requests_is_never_merged_across() {
+    let mailbox = Mailbox::new(Queue::Sessions, 8);
+    mailbox.push(analyze("a", 1)).expect("a1");
+    mailbox
+        .push(SessionIntent::Close { id: "a".into() })
+        .expect("close");
+    mailbox
+        .push(SessionIntent::Open {
+            id: "a".into(),
+            config: Box::new(config()),
+            generation: 2,
+        })
+        .expect("open");
+    mailbox.push(analyze("a", 2)).expect("a2");
+    let order: Vec<_> = std::iter::from_fn(|| mailbox.try_pop())
+        .map(|intent| match intent {
+            SessionIntent::Analyze { request_id, .. } => format!("analyze {request_id}"),
+            SessionIntent::Close { .. } => "close".into(),
+            SessionIntent::Open { .. } => "open".into(),
+            SessionIntent::Cancel { .. } => "cancel".into(),
+        })
+        .collect();
+    // The close dropped the stale request; the new one stays after the reopen.
+    assert_eq!(order, ["close", "open", "analyze 2"]);
+}
+
+#[test]
+fn import_mailbox_replaces_searches_and_cancel_drops_the_pending_one() {
+    let search = |id: &str| {
+        ImportIntent::Search(imports::SearchRequest {
+            owner: OWNER.into(),
+            request_id: id.into(),
+            username: "user".into(),
+            cursor: None,
+        })
+    };
+    let mailbox = Mailbox::new(Queue::Imports, IMPORT_CAPACITY);
+    mailbox.push(search("1")).expect("first");
+    mailbox.push(search("2")).expect("replace");
+    assert_eq!(mailbox.len(), 1);
+    mailbox
+        .push(ImportIntent::Cancel("2".into()))
+        .expect("cancel");
+    mailbox
+        .push(ImportIntent::Cancel("2".into()))
+        .expect("duplicate cancel");
+    assert_eq!(mailbox.len(), 1);
+    assert!(matches!(
+        mailbox.try_pop(),
+        Some(ImportIntent::Cancel(id)) if id == "2"
+    ));
+}
+
+#[test]
+fn history_reads_keep_submission_order_and_repeated_closes_coalesce() {
+    let mailbox = Mailbox::new(Queue::History, HISTORY_CAPACITY);
+    mailbox
+        .push(HistoryIntent::LoadGame(1, false, 1))
+        .expect("load 1");
+    mailbox.push(HistoryIntent::StorageStats).expect("stats");
+    mailbox
+        .push(HistoryIntent::LoadGame(2, false, 2))
+        .expect("load 2");
+    let order: Vec<_> = std::iter::from_fn(|| mailbox.try_pop())
+        .map(|intent| match intent {
+            HistoryIntent::LoadGame(id, ..) => format!("load {id}"),
+            HistoryIntent::StorageStats => "stats".into(),
+            _ => "other".into(),
+        })
+        .collect();
+    assert_eq!(order, ["load 1", "stats", "load 2"]);
+
+    let sessions = Mailbox::new(Queue::Sessions, 8);
+    sessions
+        .push(SessionIntent::Close { id: "a".into() })
+        .expect("close");
+    sessions
+        .push(SessionIntent::Close { id: "a".into() })
+        .expect("repeated close");
+    assert_eq!(sessions.len(), 1);
+}
+
+#[test]
+fn history_mailbox_coalesces_reads_but_not_across_mutations() {
+    let mailbox = Mailbox::new(Queue::History, HISTORY_CAPACITY);
+    mailbox
+        .push(HistoryIntent::LoadGame(1, false, 1))
+        .expect("load 1");
+    mailbox
+        .push(HistoryIntent::LoadGame(2, false, 2))
+        .expect("load 2");
+    mailbox.push(HistoryIntent::StorageStats).expect("stats");
+    mailbox.push(HistoryIntent::ClearCache).expect("clear");
+    mailbox
+        .push(HistoryIntent::ClearCache)
+        .expect("duplicate clear");
+    mailbox
+        .push(HistoryIntent::StorageStats)
+        .expect("stats after clear");
+    let order: Vec<_> = std::iter::from_fn(|| mailbox.try_pop())
+        .map(|intent| match intent {
+            HistoryIntent::LoadGame(id, ..) => format!("load {id}"),
+            HistoryIntent::StorageStats => "stats".into(),
+            HistoryIntent::ClearCache => "clear".into(),
+            _ => "other".into(),
+        })
+        .collect();
+    assert_eq!(order, ["load 2", "stats", "clear", "stats"]);
 }
 
 #[test]
 fn file_queue_reads_and_reports_missing_files() {
     let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let mut seen = Seen::default();
     let path = std::env::temp_dir().join(format!(
         "engineroom-backend-file-{}-{}.pgn",
         std::process::id(),
@@ -364,51 +961,62 @@ fn file_queue_reads_and_reports_missing_files() {
             .as_nanos()
     ));
     std::fs::write(&path, "1. e4 e5 *").expect("write test PGN");
-    backend.read_file(path.clone()).expect("enqueue read");
-    wait_until(&wake, || !backend.drain_files().is_empty(), "file result");
-    // The result above was consumed by the wait predicate; enqueue the
-    // missing-file read and check its error through a fresh backend read.
+    backend
+        .send(Command::ReadFile(path.clone()))
+        .expect("enqueue read");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| s.files.len() == 1,
+        "file result",
+    );
+    assert_eq!(seen.files[0].as_deref().ok(), Some("1. e4 e5 *"));
     std::fs::remove_file(&path).expect("remove test PGN");
-    backend.read_file(path).expect("enqueue missing read");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let results = backend.drain_files();
-        if let Some(result) = results.into_iter().next() {
-            assert!(result.is_err(), "missing file must fail");
-            break;
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(!remaining.is_zero(), "missing file read timed out");
-        wake.recv_timeout(remaining).expect("missing file wake");
-    }
+    backend
+        .send(Command::ReadFile(path))
+        .expect("enqueue missing read");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| s.files.len() == 2,
+        "missing file",
+    );
+    assert!(matches!(seen.files[1], Err(BackendError::File(_))));
 }
 
 #[test]
 fn play_jobs_publish_unless_cancelled_and_drop_awaits_them() {
     let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let mut seen = Seen::default();
     backend.spawn_play_move(1, |_factory, _cancel| async move { Ok("e2e4".to_string()) });
     backend.spawn_play_move(2, |_factory, cancel| async move {
         cancel.cancelled().await;
         Ok("d2d4".to_string())
     });
-    backend.cancel_play(2);
-    let mut events = Vec::new();
-    wait_until(
+    backend.send(Command::CancelPlay(2)).expect("cancel play");
+    wait_for(
         &wake,
-        || {
-            events.extend(backend.drain_data());
-            events
+        &backend,
+        &mut seen,
+        |s| {
+            s.data
                 .iter()
                 .any(|e| matches!(e, DataEvent::PlayMove(1, Ok(m)) if m == "e2e4"))
         },
         "uncancelled move",
     );
     // Observe all publications, including those in the first drain.
-    let cancelled = lock(&backend.play_tasks).remove(&2).unwrap();
-    backend.runtime.block_on(cancelled.task).unwrap();
-    events.extend(backend.drain_data());
+    let cancelled = lock(&backend.inner.play_tasks)
+        .as_mut()
+        .and_then(|tasks| tasks.remove(&2))
+        .expect("tracked job");
+    backend.block_on(cancelled.task).expect("job finished");
+    seen.pull(&backend);
     assert!(
-        !events
+        !seen
+            .data
             .iter()
             .any(|e| matches!(e, DataEvent::PlayMove(2, _))),
         "cancelled play job must not publish"
@@ -421,28 +1029,36 @@ fn play_jobs_publish_unless_cancelled_and_drop_awaits_them() {
         stopped_job.fetch_add(1, Ordering::SeqCst);
         Ok(Vec::new())
     });
+    let handle = backend.handle();
     drop(backend);
     assert_eq!(
         stopped.load(Ordering::SeqCst),
         1,
         "drop must cancel and await the in-flight play job"
     );
+    handle.spawn_play_move(4, |_factory, _cancel| async move { Ok("e2e4".into()) });
+    assert!(
+        lock(&handle.inner.play_tasks).is_none(),
+        "no job starts after shutdown"
+    );
 }
 
 #[test]
 fn probe_publishes_error_and_duplicate_start_keeps_single_teardown() {
     let (backend, wake) = make_backend(Arc::new(NoEngine), None);
-    backend.start_probe();
-    wait_until(
+    let mut seen = Seen::default();
+    backend.send(Command::StartProbe).expect("probe");
+    wait_for(
         &wake,
-        || {
-            backend
-                .drain_data()
-                .iter()
-                .any(|e| matches!(e, DataEvent::Probe(Err(_))))
-        },
+        &backend,
+        &mut seen,
+        |s| s.data.iter().any(|e| matches!(e, DataEvent::Probe(Err(_)))),
         "probe error",
     );
+    let Some(DataEvent::Probe(Err(BackendError::Review(error)))) = seen.data.first() else {
+        panic!("probe failures stay structured");
+    };
+    assert_eq!(error.code, ReviewErrorCode::EngineSpawn);
 
     let (started_tx, started_rx) = mpsc::channel();
     let stopped = Arc::new(AtomicUsize::new(0));
@@ -453,17 +1069,22 @@ fn probe_publishes_error_and_duplicate_start_keeps_single_teardown() {
         }),
         None,
     );
-    backend.start_probe();
+    backend.send(Command::StartProbe).expect("probe");
     started_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("probe started");
-    backend.start_probe();
+    backend.send(Command::StartProbe).expect("duplicate probe");
+    let handle = backend.handle();
     drop(backend);
     assert_eq!(
         stopped.load(Ordering::SeqCst),
         1,
         "exactly one probe must be cancelled and awaited"
     );
+    assert!(matches!(
+        handle.send(Command::StartProbe),
+        Err(BackendError::Closed)
+    ));
 }
 
 #[test]
