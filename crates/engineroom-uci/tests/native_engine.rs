@@ -145,6 +145,117 @@ async fn blocked_stdin_times_out_and_cancels_without_blocking_runtime() {
     std::fs::remove_file(path).expect("remove fixture");
 }
 
+#[cfg(all(unix, target_os = "linux"))]
+fn process_alive(pid: u32) -> bool {
+    // Um zumbi tem cmdline vazio em /proc: conta como morto.
+    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|bytes| !bytes.is_empty())
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+fn fake_engine_ignoring_stdin(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "engineroom-fake-engine-{tag}-{}-{stamp}",
+        std::process::id()
+    ));
+    let pid_file = path.with_extension("pid");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > '{}'\nexec sleep 60\n",
+            pid_file.display()
+        ),
+    )
+    .expect("write fake engine");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+        .expect("make fake engine executable");
+    (path, pid_file)
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+fn read_pid_file(pid_file: &std::path::Path) -> u32 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(pid_file)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return pid;
+        }
+        assert!(std::time::Instant::now() < deadline, "fake engine pidfile");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+fn assert_process_dies(pid: u32) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while process_alive(pid) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "processo {pid} sobreviveu ao drop"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Reexecuta o spawn em caso de `ETXTBSY` transitório ao executar o
+/// script recém-escrito em paralelo com outros testes.
+#[cfg(all(unix, target_os = "linux"))]
+async fn acquire_fake_engine(
+    factory: &NativeEngineFactory,
+    cancel: &Cancellation,
+) -> Box<dyn EnginePort> {
+    for _ in 0..50 {
+        match factory.acquire(cancel).await {
+            Ok(port) => return port,
+            Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+    panic!("spawn fake engine após tentativas");
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+#[tokio::test]
+async fn dropping_without_shutdown_kills_and_reaps_the_process() {
+    let (path, pid_file) = fake_engine_ignoring_stdin("drop");
+    let factory = NativeEngineFactory::new(path.clone());
+    let (_sender, cancel) = cancel();
+    let port = acquire_fake_engine(&factory, &cancel).await;
+    let pid = read_pid_file(&pid_file);
+    assert!(process_alive(pid), "fake engine should be running");
+    // Sem shutdown(): o Drop mata síncrono e o reaper colhe o processo.
+    drop(port);
+    assert_process_dies(pid);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&pid_file);
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+#[test]
+fn dropping_without_runtime_still_kills_the_process() {
+    let (path, pid_file) = fake_engine_ignoring_stdin("drop-no-runtime");
+    let factory = NativeEngineFactory::new(path.clone());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    let (_sender, cancel) = cancel();
+    let port = runtime.block_on(acquire_fake_engine(&factory, &cancel));
+    let pid = read_pid_file(&pid_file);
+    assert!(process_alive(pid), "fake engine should be running");
+    drop(runtime);
+    // Fora de qualquer runtime: start_kill síncrono no Drop mata o
+    // processo, mesmo sem reaper assíncrono.
+    drop(port);
+    assert_process_dies(pid);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&pid_file);
+}
+
 #[tokio::test]
 #[ignore = "requires ENGINE_ROOM_STOCKFISH pointing to a real Stockfish executable"]
 async fn real_native_stockfish_checkpoint_precedes_completion_and_cancel_releases_lease() {
