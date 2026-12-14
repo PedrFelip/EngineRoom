@@ -624,7 +624,7 @@ pub(crate) enum MoveRow {
 }
 
 impl MoveRow {
-    fn key(self) -> String {
+    pub(crate) fn key(self) -> String {
         match self {
             Self::Branches(root) => format!("branches-{root}"),
             Self::Line { start, .. } => format!("move-row-{}", start + 1),
@@ -696,7 +696,7 @@ pub(super) fn move_list(s: &State, k: &Kit) -> El {
             move |_: &State, i| {
                 Cow::Owned(
                     keys.get(i)
-                        .map_or_else(|| "move-row-stale".into(), |row| row.key()),
+                        .map_or_else(|| format!("move-row-stale-{i}"), |row| row.key()),
                 )
             },
             move |s: &State, i| match rows.get(i) {

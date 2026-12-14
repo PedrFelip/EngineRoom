@@ -76,6 +76,30 @@ class PerfCompareTest(unittest.TestCase):
         self.assertEqual(perf_compare.change(0, 5), "novo")
         self.assertEqual(perf_compare.change(5, 5), "=")
 
+    def test_malformed_base_is_ignored_and_malformed_head_fails(self):
+        head = write(self.dir, "head.jsonl", [timing("a", 100)])
+        bad = [
+            b"[1, 2]\n",
+            b'{"suite": ["x"], "case": "a", "metric": "m", "unit": "us", "kind": "timing", "p50": 1}\n',
+            b'{"suite": "s", "case": "a", "metric": "m", "unit": "us", "kind": "timing", "p50": "1"}\n',
+            b"\xff\xfe\n",
+        ]
+        for number, content in enumerate(bad):
+            path = self.dir / f"bad{number}.jsonl"
+            path.write_bytes(content)
+            out = self.dir / "report.md"
+            self.assertEqual(perf_compare.main(["--base", str(path), "--head", str(head), "--output", str(out)]), 0)
+            self.assertIn("só o PR foi medido", out.read_text(encoding="utf-8"))
+            self.assertEqual(perf_compare.main(["--head", str(path)]), 1)
+
+    def test_unit_change_makes_the_base_incomparable_and_runs_are_shown(self):
+        old = dict(timing("a", 100), unit="ns")
+        base = write(self.dir, "base.jsonl", [old, old])
+        head = write(self.dir, "head.jsonl", [timing("a", 100)] * 3)
+        text = perf_compare.render(perf_compare.load(base), perf_compare.load(head), "b", "h")
+        self.assertNotIn("| = |", text)
+        self.assertIn("Rodadas por caso: base 2 · PR 3", text)
+
 
 if __name__ == "__main__":
     unittest.main()

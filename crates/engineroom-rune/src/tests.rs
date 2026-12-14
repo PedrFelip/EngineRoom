@@ -2076,21 +2076,72 @@ fn long_move_list_builds_a_window_and_reveals_the_current_move() {
 
 #[test]
 fn move_rows_cover_every_ply_once_around_branches() {
-    let mut state = State::fixture();
-    state.go_to(3);
-    state.explore_candidate();
-    let rows = crate::components::review::move_rows(&state);
-    let mut covered = Vec::new();
-    for row in &rows {
-        if let crate::components::review::MoveRow::Line { start, len, .. } = *row {
-            covered.extend(start + 1..=start + len);
+    let end = State::fixture().game().moves.len();
+    // A branch at the start, after a white move (splitting its row), after a
+    // black move and at the last move.
+    for roots in [vec![0], vec![3], vec![4], vec![end], vec![0, 3, 4, end]] {
+        let mut state = State::fixture();
+        for &root in &roots {
+            state.go_to(root);
+            state.explore_candidate();
+        }
+        let rows = crate::components::review::move_rows(&state);
+        let mut covered = Vec::new();
+        for row in &rows {
+            if let crate::components::review::MoveRow::Line { start, len, .. } = *row {
+                covered.extend(start + 1..=start + len);
+            }
+        }
+        assert_eq!(covered, (1..=end).collect::<Vec<_>>(), "{roots:?}");
+        let mut keys: Vec<_> = rows.iter().map(|row| row.key()).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), rows.len(), "unique row keys for {roots:?}");
+        for i in 0..state.variations().len() {
+            let branch =
+                crate::components::review::MoveRow::Branches(state.variations()[i].root_ply);
+            assert!(rows.contains(&branch), "{roots:?}");
+        }
+        for ply in 1..=end {
+            let key = crate::components::review::move_row_key(&state, ply).expect("row");
+            assert!(key.starts_with("move-row-"));
         }
     }
-    assert_eq!(covered, (1..=state.game().moves.len()).collect::<Vec<_>>());
-    let root = state.variations()[0].root_ply;
-    assert!(rows.contains(&crate::components::review::MoveRow::Branches(root)));
-    for ply in 1..=state.game().moves.len() {
-        let key = crate::components::review::move_row_key(&state, ply).expect("row");
-        assert!(key.starts_with("move-row-"));
+}
+
+#[test]
+fn entering_a_variation_late_in_a_long_game_reveals_its_move() {
+    let mut rt = runtime();
+    rt.state = State::fixture_with(&fixtures::long_pgn(480));
+    rt.state.page = Page::Review;
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
     }
+    rt.state.go_to(400);
+    rt.state.explore_candidate();
+    rt.invalidate();
+    // A keyboard step inside the variation runs the reveal from the top of the list.
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Right,
+        mods: Default::default(),
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (i, cursor) = rt
+        .state
+        .data()
+        .visible_variation_cursor()
+        .expect("still inside the variation");
+    let key = format!("variation-{i}-move-{cursor}");
+    let viewport = rt.presented("move-list").expect("move list").0;
+    let cell = rt
+        .presented(&key)
+        .unwrap_or_else(|| panic!("{key} is built"))
+        .0;
+    assert!(
+        cell[1] >= viewport[1] - 1.0 && cell[1] + cell[3] <= viewport[1] + viewport[3] + 1.0,
+        "{key} {cell:?} lies within the move list {viewport:?}"
+    );
 }

@@ -289,8 +289,9 @@ mod linux {
                 "the engine must perform real work, not a stub reply"
             );
         }
-        // Shutdown latency of a real process: `shutdown()` returns after the
-        // child exited and was reaped. Reported, never asserted against a limit.
+        // Shutdown latency of a real process: `shutdown()` normally returns
+        // after the child exited and was reaped (past its internal timeout it
+        // returns and a detached reaper finishes). Reported, never asserted.
         let report = engineroom_metrics::Report::from_env("stockfish");
         let mut shutdowns = engineroom_metrics::Samples::with_capacity(ports.len());
         for port in &mut ports {

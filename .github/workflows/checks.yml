@@ -57,9 +57,11 @@ jobs:
 
   perf:
     name: Performance metrics
-    # Only pull requests have a base to compare with.
+    # Only pull_request events pass a base; push, manual dispatch and release
+    # runs skip this job.
     if: inputs.base_ref != ''
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,9 +83,13 @@ jobs:
         if: inputs.base_ref != ''
         env:
           BASE: ${{ inputs.base_ref }}
+        # Preparing the base never fails the job: without it only the PR is measured.
         run: |
-          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
-          if [ -x "$RUNNER_TEMP/base/scripts/perf-metrics.sh" ]; then
+          if ! [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning::base_ref não é um SHA completo; só o PR será medido."
+          elif ! git worktree add --detach "$RUNNER_TEMP/base" "$BASE"; then
+            echo "::warning::Não foi possível preparar a base $BASE; só o PR será medido."
+          elif [ -x "$RUNNER_TEMP/base/scripts/perf-metrics.sh" ]; then
             echo "harness=true" >>"$GITHUB_OUTPUT"
           else
             echo "A base $BASE não tem o harness de métricas; só o PR será medido."

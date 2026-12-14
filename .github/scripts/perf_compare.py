@@ -36,18 +36,27 @@ def load(path: Path) -> dict[tuple[str, str, str], dict]:
     if not path.is_file():
         raise MetricsError(f"{path}: arquivo inexistente")
     runs: dict[tuple[str, str, str], list[dict]] = {}
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise MetricsError(f"{path}: ilegível ({error})") from error
+    for number, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
         try:
             record = json.loads(line)
         except json.JSONDecodeError as error:
             raise MetricsError(f"{path}:{number}: JSON inválido ({error})") from error
-        missing = [field for field in REQUIRED if field not in record]
+        if not isinstance(record, dict):
+            raise MetricsError(f"{path}:{number}: registro não é um objeto")
+        missing = [field for field in REQUIRED if not isinstance(record.get(field), str)]
         if missing or record["kind"] not in KINDS:
             raise MetricsError(f"{path}:{number}: registro incompleto {missing or record['kind']}")
-        if not any(field in record for field in FIELDS):
+        values = [record[field] for field in FIELDS if field in record]
+        if not values:
             raise MetricsError(f"{path}:{number}: registro sem valores")
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in values):
+            raise MetricsError(f"{path}:{number}: valor não numérico")
         key = (record["suite"], record["case"], record["metric"])
         runs.setdefault(key, []).append(record)
     if not runs:
@@ -96,20 +105,33 @@ def headline(record: dict) -> list[str]:
     return ["p50", "p95", "p99"]
 
 
+def runs(metrics: dict | None, side: str) -> str:
+    if not metrics:
+        return ""
+    counts = sorted({r["runs"] for r in metrics.values()})
+    shown = str(counts[0]) if len(counts) == 1 else f"{counts[0]}–{counts[-1]}"
+    return f"{side} {shown} · "
+
+
 def render(base: dict | None, head: dict, base_label: str, head_label: str) -> str:
     lines = [
         "## Métricas de desempenho (base × PR)",
         "",
         f"Base: `{base_label}` · PR: `{head_label}`. Sem limiares: tempos variam com o runner "
-        "e são informativos; contagens são determinísticas e uma diferença nelas indica "
-        "mudança de trabalho, não ruído.",
+        "e são informativos; contagens são quase determinísticas, então uma diferença "
+        "grande nelas indica mudança de trabalho (poucos bytes podem ser jitter do alocador).",
         "",
     ]
     if base is None:
-        lines += ["A base não tem o harness de métricas: só o PR foi medido.", ""]
+        lines += [
+            "Sem métricas válidas da base (ela não tem o harness ou a execução falhou; "
+            "veja os avisos do job): só o PR foi medido.",
+            "",
+        ]
+    lines += [f"Rodadas por caso: {runs(base, 'base')}{runs(head, 'PR')}".rstrip(" ·"), ""]
     sections = {
         "timing": "Tempos (informativo)",
-        "count": "Contagens determinísticas",
+        "count": "Contagens (quase determinísticas)",
         "memory": "Memória",
         "scheduling": "Filas e escalonamento (informativo)",
     }
@@ -122,6 +144,9 @@ def render(base: dict | None, head: dict, base_label: str, head_label: str) -> s
         for key in keys:
             record = head[key]
             previous = base.get(key) if base else None
+            if previous and (previous["unit"], previous["kind"]) != (record["unit"], record["kind"]):
+                # A unit or kind change makes the base incomparable for this key.
+                previous = None
             for field in headline(record):
                 before = previous.get(field) if previous else None
                 after = record.get(field)
@@ -138,7 +163,7 @@ def render(base: dict | None, head: dict, base_label: str, head_label: str) -> s
         if gone:
             lines += ["### Casos ausentes no PR", ""] + [f"- {' · '.join(key)}" for key in gone] + [""]
     if base is not None:
-        summary = f"{len(changed)} métrica(s) de contagem mudaram" if changed else "Nenhuma contagem determinística mudou"
+        summary = f"{len(changed)} métrica(s) de contagem mudaram" if changed else "Nenhuma contagem mudou"
         lines.insert(4, f"**{summary}.**\n")
     return "\n".join(lines)
 

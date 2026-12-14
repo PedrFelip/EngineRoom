@@ -2,15 +2,16 @@
 
 Harnesses reproduzíveis, opt-in (`#[ignore]`), que medem o custo de cada frame
 das telas de histórico, resumo, gráfico e lista de lances, a ocupação das filas
-do backend e a latência de cancelamento, fechamento e encerramento. A CI compara
-a base com o PR sem limiares de aprovação.
+do backend e a latência de cancelamento, fechamento e encerramento. Em eventos
+`pull_request`, a CI compara a base com o PR sem limiares de aprovação. Push,
+disparo manual e release não rodam essa comparação.
 
 ## O que é medido
 
 | Suíte | Onde | Casos |
 | --- | --- | --- |
 | `render` | [`render_metrics.rs`](../crates/engineroom-rune/src/render_metrics.rs) | Navegação pelo teclado em partidas de 80, 240 e 480 meios-lances nas abas Lances e Resumo; reconstrução completa da revisão; histórico com 50, 200 e 1000 entradas, reconstruído e filtrado tecla a tecla |
-| `runtime` | [`queue/metrics.rs`](../crates/engineroom-backend/src/runtime/queue/metrics.rs) | Cancelamento de uma busca ao vivo, fechamento ocioso e com busca, encerramento com 8 sessões buscando, profundidade da fila de sessões e eventos por `drain` com 8 janelas navegando |
+| `runtime` | [`queue/metrics.rs`](../crates/engineroom-backend/src/runtime/queue/metrics.rs) | Cancelamento de uma busca ao vivo (até o descarte da leitura pendente do motor), fechamento logo após o cancelamento e com busca ativa, encerramento com 8 sessões buscando, profundidade da fila de sessões e eventos por `drain` com 8 janelas navegando |
 | `stockfish` | [`real_process_lifecycle.rs`](../crates/engineroom-uci/tests/real_process_lifecycle.rs) | Encerramento de processos reais, cancelamento de `go movetime` e encerramento após o cancelamento (só com `ENGINE_ROOM_STOCKFISH`) |
 
 Cada frame do harness de renderização roda o `Runtime` real do Rune em modo
@@ -54,9 +55,12 @@ As repetições de uma chave são reduzidas à mediana de cada campo. No job
 `Performance metrics` de [`checks.yml`](../.github/workflows/checks.yml), a base
 e o PR compartilham `target/` e as rodadas se alternam (PR, base, PR, base…),
 para que a deriva do runner afete os dois lados. O relatório vai para o resumo
-do job e para o artefato `perf-metrics`. Ele **nunca reprova por números**. O
-job falha só quando o harness do PR quebra (pânico, asserção ou arquivo vazio ou
-malformado). Uma base sem harness é informada e apenas o PR é medido.
+do job e para o artefato `perf-metrics`, com o número de rodadas de cada lado.
+Ele **nunca reprova por números**. O job falha só quando o harness do PR quebra
+(pânico, asserção, suíte sem registros ou arquivo vazio ou malformado). Se a
+base não tem harness, não pode ser preparada ou falha, isso vira aviso e apenas
+o PR é medido. Enquanto `develop` não tiver o harness, será esse o caso; a
+tabela abaixo veio de uma cópia de `develop` com o harness aplicado por cima.
 
 ## Resultados (base = `develop` com o harness, 3 rodadas intercaladas)
 
@@ -88,7 +92,9 @@ substitui a anterior), sem nenhum `Busy`.
 - **Histórico virtualizado** (`virtual_rows`). Cada entrada tem cerca de 28
   elementos e o histórico cresce em páginas de 100. Com 200 entradas, um frame
   já passava de 16 ms. Agora só as linhas perto da viewport são construídas, e
-  o custo deixa de depender do total carregado.
+  o número de elementos deixa de depender do total carregado. As alocações
+  ainda crescem pouco (1 815 → 2 769 de 50 para 1000 entradas), pela filtragem
+  e pela lista de índices.
 - **Lista de lances virtualizada.** As linhas (até dois lances ou um bloco de
   variações) são calculadas numa passada, num buffer contíguo. A revelação do
   lance atual rola até a chave da linha, o que também monta uma linha ainda não
@@ -111,5 +117,10 @@ substitui a anterior), sem nenhum `Busy`.
   de tela veem as linhas montadas (a viewport e até duas viewports de cada lado).
 - Os tempos headless não incluem GPU nem apresentação. `frame_time` mede o lado
   CPU do frame.
+- O frame medido não inclui o handler que muda o estado (tecla, filtro). Mover
+  trabalho da `view` para o handler reduziria os números sem melhorar a
+  latência real.
+- A profundidade da fila é amostrada depois de cada envio e conta só a mailbox
+  da sessão: mostra que a navegação substitui intenções, não um pico exato.
 - A latência `runtime` não inclui o fim de um processo real. A suíte `stockfish`
   cobre isso, mas exige o binário e não roda no job de comparação.

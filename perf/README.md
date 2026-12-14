@@ -175,9 +175,11 @@ branches.
 - A engine falsa exercita o transporte UCI e o pipeline, não a busca do
   Stockfish; o bench real cobre isso, mas exige o sidecar. Ele usa `cd
   experimental && …`, então o custo do shell entra na medição.
-- Não foi adicionado job de CI nem mudança em `.github/workflows/checks.yml`:
-  a integração permanece opt-in, como os testes `#[ignore]` de
-  [`perf_headless.rs`](../crates/engineroom-rune/src/perf_headless.rs).
+- Os benches do Strobe não rodam na CI: a integração permanece opt-in, como os
+  testes `#[ignore]` de
+  [`perf_headless.rs`](../crates/engineroom-rune/src/perf_headless.rs). Só os
+  harnesses de [`render-metrics.md`](render-metrics.md) têm job próprio
+  (`Performance metrics`), e ele é informativo.
 
 ## Ramificação e consulta de candidatos
 

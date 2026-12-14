@@ -11,9 +11,9 @@
 //! - [`Report`]: linhas JSON (`ENGINE_ROOM_METRICS_OUT`) que
 //!   `scripts/perf_compare.py` compara entre a base e o PR.
 //!
-//! Tempos são informativos (variam com a máquina); contagens são
-//! determinísticas para o mesmo código e entrada. Nenhum dos dois vira
-//! limiar de aprovação.
+//! Tempos são informativos (variam com a máquina); contagens são quase
+//! determinísticas para o mesmo código e entrada (variações de poucos bytes
+//! entre rodadas). Nenhum dos dois vira limiar de aprovação.
 pub mod alloc;
 mod report;
 mod samples;

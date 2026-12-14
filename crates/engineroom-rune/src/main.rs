@@ -699,7 +699,11 @@ fn spec() -> AppSpec<State> {
                 && s.history.confirm_delete.is_some()
                 && matches!(key.key, rune::Key::Escape)
             {
+                let target = s.history.confirm_delete;
                 s.cancel_history_delete();
+                if let Some(id) = target.filter(|_| s.history.confirm_delete.is_none()) {
+                    components::history::reveal_entry(id, tx);
+                }
                 return true;
             }
             // Control is literal on every platform; cmd is also set with it on Linux/Windows.

@@ -7,6 +7,12 @@
 //! the backend's own path up to the engine port, not process exit (the real
 //! process gate is `engineroom-uci`'s `real_process_lifecycle`).
 //!
+//! Endpoints: `live-cancel` stops when the pending engine read is dropped,
+//! before the session discards its pipeline and shuts the port down;
+//! `close-after-cancel` is the close sent right after that, so it also covers
+//! the rest of the cancellation; `close-searching` and `shutdown-*` end at
+//! the backend's `Closed`/shutdown acknowledgement.
+//!
 //! ```sh
 //! ENGINE_ROOM_METRICS_OUT=metrics.jsonl cargo test --release --locked \
 //!   -p engineroom-backend runtime_metrics -- --ignored --test-threads=1
@@ -327,7 +333,7 @@ fn runtime_metrics_cancel_close_and_shutdown() {
     let report = Report::from_env("runtime");
     let mut harness = Harness::new();
     let mut cancel = Samples::with_capacity(ROUNDS);
-    let mut close_idle = Samples::with_capacity(ROUNDS);
+    let mut close_after_cancel = Samples::with_capacity(ROUNDS);
     let mut close_busy = Samples::with_capacity(ROUNDS);
     for round in 0..ROUNDS {
         // Cancellation of an in-flight live search, up to the abandoned read.
@@ -345,7 +351,7 @@ fn runtime_metrics_cancel_close_and_shutdown() {
             _ => None,
         });
         cancel.push(micros(at.saturating_duration_since(start)));
-        close_idle.push(micros(harness.close(&id)));
+        close_after_cancel.push(micros(harness.close(&id)));
         harness.drain_signals();
 
         // Closing a session whose search is still running.
@@ -364,11 +370,11 @@ fn runtime_metrics_cancel_close_and_shutdown() {
         &cancel.summary(),
     );
     report.summary(
-        "close-idle",
+        "close-after-cancel",
         "latency",
         "us",
         Kind::Timing,
-        &close_idle.summary(),
+        &close_after_cancel.summary(),
     );
     report.summary(
         "close-searching",

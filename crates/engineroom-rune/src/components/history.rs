@@ -9,7 +9,7 @@ use crate::{
 };
 use engineroom_backend::db::games::GameSummary;
 use rune::{El, GrowthSpec, col, el, row};
-use std::{borrow::Cow, rc::Rc};
+use std::rc::Rc;
 
 /// Estimated height of an unvisited entry; measured rows keep their own.
 const ENTRY_HEIGHT: f32 = 214.0;
@@ -102,7 +102,10 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                         .key("history-delete-cancel")
                         .autofocus()
                         .disabled(s.history.delete_pending)
-                        .on_press(State::cancel_history_delete),
+                        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                            s.cancel_history_delete();
+                            reveal_entry(id, tx);
+                        }),
                 )
                 .child(
                     ui::danger_button(
@@ -198,9 +201,11 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     move |s: &State, i| {
                         keys.get(i)
                             .and_then(|&index| s.history.items.get(index))
-                            .map_or(Cow::Borrowed("history-entry-stale"), |game| {
-                                Cow::Owned(format!("history-entry-{}", game.id))
-                            })
+                            .map_or_else(
+                                || format!("history-entry-stale-{i}"),
+                                |game| format!("history-entry-{}", game.id),
+                            )
+                            .into()
                     },
                     move |s: &State, i| {
                         filtered
@@ -329,6 +334,14 @@ fn entry(s: &State, game: &GameSummary, k: &Kit) -> El {
                 ),
         );
     ui::group(entry, k)
+}
+
+/// Returns focus to entry `id`'s delete button as its confirmation closes. The
+/// virtual list may have released the entry while the page showed the
+/// confirmation, so it is scrolled back and focused once it mounts again.
+pub(crate) fn reveal_entry(id: i64, tx: &mut rune::Tx) {
+    tx.scroll_into_view(format!("history-entry-{id}"));
+    tx.focus_when_shown(format!("delete-{id}"), true);
 }
 
 fn accuracy(label: &str, value: f64, white: bool, k: &Kit) -> El {
@@ -479,7 +492,7 @@ mod tests {
     #[test]
     fn long_history_builds_a_window_and_scrolls_to_every_entry() {
         use crate::{spec, state::Page};
-        use rune::Env;
+        use rune::{Env, Key, KeyEvent};
 
         let mut rt = rune::App::new(spec()).headless_runtime(
             (1220.0, 900.0),
@@ -550,6 +563,59 @@ mod tests {
             "scrolled-out entries are released"
         );
         assert!(built(&rt) < 40);
+        // The last entry is on screen, not only built in the overscan.
+        let visible = |rt: &rune::Runtime<crate::state::State>, key: &str| {
+            rt.presented(key)
+                .is_some_and(|(r, ..)| r[1] >= 0.0 && r[1] + r[3] <= 900.0)
+        };
+        for _ in 0..40 {
+            if visible(&rt, "delete-300") {
+                break;
+            }
+            rt.wheel(600.0, 500.0, -400.0);
+            for _ in 0..4 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        assert!(
+            visible(&rt, "delete-300"),
+            "the last entry scrolls into view"
+        );
+        // Cancelling a delete returns focus to its entry, even though the
+        // confirmation scrolled the page away from the virtual window.
+        let tap = |rt: &mut rune::Runtime<crate::state::State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is built"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        tap(&mut rt, "delete-300");
+        assert_eq!(rt.state.history.confirm_delete, Some(300));
+        tap(&mut rt, "history-delete-cancel");
+        assert_eq!(rt.state.history.confirm_delete, None);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("delete-300")),
+            "focus returns to the entry's delete button"
+        );
+        tap(&mut rt, "delete-300");
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Default::default(),
+        });
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.history.confirm_delete, None);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("delete-300")),
+            "escape also returns focus to the entry"
+        );
         // Filtering keeps the window over the matching entries only.
         rt.state.history.filter.replace_text("branco 150");
         rt.invalidate();

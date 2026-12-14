@@ -80,6 +80,8 @@ impl Case {
     }
 
     fn finish(self, rt: &Runtime<State>) {
+        // Read the peak before the summaries below allocate.
+        let peak = alloc::peak_bytes();
         let report = Report::from_env("render");
         let counted = alloc::installed();
         report.summary(
@@ -109,7 +111,7 @@ impl Case {
                 "peak_live_growth",
                 "bytes",
                 Kind::Memory,
-                alloc::peak_bytes().saturating_sub(self.live_before) as u64,
+                peak.saturating_sub(self.live_before) as u64,
             );
         }
         report.value(
