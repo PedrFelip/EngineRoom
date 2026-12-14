@@ -1625,3 +1625,17 @@ fn drop_with_stuck_blocking_export_respects_the_grace_deadline() {
         Err(BackendError::Closed)
     ));
 }
+
+#[test]
+fn drop_bounds_an_engine_job_that_ignores_cancellation() {
+    let (backend, _wake) = make_backend(Arc::new(NoEngine), None);
+    backend.spawn_play_move(1, |_factory, _cancel| std::future::pending());
+    let started = std::time::Instant::now();
+    drop(backend);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= ENGINE_SHUTDOWN_GRACE.saturating_sub(Duration::from_secs(1))
+            && elapsed < ENGINE_SHUTDOWN_GRACE + Duration::from_secs(3),
+        "o encerramento deve esperar o motor só até o prazo: {elapsed:?}"
+    );
+}

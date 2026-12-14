@@ -92,6 +92,12 @@ pub const EXPORT_CAPACITY: usize = 2;
 /// to the runtime's own shutdown timeout. Engine teardown (sessions,
 /// play and probe ports) is still awaited to completion.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+/// Upper bound for engine teardown (play/probe jobs and the session actor)
+/// during shutdown. Engine teardown is normally awaited well within it;
+/// past it, the runtime shutdown drops the remaining tasks and each engine
+/// process is killed synchronously by its port's `Drop`, so closing the
+/// app never hangs and never leaves an orphan process.
+pub const ENGINE_SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
 
 enum ImportIntent {
     Search(imports::SearchRequest),
@@ -821,13 +827,10 @@ async fn export_actor(inner: Arc<Inner>) {
                         .await;
                         let cancelled = cancel.check().is_err();
                         let result = match blocking {
-                            Ok(Ok(path)) => {
-                                if cancelled {
-                                    Err(BackendError::Cancelled)
-                                } else {
-                                    Ok(path)
-                                }
-                            }
+                            // A successful persist is the commit point: the
+                            // file was written, so report it even when a
+                            // cancellation arrived meanwhile.
+                            Ok(Ok(path)) => Ok(path),
                             Ok(Err(ExportOutcome::Cancelled)) => Err(BackendError::Cancelled),
                             Ok(Err(ExportOutcome::Failed(error))) => {
                                 if cancelled {
@@ -1171,7 +1174,9 @@ impl SessionActor {
 impl Drop for Backend {
     fn drop(&mut self) {
         let inner = &self.handle.inner;
-        let deadline = Instant::now() + SHUTDOWN_GRACE;
+        let started = Instant::now();
+        let deadline = started + SHUTDOWN_GRACE;
+        let engine_deadline = started + ENGINE_SHUTDOWN_GRACE;
         // 1. Sinalizar todos os cancelamentos primeiro.
         let probe = inner.probe_tasks.begin_shutdown();
         let play = inner.play_tasks.begin_shutdown();
@@ -1182,9 +1187,12 @@ impl Drop for Backend {
         let Some(runtime) = self.runtime.take() else {
             return;
         };
-        // 2. Aguardar em paralelo: tarefas de motor (partida/sonda) até o
-        // fim — o lease só é liberado após o teardown — e exportações
-        // dentro do prazo global para trabalho não-motor.
+        // 2. Aguardar em paralelo: tarefas de motor (partida/sonda) até
+        // `ENGINE_SHUTDOWN_GRACE` — o lease só é liberado após o teardown —
+        // e exportações dentro do prazo global para trabalho não-motor.
+        // Tarefas que estourarem o prazo são descartadas pelo
+        // `shutdown_timeout` final; o `Drop` de cada porta mata o processo
+        // de forma síncrona, sem deixar órfãos.
         runtime.block_on(async move {
             let engine = async move {
                 for task in probe.into_iter().chain(play) {
@@ -1196,12 +1204,15 @@ impl Drop for Backend {
                     task.await_task().await;
                 }
             };
-            let _ = tokio::join!(engine, tokio::time::timeout(SHUTDOWN_GRACE, export_tasks));
+            let _ = tokio::join!(
+                tokio::time::timeout(ENGINE_SHUTDOWN_GRACE, engine),
+                tokio::time::timeout(SHUTDOWN_GRACE, export_tasks)
+            );
         });
         // 3. Fechar as mailboxes na ordem importações/exportações/arquivos/
         // histórico/sessões, aguardando cada ator. Atores não-motor
         // respeitam o restante do prazo global; o ator de sessões (o
-        // teardown do motor) é sempre aguardado por completo.
+        // teardown do motor) respeita `ENGINE_SHUTDOWN_GRACE`.
         let mut actors = std::mem::take(&mut self.actors).into_iter();
         let mailboxes: [&dyn Fn(); 5] = [
             &|| inner.imports.close(),
@@ -1213,16 +1224,17 @@ impl Drop for Backend {
         for (index, close) in mailboxes.into_iter().enumerate() {
             close();
             if let Some(actor) = actors.next() {
-                if index == mailboxes.len() - 1 {
-                    let _ = runtime.block_on(actor);
+                let remaining = if index == mailboxes.len() - 1 {
+                    engine_deadline
                 } else {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    // O prazo é criado dentro do bloco: `tokio::time`
-                    // exige o contexto do runtime ao construir o futuro.
-                    runtime.block_on(async move {
-                        let _ = tokio::time::timeout(remaining, actor).await;
-                    });
+                    deadline
                 }
+                .saturating_duration_since(Instant::now());
+                // O prazo é criado dentro do bloco: `tokio::time` exige o
+                // contexto do runtime ao construir o futuro.
+                runtime.block_on(async move {
+                    let _ = tokio::time::timeout(remaining, actor).await;
+                });
             }
         }
         // 4. Encerrar o runtime explicitamente dentro do prazo restante:

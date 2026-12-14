@@ -13,6 +13,9 @@ use tokio::{
 /// Prazo do `wait()` no encerramento explícito: ao estourar, o processo já
 /// recebeu `start_kill` e um reaper destacado retém o permit até colhê-lo.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+/// Polling limitado para colher, sem runtime, um processo já morto no `Drop`.
+const DROP_REAP_POLLS: u32 = 100;
+const DROP_REAP_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Factory bound to a shell-resolved executable path and one shared lease.
 #[derive(Clone)]
@@ -174,9 +177,16 @@ impl Drop for NativeEngine {
                     });
                 }
                 Err(_) => {
-                    // Sem runtime não há como aguardar: tenta colher já e
-                    // libera o permit; o `kill_on_drop` é o backstop.
-                    let _ = child.try_wait();
+                    // Sem runtime não há `wait` assíncrono: colhe o processo
+                    // morto por polling limitado (SIGKILL encerra em
+                    // milissegundos) antes de liberar o permit; o
+                    // `kill_on_drop` continua como backstop.
+                    for _ in 0..DROP_REAP_POLLS {
+                        if !matches!(child.try_wait(), Ok(None)) {
+                            break;
+                        }
+                        std::thread::sleep(DROP_REAP_INTERVAL);
+                    }
                     drop(permit);
                 }
             }
