@@ -1,4 +1,4 @@
-//! Non-blocking native PGN selection, with results delivered to the UI thread.
+//! Non-blocking native PGN open/save dialogs, with results delivered to the UI thread.
 
 use std::{
     fmt,
@@ -61,6 +61,23 @@ impl FileDialog {
                 Ok(rfd::AsyncFileDialog::new()
                     .add_filter("Chess games", &["pgn", "txt"])
                     .pick_file()
+                    .await
+                    .map(|file| file.path().to_owned()))
+            })
+        })
+    }
+
+    /// Starts a worker whose requests ask where to save an annotated PGN.
+    ///
+    /// # Errors
+    /// Returns an error if the worker thread cannot be started.
+    pub fn save_pgn(wake: impl Fn() + Send + Sync + 'static) -> io::Result<Self> {
+        Self::with_picker(wake, || {
+            Box::pin(async {
+                Ok(rfd::AsyncFileDialog::new()
+                    .add_filter("PGN", &["pgn"])
+                    .set_file_name("revisao-anotada.pgn")
+                    .save_file()
                     .await
                     .map(|file| file.path().to_owned()))
             })

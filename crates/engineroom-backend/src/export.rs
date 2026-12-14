@@ -72,7 +72,7 @@ impl std::fmt::Display for ExportError {
         match self {
             Self::InvalidPgn(message) => write!(f, "PGN inválido: {message}"),
             Self::ReviewMismatch => f.write_str("A análise não corresponde à partida."),
-            Self::Io { message, .. } => write!(f, "Não foi possível salvar o PGN: {message}"),
+            Self::Io { message, .. } => f.write_str(message),
         }
     }
 }

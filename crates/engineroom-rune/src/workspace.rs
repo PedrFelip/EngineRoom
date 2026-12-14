@@ -733,6 +733,7 @@ impl State {
             let _ = bridge.send(crate::bridge::Command::CloseReview { id });
         }
         self.forget_session_order(crate::session_style::SessionKey::Review(key));
+        self.forget_export(key);
         self.workspace.remove(index);
         if active && original_page != Page::Review {
             self.workspace.draft = ReviewData::default();

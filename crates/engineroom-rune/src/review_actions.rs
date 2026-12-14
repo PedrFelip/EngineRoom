@@ -101,22 +101,20 @@ impl State {
         self.data().real_result.is_some() && self.workspace.active.is_some()
     }
     pub fn export_busy(&self) -> bool {
-        self.export_pending.is_some()
+        self.export.busy()
     }
     pub fn export_in_progress(&self) -> bool {
-        self.export_busy() && self.export_pending == self.workspace.active
+        self.export_busy() && self.export.pending_key() == self.workspace.active
     }
     pub fn export_outcome(&self) -> Option<&Result<(), String>> {
-        let (key, outcome) = self.export_outcome.as_ref()?;
-        (Some(*key) == self.workspace.active).then_some(outcome)
+        self.export.outcome_for(self.workspace.active)
     }
+    /// Asks where to save the active review's annotated PGN. The native
+    /// dialog stays here; generation and writing run as a backend task.
     pub fn export_pgn(&mut self) {
-        if self.export_busy() {
+        if self.export_busy() || self.bridge.is_none() {
             return;
         }
-        let Some(bridge) = self.bridge.as_ref() else {
-            return;
-        };
         let Some(review) = self.data().real_result.clone() else {
             return;
         };
@@ -128,9 +126,67 @@ impl State {
         else {
             return;
         };
-        self.export_pending = Some(entry.key);
-        self.export_outcome = None;
-        bridge.export_pgn(entry.config.pgn.clone(), review);
+        let key = entry.key;
+        let snapshot = crate::features::export::Snapshot {
+            pgn: entry.config.pgn.clone(),
+            review: Box::new(review),
+        };
+        if self.export.dialog.is_none()
+            && let Some(wake) = &self.startup.wake
+        {
+            let wake = wake.clone();
+            match crate::file_dialog::FileDialog::save_pgn(move || wake()) {
+                Ok(dialog) => self.export.dialog = Some(dialog),
+                Err(error) => {
+                    self.export.begin(key, snapshot);
+                    self.apply_export_pick(Err(crate::file_dialog::DialogError::new(
+                        error.to_string(),
+                    )));
+                    return;
+                }
+            }
+        }
+        let Some(dialog) = &self.export.dialog else {
+            return;
+        };
+        if let Err(error) = dialog.request() {
+            self.export.begin(key, snapshot);
+            self.apply_export_pick(Err(error));
+            return;
+        }
+        self.export.begin(key, snapshot);
+    }
+    /// A finished save dialog: a chosen path is submitted to the backend.
+    pub(super) fn apply_export_pick(
+        &mut self,
+        result: Result<Option<std::path::PathBuf>, crate::file_dialog::DialogError>,
+    ) {
+        let Some((request_id, path, snapshot)) =
+            self.export.picked(result.map_err(|error| error.to_string()))
+        else {
+            return;
+        };
+        let sent = match &self.bridge {
+            Some(bridge) => bridge.send(Command::ExportPgn {
+                request_id,
+                path,
+                pgn: snapshot.pgn,
+                review: snapshot.review,
+            }),
+            None => Err(BackendError::Closed),
+        };
+        if let Err(error) = sent {
+            self.export.rejected(request_id, error.to_string());
+        }
+    }
+    /// Drops the export owned by a closing review, cancelling its backend
+    /// task if it was already submitted.
+    pub(super) fn forget_export(&mut self, key: u64) {
+        if let Some(request_id) = self.export.forget(key)
+            && let Some(bridge) = &self.bridge
+        {
+            let _ = bridge.send(Command::CancelExport { request_id });
+        }
     }
     pub(super) fn sync_live(&mut self) {
         self.sync_live_with(Bridge::send);

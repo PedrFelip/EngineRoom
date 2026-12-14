@@ -167,8 +167,8 @@ pub struct State {
     /// parse failures before registration). Per-review errors live in the
     /// entry's `ReviewData::bridge_error`; see `review_error`.
     pub bridge_error: Option<String>,
-    export_pending: Option<u64>,
-    export_outcome: Option<(u64, Result<(), String>)>,
+    /// Annotated PGN export: save dialog and the backend request in flight.
+    pub(crate) export: crate::features::export::ExportState,
     pub page: Page,
     pub previous_page: Page,
     pub section: SettingsSection,
@@ -193,8 +193,7 @@ impl Default for State {
             avatars: None,
             bridge: None,
             bridge_error: None,
-            export_pending: None,
-            export_outcome: None,
+            export: Default::default(),
             page: Page::Home,
             previous_page: Page::Home,
             section: SettingsSection::Preferences,
@@ -489,6 +488,11 @@ impl State {
             .dialog
             .as_ref()
             .map_or_else(Vec::new, |dialog| dialog.drain());
+        let saves = self
+            .export
+            .dialog
+            .as_ref()
+            .map_or_else(Vec::new, |dialog| dialog.drain());
         let mut changed = preferences_changed | avatars_changed;
         // The backend drains imports, data and files before lifecycle and
         // review events; file picks keep their place after file reads.
@@ -513,6 +517,10 @@ impl State {
             self.apply_file_pick(result);
             changed = true;
         }
+        for result in saves {
+            self.apply_export_pick(result);
+            changed = true;
+        }
         // Direct routing: every event goes straight to the entry that owns
         // its session, active or background, with no state swapping.
         for event in lifecycle {
@@ -530,13 +538,9 @@ impl State {
         use crate::bridge::{BackendError, DataEvent};
         let message = |error: BackendError| error.to_string();
         match event {
-            DataEvent::PgnExport(result) => {
-                if let Some(key) = self.export_pending.take() {
-                    self.export_outcome = result
-                        .map_err(message)
-                        .transpose()
-                        .map(|outcome| (key, outcome));
-                }
+            DataEvent::PgnExport { request_id, result } => {
+                self.export
+                    .finish(request_id, result.map(|_| ()).map_err(message));
             }
             DataEvent::Probe(result) => {
                 self.engine_probe = match result {
