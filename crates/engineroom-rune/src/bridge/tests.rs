@@ -341,11 +341,12 @@ fn list_games_paginates_through_real_sqlite() {
     let dir = temp_dir("pages");
     let db = dir.join("engineroom.db");
     {
-        let conn = engineroom_backend::db::open_file(&db).expect("open temp db");
-        let store = engineroom_backend::db::games::Store::new(&conn);
+        let conn =
+            engineroom_backend::host::adapters::sqlite::open_file(&db).expect("open temp db");
+        let store = engineroom_backend::host::adapters::sqlite::Store::new(&conn);
         for i in 0..101 {
             store
-                .save(&engineroom_backend::db::games::NewGame {
+                .save(&engineroom_backend::host::adapters::sqlite::NewGame {
                     pgn: format!("1. e4 e5 {i} *"),
                     white: format!("White {i}"),
                     black: format!("Black {i}"),
@@ -1198,10 +1199,11 @@ fn real_stockfish_bridge_resumes_interrupted_review_from_cache() {
             .iter()
             .any(|e| matches!(e,BridgeLifecycle::Opened{id} if id=="other"))
     });
-    let cached: usize = engineroom_backend::db::open_file(&dir.join("review.db"))
-        .unwrap()
-        .query_row("SELECT COUNT(*) FROM evidence_cache", [], |row| row.get(0))
-        .unwrap();
+    let cached: usize =
+        engineroom_backend::host::adapters::sqlite::open_file(&dir.join("review.db"))
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM evidence_cache", [], |row| row.get(0))
+            .unwrap();
     assert!(
         cached >= 8 && cached < game.fens.len(),
         "expected partial persisted contextual cache, got {cached}"
