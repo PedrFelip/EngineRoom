@@ -60,28 +60,35 @@ impl Database {
         legacy: &Path,
     ) -> Result<(Self, Option<Box<Restored>>), String> {
         let mut db = Self::new(path.to_owned());
-        let restored = if path.try_exists().map_err(|e| e.to_string())? {
-            let connection = db.connect()?;
-            let tx = connection.unchecked_transaction().map_err(sql_error)?;
-            let version = schema_version(&tx)?;
-            let restored = if version == 0 {
-                read(legacy)?
-            } else {
-                let generation = generation(&tx)?;
-                if generation <= 0 {
-                    return Err("Geração inválida no workspace.".into());
-                }
-                let doc = read_records(&tx)?;
-                Some(Box::new(doc.hydrate()?))
-            };
-            let generation = if version == 0 { 0 } else { generation(&tx)? };
-            tx.commit().map_err(sql_error)?;
-            db.generation = generation;
-            restored
-        } else {
-            read(legacy)?
+        let snapshot = db
+            .load_snapshot()
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let restored = match snapshot {
+            Some(doc) => Some(Box::new(
+                doc.hydrate()
+                    .map_err(|error| format!("{}: {error}", path.display()))?,
+            )),
+            None => read(legacy).map_err(|error| format!("{}: {error}", legacy.display()))?,
         };
         Ok((db, restored))
+    }
+
+    fn load_snapshot(&mut self) -> Result<Option<Document>, String> {
+        if !self.path.try_exists().map_err(|e| e.to_string())? {
+            return Ok(None);
+        }
+        let tx = self.connect()?.unchecked_transaction().map_err(sql_error)?;
+        if schema_version(&tx)? == 0 {
+            return Ok(None);
+        }
+        let generation = generation(&tx)?;
+        if generation <= 0 {
+            return Err("Geração inválida no workspace.".into());
+        }
+        let doc = read_records(&tx)?;
+        tx.commit().map_err(sql_error)?;
+        self.generation = generation;
+        Ok(Some(doc))
     }
 
     fn connect(&mut self) -> Result<&mut rusqlite::Connection, String> {
@@ -158,8 +165,13 @@ impl Database {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(sql_error)?;
-        if bytes > MAX_BYTES || sessions > 256 {
-            return Err("Workspace fora dos limites.".into());
+        if sessions > 256 {
+            return Err(
+                "O workspace comporta até 256 sessões. Feche uma sessão para salvar.".into(),
+            );
+        }
+        if bytes > MAX_BYTES {
+            return Err("O workspace excedeu 64 MiB. Feche sessões para liberar espaço.".into());
         }
         let mut current = expected;
         if tx.total_changes() != before {

@@ -672,6 +672,82 @@ mod revision_tests {
     }
 
     #[test]
+    fn groups_migrate_from_preferences_then_sqlite_is_authoritative() {
+        use crate::{
+            preferences,
+            session_store::Store,
+            session_style::{SessionColor, SessionFolder, SessionKey},
+        };
+        use std::{
+            sync::{Arc, mpsc},
+            time::Duration,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("workspace.json");
+        let settings = dir.path().join("preferences.json");
+        let mut original = crate::fixtures::play_scene(1);
+        let folder = SessionFolder {
+            id: "cup".into(),
+            name: "Copa".into(),
+            color: SessionColor::Blue,
+        };
+        original.preferences.sessions.folders.push(folder.clone());
+        original.move_session(SessionKey::Play(1), Some(folder.id.clone()));
+        preferences::write(&settings, &original.preferences).unwrap();
+        let mut document = original.workspace_document();
+        document.globals.presentation = None;
+        let json = serde_json::to_vec(&document).unwrap();
+        std::fs::write(&legacy, &json).unwrap();
+
+        let reopen = || {
+            let (wake, events) = mpsc::channel();
+            let mut state = State {
+                preferences: preferences::read(&settings).unwrap().unwrap(),
+                ..State::default()
+            };
+            state.startup.wake = Some(Arc::new(|| {}));
+            state.startup.store = Some(Store::open(legacy.clone(), move || {
+                let _ = wake.send(());
+            }));
+            events.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(state.poll_startup());
+            assert!(state.startup.writable);
+            state
+        };
+
+        let mut migrated = reopen();
+        assert_eq!(migrated.session_folder(SessionKey::Play(1)), Some(&folder));
+        migrated.flush_workspace();
+        drop(migrated);
+        assert_eq!(std::fs::read(&legacy).unwrap(), json);
+
+        let mut conflicting = original.preferences.clone();
+        conflicting.sessions.folders[0].name = "Preferência antiga".into();
+        preferences::write(&settings, &conflicting).unwrap();
+        let mut restored = reopen();
+        assert_eq!(restored.session_folder(SessionKey::Play(1)), Some(&folder));
+        restored.toggle_folder(folder.id.clone());
+        restored.flush_workspace();
+        drop(restored);
+        let mut collapsed = reopen();
+        assert!(
+            collapsed
+                .preferences
+                .sessions
+                .collapsed_folders
+                .contains(&folder.id)
+        );
+        collapsed.delete_folder(&folder.id);
+        collapsed.flush_workspace();
+        drop(collapsed);
+
+        let removed = reopen();
+        assert!(removed.preferences.sessions.folders.is_empty());
+        assert!(removed.play.sessions[0].folder_id.is_none());
+    }
+
+    #[test]
     fn captures_only_touched_sessions_and_metadata_records() {
         use crate::{
             session_store::SavedSession,

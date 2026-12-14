@@ -6,6 +6,8 @@ O worker recebe as alterações agrupadas em janelas de até um segundo. Enquant
 
 O worker restaura o workspace na abertura. Quando existe apenas `workspace.json`, a primeira gravação cria `workspace.sqlite3` em uma transação e deixa o JSON original disponível. As definições e o estado de expansão dos grupos passam a integrar o checkpoint junto com os vínculos das sessões. As preferências continuam fornecendo esses dados na abertura dos workspaces legados. Uma versão anterior que leia somente JSON verá o último workspace salvo nesse formato. Ao atualizar novamente, o aplicativo retoma o SQLite. Edições feitas durante o downgrade permanecem apenas no JSON.
 
+O JSON mantido pela migração é um retrato histórico. A partir do primeiro commit, o SQLite contém as alterações novas. Se o banco estiver ilegível, o aplicativo mostra o caminho do arquivo e preserva os dados. A restauração de uma cópia do JSON legado recupera apenas o estado registrado naquele arquivo.
+
 ## Medição
 
 ```sh
