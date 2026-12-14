@@ -156,6 +156,20 @@ pub fn annotated_pgn(source: &str, review: &ReviewResult) -> Result<String, Expo
 /// # Errors
 /// [`ExportError::Io`] when the temporary file cannot be written or moved.
 pub fn save_pgn(path: &Path, pgn: &str) -> Result<(), ExportError> {
+    save_pgn_unless(path, pgn, || false).map(|_| ())
+}
+
+/// Like [`save_pgn`], but checks `cancelled` after the temporary file is
+/// written and synced, right before it replaces `path`. Returns `false`
+/// when cancelled: the temporary file is removed and `path` is untouched.
+///
+/// # Errors
+/// [`ExportError::Io`] when the temporary file cannot be written or moved.
+pub fn save_pgn_unless(
+    path: &Path,
+    pgn: &str,
+    cancelled: impl FnOnce() -> bool,
+) -> Result<bool, ExportError> {
     let directory = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -163,9 +177,12 @@ pub fn save_pgn(path: &Path, pgn: &str) -> Result<(), ExportError> {
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.write_all(pgn.as_bytes())?;
     file.as_file().sync_all()?;
+    if cancelled() {
+        return Ok(false);
+    }
     file.persist(path)
         .map_err(|error| ExportError::from(error.error))?;
-    Ok(())
+    Ok(true)
 }
 
 fn annotation(classification: Classification) -> Option<(u8, &'static str)> {
@@ -265,7 +282,11 @@ mod tests {
         let path = directory.path().join("review.pgn");
         std::fs::write(&path, "old export").unwrap();
         save_pgn(&path, &exported).unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), exported);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), exported);
+
+        assert_eq!(save_pgn_unless(&path, "*\n", || true), Ok(false));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), exported);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]

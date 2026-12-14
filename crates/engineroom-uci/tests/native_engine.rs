@@ -176,8 +176,9 @@ async fn blocked_stdin_times_out_and_cancels_without_blocking_runtime() {
 
 #[cfg(all(unix, target_os = "linux"))]
 fn process_alive(pid: u32) -> bool {
-    // Um zumbi tem cmdline vazio em /proc: conta como morto.
-    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|bytes| !bytes.is_empty())
+    // Um zumbi ainda tem /proc/<pid>: só conta como encerrado depois de
+    // colhido, como exige o lease.
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
 
 #[cfg(all(unix, target_os = "linux"))]

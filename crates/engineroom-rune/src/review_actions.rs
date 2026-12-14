@@ -150,6 +150,8 @@ impl State {
             return;
         };
         if let Err(error) = dialog.request() {
+            // A dead worker is recreated by the next attempt.
+            self.export.dialog = None;
             self.export.begin(key, snapshot);
             self.apply_export_pick(Err(error));
             return;

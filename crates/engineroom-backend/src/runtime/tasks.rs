@@ -173,6 +173,13 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
     {
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (done_tx, done_rx) = watch::channel(false);
+        // The host closure only builds the future, outside the lock: a
+        // panic while building it never poisons or holds the registry.
+        // A duplicate or closed registry drops the unpolled future.
+        let job = make(Cancellation {
+            closed: cancel_rx.clone(),
+            revision: None,
+        });
         // The registry stays locked until the supervisor handle is stored:
         // a concurrent `begin_shutdown` must never take an entry whose
         // supervisor it could not await. Spawning does not block, and the
@@ -185,11 +192,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
         if tasks.contains_key(&key) {
             return (Spawned::Duplicate, None);
         }
-        let cancellation = Cancellation {
-            closed: cancel_rx.clone(),
-            revision: None,
-        };
-        let inner = runtime.spawn(make(cancellation));
+        let inner = runtime.spawn(job);
         let registry = self.clone();
         let running_key = key.clone();
         let supervisor = runtime.spawn(async move {

@@ -1639,3 +1639,37 @@ fn drop_bounds_an_engine_job_that_ignores_cancellation() {
         "o encerramento deve esperar o motor só até o prazo: {elapsed:?}"
     );
 }
+
+#[test]
+fn export_panic_publishes_a_single_task_failed() {
+    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    backend.inner.set_export_gate(Some(ExportGate::panicking()));
+    let mut seen = Seen::default();
+    let path = temp_pgn_path("panic");
+    backend
+        .send(export_command(1, path.clone()))
+        .expect("export");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| {
+            matches!(
+                export_event(s, 1),
+                Some(Err(BackendError::TaskFailed(TaskKind::Export)))
+            )
+        },
+        "falha de exportação publicada",
+    );
+    backend
+        .send(Command::CancelExport { request_id: 1 })
+        .expect("late cancel");
+    std::thread::sleep(Duration::from_millis(100));
+    for event in backend.drain() {
+        assert!(
+            !matches!(event, BackendEvent::Data(DataEvent::PgnExport { .. })),
+            "um único desfecho por exportação: {event:?}"
+        );
+    }
+    assert!(!path.exists());
+}

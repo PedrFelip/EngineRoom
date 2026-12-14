@@ -92,6 +92,8 @@ pub const EXPORT_CAPACITY: usize = 2;
 /// to the runtime's own shutdown timeout. Engine teardown (sessions,
 /// play and probe ports) is still awaited to completion.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+/// Started export IDs remembered to keep late cancellations silent.
+const EXPORT_TOMBSTONES: usize = 64;
 /// Upper bound for engine teardown (play/probe jobs and the session actor)
 /// during shutdown. Engine teardown is normally awaited well within it;
 /// past it, the runtime shutdown drops the remaining tasks and each engine
@@ -280,6 +282,8 @@ pub(crate) struct ExportGate {
     state: Mutex<ExportGateState>,
     changed: std::sync::Condvar,
     ignore_cancel: bool,
+    /// Panics inside the blocking export instead of waiting.
+    panics: bool,
 }
 
 #[cfg(test)]
@@ -298,10 +302,24 @@ impl ExportGate {
             }),
             changed: std::sync::Condvar::new(),
             ignore_cancel,
+            panics: false,
+        })
+    }
+
+    fn panicking() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ExportGateState {
+                entered: false,
+                released: false,
+            }),
+            changed: std::sync::Condvar::new(),
+            ignore_cancel: false,
+            panics: true,
         })
     }
 
     fn wait(&self, cancel: &tokio::sync::watch::Receiver<bool>) {
+        assert!(!self.panics, "falha simulada na exportação");
         let mut state = lock(&self.state);
         state.entered = true;
         self.changed.notify_all();
@@ -790,6 +808,10 @@ enum ExportOutcome {
 /// antes do próximo intento, de modo que cancelamentos urgentes e a fila
 /// limitada têm semântica determinística.
 async fn export_actor(inner: Arc<Inner>) {
+    // Recently started request IDs: a late cancellation of an export that
+    // already published its outcome stays silent, so every request gets
+    // exactly one terminal event.
+    let mut started: VecDeque<u64> = VecDeque::with_capacity(EXPORT_TOMBSTONES);
     while let Some(intent) = inner.exports.recv().await {
         match intent {
             ExportIntent::Start {
@@ -798,6 +820,10 @@ async fn export_actor(inner: Arc<Inner>) {
                 pgn,
                 review,
             } => {
+                if started.len() == EXPORT_TOMBSTONES {
+                    started.pop_front();
+                }
+                started.push_back(request_id);
                 let task_inner = inner.clone();
                 let failure_inner = inner.clone();
                 let (spawned, mut done) = inner.export_tasks.spawn_tracked(
@@ -820,8 +846,17 @@ async fn export_actor(inner: Arc<Inner>) {
                             if *task_cancel.borrow() {
                                 return Err(ExportOutcome::Cancelled);
                             }
-                            crate::export::save_pgn(&path, &annotated)
+                            // Checked again after the write, right before the
+                            // atomic replace: only the rename itself can race
+                            // a cancellation.
+                            let persisted =
+                                crate::export::save_pgn_unless(&path, &annotated, || {
+                                    *task_cancel.borrow()
+                                })
                                 .map_err(ExportOutcome::Failed)?;
+                            if !persisted {
+                                return Err(ExportOutcome::Cancelled);
+                            }
                             Ok(path)
                         })
                         .await;
@@ -883,8 +918,10 @@ async fn export_actor(inner: Arc<Inner>) {
                     // Ainda em execução (quem chamou já sinalizou em
                     // `send`): a tarefa publica `Cancelled` ao terminar.
                     Some(TaskState::Running) => {}
+                    // Já publicou e foi podada: nada a reconhecer.
+                    None if started.contains(&request_id) => {}
                     // Nunca começou (estava enfileirada e o merge a
-                    // substituiu) ou já foi podada: reconhecer o cancelamento.
+                    // substituiu): reconhecer o cancelamento.
                     None => {
                         inner.data(DataEvent::PgnExport {
                             request_id,
@@ -1184,6 +1221,14 @@ impl Drop for Backend {
         for task in probe.iter().chain(play.iter()).chain(exports.iter()) {
             task.signal_cancel();
         }
+        // Fechar todas as mailboxes já: cada ator drena o que foi admitido e
+        // encerra em paralelo, inclusive o teardown das sessões, que assim
+        // não disputa o prazo com uma tarefa de motor que demore a parar.
+        inner.imports.close();
+        inner.exports.close();
+        inner.files.close();
+        inner.history.close();
+        inner.sessions.close();
         let Some(runtime) = self.runtime.take() else {
             return;
         };
@@ -1209,33 +1254,25 @@ impl Drop for Backend {
                 tokio::time::timeout(SHUTDOWN_GRACE, export_tasks)
             );
         });
-        // 3. Fechar as mailboxes na ordem importações/exportações/arquivos/
-        // histórico/sessões, aguardando cada ator. Atores não-motor
-        // respeitam o restante do prazo global; o ator de sessões (o
-        // teardown do motor) respeita `ENGINE_SHUTDOWN_GRACE`.
-        let mut actors = std::mem::take(&mut self.actors).into_iter();
-        let mailboxes: [&dyn Fn(); 5] = [
-            &|| inner.imports.close(),
-            &|| inner.exports.close(),
-            &|| inner.files.close(),
-            &|| inner.history.close(),
-            &|| inner.sessions.close(),
-        ];
-        for (index, close) in mailboxes.into_iter().enumerate() {
-            close();
-            if let Some(actor) = actors.next() {
-                let remaining = if index == mailboxes.len() - 1 {
-                    engine_deadline
-                } else {
-                    deadline
-                }
-                .saturating_duration_since(Instant::now());
-                // O prazo é criado dentro do bloco: `tokio::time` exige o
-                // contexto do runtime ao construir o futuro.
-                runtime.block_on(async move {
-                    let _ = tokio::time::timeout(remaining, actor).await;
-                });
+        // 3. Aguardar os atores na ordem importações/exportações/arquivos/
+        // histórico/sessões. Atores não-motor respeitam o restante do prazo
+        // global; o ator de sessões (o teardown do motor) respeita
+        // `ENGINE_SHUTDOWN_GRACE`. Suas mailboxes já foram fechadas no
+        // passo 1, então o teardown das sessões correu em paralelo.
+        let actors = std::mem::take(&mut self.actors);
+        let last = actors.len().saturating_sub(1);
+        for (index, actor) in actors.into_iter().enumerate() {
+            let remaining = if index == last {
+                engine_deadline
+            } else {
+                deadline
             }
+            .saturating_duration_since(Instant::now());
+            // O prazo é criado dentro do bloco: `tokio::time` exige o
+            // contexto do runtime ao construir o futuro.
+            runtime.block_on(async move {
+                let _ = tokio::time::timeout(remaining, actor).await;
+            });
         }
         // 4. Encerrar o runtime explicitamente dentro do prazo restante:
         // um `spawn_blocking` travado em I/O não prende o drop.

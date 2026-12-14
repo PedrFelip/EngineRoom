@@ -13,9 +13,28 @@ use tokio::{
 /// Prazo do `wait()` no encerramento explícito: ao estourar, o processo já
 /// recebeu `start_kill` e um reaper destacado retém o permit até colhê-lo.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
-/// Polling limitado para colher, sem runtime, um processo já morto no `Drop`.
-const DROP_REAP_POLLS: u32 = 100;
-const DROP_REAP_INTERVAL: Duration = Duration::from_millis(10);
+/// Intervalo de polling do reaper destacado.
+const REAP_INTERVAL: Duration = Duration::from_millis(10);
+
+/// Colhe um processo que já recebeu `start_kill` numa thread do SO e só
+/// então libera o permit. Uma thread, e não uma tarefa Tokio, porque o
+/// encerramento do runtime descartaria a tarefa e com ela o permit antes
+/// de o processo ser colhido; quem chama nunca bloqueia.
+fn reap_detached(mut child: Child, permit: Option<Arc<OwnedSemaphorePermit>>) {
+    let spawned = std::thread::Builder::new()
+        .name("engine-reaper".into())
+        .spawn(move || {
+            while matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(REAP_INTERVAL);
+            }
+            drop(permit);
+        });
+    if let Err(error) = spawned {
+        // Sem thread não há como aguardar; o processo já recebeu SIGKILL
+        // e o `kill_on_drop` é o backstop.
+        eprintln!("não foi possível iniciar o reaper do motor: {error}");
+    }
+}
 
 /// Factory bound to a shell-resolved executable path and one shared lease.
 #[derive(Clone)]
@@ -169,27 +188,7 @@ impl Drop for NativeEngine {
             // pode nunca rodar se o runtime estiver caindo (processo
             // órfão) ou entrar em panic sem runtime.
             let _ = child.start_kill();
-            match tokio::runtime::Handle::try_current() {
-                Ok(handle) => {
-                    handle.spawn(async move {
-                        let _ = child.wait().await;
-                        drop(permit);
-                    });
-                }
-                Err(_) => {
-                    // Sem runtime não há `wait` assíncrono: colhe o processo
-                    // morto por polling limitado (SIGKILL encerra em
-                    // milissegundos) antes de liberar o permit; o
-                    // `kill_on_drop` continua como backstop.
-                    for _ in 0..DROP_REAP_POLLS {
-                        if !matches!(child.try_wait(), Ok(None)) {
-                            break;
-                        }
-                        std::thread::sleep(DROP_REAP_INTERVAL);
-                    }
-                    drop(permit);
-                }
-            }
+            reap_detached(child, permit);
         }
     }
 }
@@ -241,10 +240,7 @@ impl EnginePort for NativeEngine {
                             "teardown do motor excedeu {SHUTDOWN_WAIT:?}; \
                              o reaper aguarda a coleta do processo"
                         );
-                        tokio::spawn(async move {
-                            let _ = child.wait().await;
-                            drop(permit);
-                        });
+                        reap_detached(child, permit);
                     }
                 }
             }
