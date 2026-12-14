@@ -4,31 +4,36 @@
 //! tasks, generation registry, cancellation and ordered shutdown now live
 //! in `engineroom-backend`. This module keeps only Rune/desktop concerns:
 //! converting the Rune [`rune::Waker`], resolving the engine/database
-//! paths and CLI/environment modes, wiring the SQLite history port, the
+//! paths and CLI/environment modes, delegating host composition, the
 //! PGN export file dialog, and adapting play jobs (which use Rune's
 //! match types) to the typed backend job interface. The rest of the crate
 //! talks to the backend through the typed [`Command`]/[`Query`]/
 //! [`BackendEvent`] API re-exported here, never through infrastructure
 //! types; errors stay [`BackendError`] until the UI presents them.
 use engineroom_backend::{
+    host::{
+        self,
+        options::{parse_cache_mode, parse_scheduler_mode},
+        resources,
+    },
+    review::{repository::CacheMode, session::SchedulerMode},
+    runtime::Backend,
+};
+#[cfg(test)]
+use engineroom_backend::{
     imports,
     review::{
         engine::EngineFactory,
         native_engine::NativeEngineFactory,
-        repository::{BypassCacheRepository, CacheMode, Repository, SqliteRepository},
-        session::{Resources, SchedulerMode},
-        types::LiveSettings,
+        repository::{BypassCacheRepository, Repository, SqliteRepository},
+        session::Resources,
     },
-    runtime::{Backend, Config as BackendConfig, Library},
+    runtime::{Config as BackendConfig, Library},
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
-    sync::Arc,
-};
+use std::{path::PathBuf, sync::Arc};
 // Test modules in `bridge/` historically imported these through `super::*`.
 #[cfg(test)]
-use engineroom_backend::review::types::{LiveRequest, ReviewConfig, ReviewError};
+use engineroom_backend::review::types::{LiveRequest, LiveSettings, ReviewConfig, ReviewError};
 #[cfg(test)]
 use std::sync::{atomic::Ordering, mpsc};
 
@@ -52,33 +57,24 @@ impl Bridge {
         scheduler: SchedulerMode,
         cache: CacheMode,
     ) -> Result<Self, String> {
-        // A missing engine must not disable storage, history, file and Chess.com
-        // imports: the acquisition error is reported only when a review starts.
-        let engine = engine_path();
         let base = crate::desktop_paths::data_dir()
             .map_err(|e| format!("Diretório de dados indisponível: {e}"))?;
         std::fs::create_dir_all(&base)
             .map_err(|e| format!("Não foi possível criar {}: {e}", base.display()))?;
         crate::desktop_paths::migrate_databases(&base)
             .map_err(|e| format!("Não foi possível importar os dados anteriores: {e}"))?;
-        let repository = Arc::new(SqliteRepository::new(base.join("engineroom.db")));
-        let history: Arc<dyn Library> = repository.clone();
-        let http = Arc::new(imports::ChessComHttp::new().map_err(|e| e.to_string())?);
-        Self::with_data_ports(
-            Arc::new(NativeEngineFactory::with_concurrency(
-                engine,
-                engine_slots(),
-            )),
-            match cache {
-                CacheMode::Enabled => repository.clone(),
-                CacheMode::Bypass => Arc::new(BypassCacheRepository::new(repository.clone())),
+        let core = host::compose(
+            host::HostOptions {
+                data_dir: base,
+                engine: engine_path(),
+                scheduler,
+                cache,
+                engine_slots: resources::engine_slots(),
             },
-            Some(history),
             Arc::new(move || (wake)()),
-            http,
-            detect_resources(),
-            scheduler,
         )
+        .map_err(|e| e.to_string())?;
+        Ok(Self { scheduler, core })
     }
 
     #[must_use]
@@ -114,6 +110,7 @@ impl Bridge {
         )
     }
 
+    #[cfg(test)]
     fn with_data_ports(
         factory: Arc<dyn EngineFactory>,
         repository: Arc<dyn Repository>,
@@ -181,7 +178,7 @@ impl Bridge {
                 id,
                 request_id,
                 request,
-                settings: clamp_live_settings(settings),
+                settings: resources::clamp_live_settings(settings, resources::engine_slots()),
             },
             command => command,
         })
@@ -214,8 +211,9 @@ impl Bridge {
                 };
                 let path = file.path().to_owned();
                 tokio::task::spawn_blocking(move || {
-                    let annotated = crate::pgn_export::annotated_pgn(&pgn, &review)?;
-                    crate::pgn_export::save_pgn(&path, &annotated)
+                    let annotated = engineroom_backend::export::annotated_pgn(&pgn, &review)
+                        .map_err(|error| error.to_string())?;
+                    engineroom_backend::export::save_pgn(&path, &annotated)
                         .map_err(|error| error.to_string())?;
                     Ok(Some(()))
                 })
@@ -226,17 +224,6 @@ impl Bridge {
             publisher.publish(DataEvent::PgnExport(result.map_err(BackendError::Job)));
         });
     }
-}
-
-/// Limits live analysis to this machine's share of threads and a bounded
-/// hash size, so concurrent engine slots never oversubscribe the host.
-fn clamp_live_settings(mut settings: LiveSettings) -> LiveSettings {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    settings.threads = settings
-        .threads
-        .min((threads / engine_slots()).max(1) as u32);
-    settings.memory_mb = settings.memory_mb.min(512);
-    settings
 }
 
 /// Resolves the review scheduler mode from CLI arguments or `ENGINE_ROOM_SCHEDULER`.
@@ -257,50 +244,6 @@ pub fn resolve_scheduler_mode() -> Result<SchedulerMode, String> {
     )
 }
 
-pub(crate) fn parse_scheduler_mode<'a>(
-    args: impl IntoIterator<Item = &'a str>,
-    env: Option<&str>,
-) -> Result<SchedulerMode, String> {
-    let mut cli = None;
-    let mut iter = args.into_iter();
-    while let Some(arg) = iter.next() {
-        match arg {
-            "--native-scheduler" => cli = Some(SchedulerMode::Native),
-            "--pipeline-scheduler" => cli = Some(SchedulerMode::Pipeline),
-            "--scheduler" => {
-                let value = iter
-                    .next()
-                    .ok_or_else(|| "Valor ausente para --scheduler.".to_string())?;
-                cli = Some(parse_scheduler_label(value, "--scheduler")?);
-            }
-            _ if arg.starts_with("--scheduler=") => {
-                let value = &arg["--scheduler=".len()..];
-                cli = Some(parse_scheduler_label(value, "--scheduler")?);
-            }
-            _ => {}
-        }
-    }
-    if let Some(mode) = cli {
-        return Ok(mode);
-    }
-    match env.map(str::trim).filter(|value| !value.is_empty()) {
-        None => Ok(SchedulerMode::default()),
-        Some(value) => parse_scheduler_label(value, "ENGINE_ROOM_SCHEDULER"),
-    }
-}
-
-fn parse_scheduler_label(value: &str, source: &str) -> Result<SchedulerMode, String> {
-    if value.eq_ignore_ascii_case("native") {
-        Ok(SchedulerMode::Native)
-    } else if value.eq_ignore_ascii_case("pipeline") {
-        Ok(SchedulerMode::Pipeline)
-    } else {
-        Err(format!(
-            "Modo de agendador inválido em {source}: '{value}' (use 'pipeline' ou 'native')."
-        ))
-    }
-}
-
 /// Resolves the position cache mode with CLI options taking precedence.
 pub fn resolve_cache_mode() -> Result<CacheMode, String> {
     let env = std::env::var("ENGINE_ROOM_CACHE");
@@ -312,190 +255,6 @@ pub fn resolve_cache_mode() -> Result<CacheMode, String> {
         }
     };
     parse_cache_mode(rune::extra_args().iter().map(String::as_str), env)
-}
-
-fn parse_cache_mode<'a>(
-    args: impl IntoIterator<Item = &'a str>,
-    env: Option<&str>,
-) -> Result<CacheMode, String> {
-    let mut cli = None;
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        if arg == "--no-cache" {
-            cli = Some(CacheMode::Bypass);
-        } else if arg == "--cache" {
-            let value = args.next().ok_or("Valor ausente para --cache.")?;
-            cli = Some(parse_cache_label(value, "--cache")?);
-        } else if let Some(value) = arg.strip_prefix("--cache=") {
-            cli = Some(parse_cache_label(value, "--cache")?);
-        }
-    }
-    if let Some(mode) = cli {
-        return Ok(mode);
-    }
-    match env.map(str::trim).filter(|value| !value.is_empty()) {
-        None => Ok(CacheMode::default()),
-        Some(value) => parse_cache_label(value, "ENGINE_ROOM_CACHE"),
-    }
-}
-
-fn parse_cache_label(value: &str, source: &str) -> Result<CacheMode, String> {
-    if value.eq_ignore_ascii_case("on") {
-        Ok(CacheMode::Enabled)
-    } else if value.eq_ignore_ascii_case("off") {
-        Ok(CacheMode::Bypass)
-    } else {
-        Err(format!(
-            "Modo de cache inválido em {source}: '{value}' (use 'on' ou 'off')."
-        ))
-    }
-}
-
-/// Fallback memory budget in MiB when host total RAM cannot be read.
-const FALLBACK_MEMORY_MB: u32 = 2048;
-/// Minimum host memory budget in MiB reported to session sizing.
-const MIN_MEMORY_MB: u32 = 16;
-/// Maximum thread count reported to session sizing.
-const MAX_DETECTED_THREADS: u32 = 256;
-
-pub(crate) fn detect_resources() -> Option<Resources> {
-    let threads = read_proc_file("/proc/cpuinfo")
-        .as_deref()
-        .and_then(parse_cpuinfo_physical_cores)
-        .or_else(|| {
-            std::thread::available_parallelism()
-                .ok()
-                .map(|n| u32::try_from((n.get() / 2).max(1)).unwrap_or(MAX_DETECTED_THREADS))
-        })?
-        .clamp(1, MAX_DETECTED_THREADS);
-    let memory_mb = read_proc_file("/proc/meminfo")
-        .as_deref()
-        .and_then(parse_meminfo_mb)
-        .unwrap_or(FALLBACK_MEMORY_MB)
-        .clamp(MIN_MEMORY_MB, u32::MAX);
-    Some(Resources { threads, memory_mb })
-}
-
-pub(crate) fn parse_cpuinfo_physical_cores(cpuinfo: &str) -> Option<u32> {
-    #[derive(Default)]
-    struct CpuBlock {
-        seen_processor: bool,
-        physical_id: Option<u32>,
-        core_id: Option<u32>,
-        cpu_cores: Option<u32>,
-    }
-
-    impl CpuBlock {
-        fn is_empty(&self) -> bool {
-            !self.seen_processor
-                && self.physical_id.is_none()
-                && self.core_id.is_none()
-                && self.cpu_cores.is_none()
-        }
-    }
-
-    let mut unique_cores = BTreeSet::new();
-    let mut sockets_with_core_id = BTreeSet::new();
-    let mut socket_cpu_cores = BTreeMap::new();
-    let mut block = CpuBlock::default();
-
-    let mut flush = |block: &mut CpuBlock| {
-        let pid = block.physical_id.unwrap_or(0);
-        if let Some(cid) = block.core_id {
-            unique_cores.insert((pid, cid));
-            sockets_with_core_id.insert(pid);
-        } else if let Some(cores) = block.cpu_cores.filter(|&c| c > 0) {
-            socket_cpu_cores
-                .entry(pid)
-                .and_modify(|existing: &mut u32| *existing = (*existing).max(cores))
-                .or_insert(cores);
-        }
-        *block = CpuBlock::default();
-    };
-
-    for line in cpuinfo.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            flush(&mut block);
-            continue;
-        }
-        let Some((key, value)) = trimmed.split_once(':') else {
-            continue;
-        };
-        let key = key.trim();
-        let value = value.trim();
-        match key {
-            "processor" => {
-                if !block.is_empty() {
-                    flush(&mut block);
-                }
-                block.seen_processor = true;
-            }
-            "physical id" => {
-                if let Ok(parsed) = value.parse::<u32>() {
-                    block.physical_id = Some(parsed);
-                }
-            }
-            "core id" => {
-                if let Ok(parsed) = value.parse::<u32>() {
-                    block.core_id = Some(parsed);
-                }
-            }
-            "cpu cores" => {
-                if let Ok(parsed) = value.parse::<u32>() {
-                    block.cpu_cores = Some(parsed);
-                }
-            }
-            _ => {}
-        }
-    }
-    flush(&mut block);
-
-    let mut total = u32::try_from(unique_cores.len()).unwrap_or(u32::MAX);
-    for (pid, cores) in socket_cpu_cores {
-        if !sockets_with_core_id.contains(&pid) {
-            total = total.saturating_add(cores);
-        }
-    }
-    (total > 0).then_some(total)
-}
-
-pub(crate) fn parse_meminfo_mb(meminfo: &str) -> Option<u32> {
-    for line in meminfo.lines() {
-        if let Some(rest) = line.trim_start().strip_prefix("MemTotal:") {
-            let mut parts = rest.split_whitespace();
-            let kb = parts.next()?.parse::<u64>().ok()?;
-            if let Some(unit) = parts.next()
-                && !unit.eq_ignore_ascii_case("kb")
-            {
-                return None;
-            }
-            let mb = u32::try_from(kb / 1024).unwrap_or(u32::MAX);
-            return Some(mb);
-        }
-    }
-    None
-}
-
-fn read_proc_file(path: &str) -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::read_to_string(path).ok()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = path;
-        None
-    }
-}
-
-/// Resolves Stockfish without making a missing executable fatal for the bridge.
-// Two bounded groups allow analysis and play to progress together without
-// creating a process for every open tab. Each owner awaits its own teardown.
-fn engine_slots() -> usize {
-    std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .clamp(1, 2)
 }
 
 fn engine_path() -> PathBuf {
