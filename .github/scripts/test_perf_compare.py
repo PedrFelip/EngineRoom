@@ -83,6 +83,9 @@ class PerfCompareTest(unittest.TestCase):
             b'{"suite": ["x"], "case": "a", "metric": "m", "unit": "us", "kind": "timing", "p50": 1}\n',
             b'{"suite": "s", "case": "a", "metric": "m", "unit": "us", "kind": "timing", "p50": "1"}\n',
             b"\xff\xfe\n",
+            b'{"suite": "s", "case": "a", "metric": "m", "unit": "us", "kind": "timing", "p50": NaN}\n',
+            b'{"suite": "s", "case": "a", "metric": "m", "unit": "us", "kind": "timing", "p50": true}\n',
+            b'{"suite": "s", "case": "a", "metric": "m", "unit": "us", "kind": "timing", "p50": 1' + b"0" * 400 + b"}\n",
         ]
         for number, content in enumerate(bad):
             path = self.dir / f"bad{number}.jsonl"
@@ -99,6 +102,12 @@ class PerfCompareTest(unittest.TestCase):
         text = perf_compare.render(perf_compare.load(base), perf_compare.load(head), "b", "h")
         self.assertNotIn("| = |", text)
         self.assertIn("Rodadas por caso: base 2 · PR 3", text)
+        counted = perf_compare.render(
+            perf_compare.load(write(self.dir, "b2.jsonl", [timing("a", 100)])),
+            perf_compare.load(write(self.dir, "h2.jsonl", [timing("a", 100), count("new", 5)])),
+            "b", "h",
+        )
+        self.assertIn("1 sem base comparável", counted)
 
 
 if __name__ == "__main__":

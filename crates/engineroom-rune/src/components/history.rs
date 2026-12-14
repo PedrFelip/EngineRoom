@@ -102,10 +102,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                         .key("history-delete-cancel")
                         .autofocus()
                         .disabled(s.history.delete_pending)
-                        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                            s.cancel_history_delete();
-                            reveal_entry(id, tx);
-                        }),
+                        .on_press(cancel_delete),
                 )
                 .child(
                     ui::danger_button(
@@ -336,12 +333,17 @@ fn entry(s: &State, game: &GameSummary, k: &Kit) -> El {
     ui::group(entry, k)
 }
 
-/// Returns focus to entry `id`'s delete button as its confirmation closes. The
-/// virtual list may have released the entry while the page showed the
-/// confirmation, so it is scrolled back and focused once it mounts again.
-pub(crate) fn reveal_entry(id: i64, tx: &mut rune::Tx) {
-    tx.scroll_into_view(format!("history-entry-{id}"));
-    tx.focus_when_shown(format!("delete-{id}"), true);
+/// Cancels the pending delete confirmation and returns focus to its entry's
+/// delete button. The virtual list may have released the entry while the page
+/// showed the confirmation, so it is scrolled back and focused once it mounts
+/// again. Nothing moves while a deletion is in flight (cancel is refused).
+pub(crate) fn cancel_delete(s: &mut State, tx: &mut rune::Tx) {
+    let target = s.history.confirm_delete;
+    s.cancel_history_delete();
+    if let Some(id) = target.filter(|_| s.history.confirm_delete.is_none()) {
+        tx.scroll_into_view(format!("history-entry-{id}"));
+        tx.focus_when_shown(format!("delete-{id}"), true);
+    }
 }
 
 fn accuracy(label: &str, value: f64, white: bool, k: &Kit) -> El {
@@ -601,6 +603,7 @@ mod tests {
                 .any(|e| e.focused && e.key.as_deref() == Some("delete-300")),
             "focus returns to the entry's delete button"
         );
+        assert!(visible(&rt, "delete-300"), "the focused entry is on screen");
         tap(&mut rt, "delete-300");
         rt.key(KeyEvent {
             key: Key::Escape,
@@ -616,6 +619,7 @@ mod tests {
                 .any(|e| e.focused && e.key.as_deref() == Some("delete-300")),
             "escape also returns focus to the entry"
         );
+        assert!(visible(&rt, "delete-300"));
         // Filtering keeps the window over the matching entries only.
         rt.state.history.filter.replace_text("branco 150");
         rt.invalidate();

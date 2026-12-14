@@ -10,7 +10,8 @@ pub const OUT: &str = "ENGINE_ROOM_METRICS_OUT";
 pub enum Kind {
     /// Wall-clock time: depends on the machine and its load. Informative only.
     Timing,
-    /// Deterministic for the same code and input (elements, allocations).
+    /// Nearly deterministic for the same code and input (elements, allocations):
+    /// runs may differ by a few bytes.
     Count,
     /// Bytes held by the process: stable on one machine, not a timing.
     Memory,

@@ -10,15 +10,16 @@ reduced to the median across runs, which damps one noisy run without hiding a
 steady change.
 
 The report never fails on numbers: timings depend on the runner and its load,
-so they are shown as information. Counts (elements, allocations) are
-deterministic for the same code and input, so a change in them is listed as a
-change, not judged. The script exits non-zero only when the head run is
+so they are shown as information. Counts (elements, allocations) are nearly
+deterministic for the same code and input (a few bytes of allocator jitter), so
+a change in them is listed as a change, not judged. The script exits non-zero only when the head run is
 missing, empty or malformed, which means the harness itself broke.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import statistics
 import sys
 from pathlib import Path
@@ -55,8 +56,8 @@ def load(path: Path) -> dict[tuple[str, str, str], dict]:
         values = [record[field] for field in FIELDS if field in record]
         if not values:
             raise MetricsError(f"{path}:{number}: registro sem valores")
-        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in values):
-            raise MetricsError(f"{path}:{number}: valor não numérico")
+        if not all(finite(v) for v in values):
+            raise MetricsError(f"{path}:{number}: valor não numérico ou não finito")
         key = (record["suite"], record["case"], record["metric"])
         runs.setdefault(key, []).append(record)
     if not runs:
@@ -71,6 +72,13 @@ def load(path: Path) -> dict[tuple[str, str, str], dict]:
         first["runs"] = len(records)
         merged[key] = first
     return merged
+
+
+def finite(value) -> bool:
+    """A number the harness could write: not a bool, finite, within u64."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return abs(value) < 2**64 and math.isfinite(value)
 
 
 def number(value: float | None, unit: str) -> str:
@@ -136,6 +144,7 @@ def render(base: dict | None, head: dict, base_label: str, head_label: str) -> s
         "scheduling": "Filas e escalonamento (informativo)",
     }
     changed: set[tuple[str, str, str]] = set()
+    unmatched: set[tuple[str, str, str]] = set()
     for kind, title in sections.items():
         keys = sorted(k for k, r in head.items() if r["kind"] == kind)
         if not keys:
@@ -153,6 +162,8 @@ def render(base: dict | None, head: dict, base_label: str, head_label: str) -> s
                 delta = change(before, after)
                 if kind == "count" and before is not None and before != after:
                     changed.add(key)
+                if kind == "count" and before is None:
+                    unmatched.add(key)
                 lines.append(
                     f"| {key[0]} | {key[1]} | {key[2]} | {field} | {number(before, record['unit'])} | "
                     f"{number(after, record['unit'])} | {delta} |"
@@ -163,7 +174,9 @@ def render(base: dict | None, head: dict, base_label: str, head_label: str) -> s
         if gone:
             lines += ["### Casos ausentes no PR", ""] + [f"- {' · '.join(key)}" for key in gone] + [""]
     if base is not None:
-        summary = f"{len(changed)} métrica(s) de contagem mudaram" if changed else "Nenhuma contagem mudou"
+        summary = f"{len(changed)} métrica(s) de contagem mudaram" if changed else "Nenhuma contagem comparável mudou"
+        if unmatched:
+            summary += f"; {len(unmatched)} sem base comparável (nova ou de unidade/tipo diferente)"
         lines.insert(4, f"**{summary}.**\n")
     return "\n".join(lines)
 

@@ -59,8 +59,9 @@ do job e para o artefato `perf-metrics`, com o número de rodadas de cada lado.
 Ele **nunca reprova por números**. O job falha só quando o harness do PR quebra
 (pânico, asserção, suíte sem registros ou arquivo vazio ou malformado). Se a
 base não tem harness, não pode ser preparada ou falha, isso vira aviso e apenas
-o PR é medido. Enquanto `develop` não tiver o harness, será esse o caso; a
-tabela abaixo veio de uma cópia de `develop` com o harness aplicado por cima.
+o PR é medido. O PR que introduziu o harness caiu nesse caso, porque a sua base
+não o tinha. Por isso a tabela abaixo veio de uma cópia de `develop` com o
+harness aplicado por cima.
 
 ## Resultados (base = `develop` com o harness, 3 rodadas intercaladas)
 

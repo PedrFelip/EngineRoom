@@ -92,7 +92,7 @@ jobs:
           elif [ -x "$RUNNER_TEMP/base/scripts/perf-metrics.sh" ]; then
             echo "harness=true" >>"$GITHUB_OUTPUT"
           else
-            echo "A base $BASE não tem o harness de métricas; só o PR será medido."
+            echo "::notice::A base $BASE não tem o harness de métricas; só o PR será medido."
           fi
       # Base and PR builds share one target directory (dependencies compile
       # once) and their runs alternate, so runner drift hits both sides alike.

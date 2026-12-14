@@ -9,7 +9,7 @@ pub struct Summary {
     pub p95: u64,
     pub p99: u64,
     pub max: u64,
-    /// Integer mean (rounded down); exact for counts.
+    /// Integer mean, rounded down.
     pub mean: u64,
 }
 
