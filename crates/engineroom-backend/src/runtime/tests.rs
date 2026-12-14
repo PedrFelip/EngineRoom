@@ -1007,12 +1007,13 @@ fn play_jobs_publish_unless_cancelled_and_drop_awaits_them() {
         },
         "uncancelled move",
     );
-    // Observe all publications, including those in the first drain.
-    let cancelled = lock(&backend.inner.play_tasks)
-        .as_mut()
-        .and_then(|tasks| tasks.remove(&2))
-        .expect("tracked job");
-    backend.block_on(cancelled.task).expect("job finished");
+    // Observe all publications, including those in the first drain. The
+    // supervisor removes the cancelled job once it has finished.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while backend.inner.play_tasks.contains_active(&2) {
+        assert!(Instant::now() < deadline, "cancelled job never finished");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     seen.pull(&backend);
     assert!(
         !seen
@@ -1038,7 +1039,7 @@ fn play_jobs_publish_unless_cancelled_and_drop_awaits_them() {
     );
     handle.spawn_play_move(4, |_factory, _cancel| async move { Ok("e2e4".into()) });
     assert!(
-        lock(&handle.inner.play_tasks).is_none(),
+        handle.inner.play_tasks.is_closed(),
         "no job starts after shutdown"
     );
 }

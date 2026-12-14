@@ -32,13 +32,15 @@ pub mod probe;
 mod api;
 mod ports;
 mod queue;
+mod tasks;
 
 pub use api::{
     BackendError, BackendEvent, Command, DataEvent, Lifecycle, LifecycleOrigin, Query, Queue,
-    Service,
+    Service, TaskKind,
 };
 pub use ports::{FileReader, Library, LocalFileReader, Wake};
 pub use queue::OutboxStats;
+use tasks::{Spawned, TaskRegistry};
 
 use crate::{
     imports::{self, ImportTasks},
@@ -77,21 +79,6 @@ pub const IMPORT_CAPACITY: usize = 8;
 pub const HISTORY_CAPACITY: usize = 32;
 /// Pending file reads admitted before [`BackendError::Busy`].
 pub const FILE_CAPACITY: usize = 8;
-
-/// Cloneable publisher for detached jobs (for example, file-dialog exports
-/// owned by the host) that report through [`DataEvent`].
-#[derive(Clone)]
-pub struct DataPublisher {
-    inner: Arc<Inner>,
-}
-
-impl DataPublisher {
-    /// Queues `event` and invokes the wake callback.
-    pub fn publish(&self, event: DataEvent) {
-        self.inner.outbox.push_data(event);
-        (self.inner.wake)();
-    }
-}
 
 enum ImportIntent {
     Search(imports::SearchRequest),
@@ -234,11 +221,6 @@ impl Intent for HistoryIntent {
 
 impl Intent for PathBuf {}
 
-struct PlayTask {
-    cancel: tokio::sync::watch::Sender<bool>,
-    task: tokio::task::JoinHandle<()>,
-}
-
 /// Dependencies injected by the host when creating a [`Backend`].
 pub struct Config {
     /// Exclusive engine lease factory shared by sessions, play and probes.
@@ -294,11 +276,10 @@ struct Inner {
     generation: AtomicU64,
     registrations: Mutex<HashMap<String, u64>>,
     outbox: Outbox,
-    /// Play jobs by request ID; `None` once shutdown began.
-    play_tasks: Mutex<Option<HashMap<u64, PlayTask>>>,
-    probe_cancel: tokio::sync::watch::Sender<bool>,
-    /// The in-flight probe; `Err(())` once shutdown began.
-    probe_task: Mutex<Result<Option<tokio::task::JoinHandle<()>>, ()>>,
+    /// Play jobs (moves and aids) by request ID.
+    play_tasks: Arc<TaskRegistry<u64>>,
+    /// The single in-flight probe, keyed by `()`.
+    probe_tasks: Arc<TaskRegistry<()>>,
 }
 
 impl Inner {
@@ -381,7 +362,6 @@ impl Backend {
             files,
         } = config;
         let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-        let (probe_cancel, _) = tokio::sync::watch::channel(false);
         let inner = Arc::new(Inner {
             scheduler,
             runtime: runtime.handle().clone(),
@@ -394,9 +374,8 @@ impl Backend {
             generation: AtomicU64::new(0),
             registrations: Mutex::new(HashMap::new()),
             outbox: Outbox::default(),
-            play_tasks: Mutex::new(Some(HashMap::new())),
-            probe_cancel,
-            probe_task: Mutex::new(Ok(None)),
+            play_tasks: TaskRegistry::new(),
+            probe_tasks: TaskRegistry::new(),
         });
         let sessions =
             Arc::new(ReviewSessions::new(factory, repository, resources).with_scheduler(scheduler));
@@ -476,6 +455,8 @@ impl BackendHandle {
                 self.cancel_play(request);
                 Ok(())
             }
+            // Substituído pelo ator de exportação na etapa seguinte.
+            Command::ExportPgn { .. } | Command::CancelExport { .. } => Err(BackendError::Closed),
         }
     }
 
@@ -509,25 +490,6 @@ impl BackendHandle {
         self.inner.outbox.stats()
     }
 
-    /// Returns a publisher for detached host jobs reporting [`DataEvent`]s.
-    #[must_use]
-    pub fn data_publisher(&self) -> DataPublisher {
-        DataPublisher {
-            inner: self.inner.clone(),
-        }
-    }
-
-    /// Spawns a detached job on the owned runtime.
-    ///
-    /// Detached jobs are not awaited during shutdown beyond runtime
-    /// teardown; tracked work (sessions, imports, play, probes) is.
-    pub fn spawn_detached<F>(&self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.inner.runtime.spawn(future);
-    }
-
     fn open(&self, id: String, config: ReviewConfig) -> Result<(), BackendError> {
         let inner = &self.inner;
         let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -549,12 +511,7 @@ impl BackendHandle {
     }
 
     fn cancel_play(&self, request: u64) {
-        if let Some(job) = lock(&self.inner.play_tasks)
-            .as_ref()
-            .and_then(|tasks| tasks.get(&request))
-        {
-            job.cancel.send_replace(true);
-        }
+        self.inner.play_tasks.cancel(&request);
     }
 
     /// Runs a play move job under `request`, deduplicating concurrent
@@ -569,7 +526,7 @@ impl BackendHandle {
         F: FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
         Fut: Future<Output = Result<String, BackendError>> + Send + 'static,
     {
-        self.spawn_play(request, job, move |result| {
+        self.spawn_play(request, TaskKind::Play, job, move |result| {
             DataEvent::PlayMove(request, result)
         });
     }
@@ -583,47 +540,41 @@ impl BackendHandle {
         F: FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
         Fut: Future<Output = Result<Vec<(usize, i32)>, BackendError>> + Send + 'static,
     {
-        self.spawn_play(request, job, move |result| {
+        self.spawn_play(request, TaskKind::Aid, job, move |result| {
             DataEvent::PlayAid(request, result)
         });
     }
 
-    fn spawn_play<F, Fut, E>(
+    fn spawn_play<F, Fut, T>(
         &self,
         request: u64,
+        kind: TaskKind,
         job: F,
-        publish: impl FnOnce(E) -> DataEvent + Send + 'static,
+        publish: impl Fn(Result<T, BackendError>) -> DataEvent + Send + Sync + 'static,
     ) where
         F: FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
-        Fut: Future<Output = E> + Send + 'static,
-        E: Send + 'static,
+        Fut: Future<Output = Result<T, BackendError>> + Send + 'static,
+        T: Send + 'static,
     {
-        let mut guard = lock(&self.inner.play_tasks);
-        let Some(tasks) = guard.as_mut() else {
-            return;
-        };
-        tasks.retain(|_, job| !job.task.is_finished());
-        if tasks.contains_key(&request) {
-            return;
-        }
-        let (cancel_tx, closed) = tokio::sync::watch::channel(false);
-        let cancel = Cancellation {
-            closed,
-            revision: None,
-        };
-        let gate = cancel.clone();
-        let inner = self.inner.clone();
-        let task = self.inner.runtime.spawn(async move {
-            let result = job(inner.factory.clone(), cancel).await;
-            if gate.check().is_ok() {
-                inner.data(publish(result));
-            }
-        });
-        tasks.insert(
+        let publish = Arc::new(publish);
+        let failure_inner = self.inner.clone();
+        let failure_publish = publish.clone();
+        let make_inner = self.inner.clone();
+        self.inner.play_tasks.spawn_tracked(
+            &self.inner.runtime,
             request,
-            PlayTask {
-                cancel: cancel_tx,
-                task,
+            kind,
+            move |cancel| async move {
+                let gate = cancel.clone();
+                let result = job(make_inner.factory.clone(), cancel).await;
+                if gate.check().is_ok() {
+                    // Um panic do job nunca chega aqui: o supervisor do
+                    // registro publica `TaskFailed` em seu lugar.
+                    make_inner.data(publish(result));
+                }
+            },
+            move |error| {
+                failure_inner.data(failure_publish(Err(error)));
             },
         );
     }
@@ -633,23 +584,28 @@ impl BackendHandle {
     /// The slot is claimed before spawning: a duplicate start must not
     /// detach the in-flight task that shutdown awaits.
     fn start_probe(&self) -> Result<(), BackendError> {
-        let mut slot = lock(&self.inner.probe_task);
-        let Ok(slot) = slot.as_mut() else {
+        if self.inner.probe_tasks.is_closed() {
             return Err(BackendError::Closed);
-        };
-        if slot.as_ref().is_some_and(|task| !task.is_finished()) {
-            return Ok(());
         }
-        let cancel = Cancellation {
-            closed: self.inner.probe_cancel.subscribe(),
-            revision: None,
-        };
         let inner = self.inner.clone();
-        *slot = Some(self.inner.runtime.spawn(async move {
-            let result = probe::run(inner.factory.as_ref(), &cancel).await;
-            inner.data(DataEvent::Probe(result.map_err(BackendError::Review)));
-        }));
-        Ok(())
+        let failure_inner = self.inner.clone();
+        match self.inner.probe_tasks.spawn_tracked(
+            &self.inner.runtime,
+            (),
+            TaskKind::Probe,
+            move |cancel| async move {
+                let result = probe::run(inner.factory.as_ref(), &cancel).await;
+                inner.data(DataEvent::Probe(result.map_err(BackendError::Review)));
+            },
+            move |error| {
+                failure_inner.data(DataEvent::Probe(Err(error)));
+            },
+        ) {
+            // Uma duplicata não substitui a sonda em voo: o encerramento
+            // aguarda exatamente a tarefa registrada aqui.
+            (Spawned::Started | Spawned::Duplicate, _) => Ok(()),
+            (Spawned::Closed, _) => Err(BackendError::Closed),
+        }
     }
 }
 
@@ -930,18 +886,16 @@ impl SessionActor {
 impl Drop for Backend {
     fn drop(&mut self) {
         let inner = &self.handle.inner;
-        let _ = inner.probe_cancel.send(true);
-        let probe = std::mem::replace(&mut *lock(&inner.probe_task), Err(()));
-        if let Ok(Some(task)) = probe {
-            let _ = self.runtime.block_on(task);
+        let probe = inner.probe_tasks.begin_shutdown();
+        let play = inner.play_tasks.begin_shutdown();
+        for task in probe.iter().chain(play.iter()) {
+            task.signal_cancel();
         }
-        let tasks = lock(&inner.play_tasks).take().unwrap_or_default();
-        for job in tasks.values() {
-            job.cancel.send_replace(true);
-        }
-        for (_, job) in tasks {
-            let _ = self.runtime.block_on(job.task);
-        }
+        self.runtime.block_on(async move {
+            for task in probe.into_iter().chain(play) {
+                task.await_task().await;
+            }
+        });
         let mut actors = std::mem::take(&mut self.actors).into_iter();
         let mailboxes: [&dyn Fn(); 4] = [
             &|| inner.imports.close(),
