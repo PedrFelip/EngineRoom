@@ -1,11 +1,10 @@
 //! Strobe-only harness for the production manual and automatic review pipelines.
 use engineroom_application::db::mode::Mode;
+use engineroom_backend::host::adapters::{NativeEngineFactory, SqliteRepository};
 use engineroom_backend::review::{
     core,
     engine::Cancellation,
-    native_engine::NativeEngineFactory,
     pipeline::Pipeline,
-    repository::SqliteRepository,
     session::{Resources, ReviewSessions, SchedulerMode},
     types::{AnalysisKind, EngineTier, Event, LiveRequest, LiveSettings, ReviewConfig},
 };
