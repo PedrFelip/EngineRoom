@@ -168,51 +168,43 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
     {
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (done_tx, done_rx) = watch::channel(false);
-        {
-            let mut guard = lock(&self.state);
-            let Some(tasks) = guard.as_mut() else {
-                return (Spawned::Closed, None);
-            };
-            tasks.retain(|_, task| !task.is_finished());
-            if tasks.contains_key(&key) {
-                return (Spawned::Duplicate, None);
-            }
-            // Inserir antes do spawn: uma duplicata concorrente enxerga a
-            // reserva mesmo antes de o supervisor existir.
-            tasks.insert(
-                key.clone(),
-                TrackedTask {
-                    cancel: cancel_tx,
-                    task: None,
-                    finished: false,
-                },
-            );
+        // The registry stays locked until the supervisor handle is stored:
+        // a concurrent `begin_shutdown` must never take an entry whose
+        // supervisor it could not await. Spawning does not block, and the
+        // supervisor only locks the registry after the task finished.
+        let mut guard = lock(&self.state);
+        let Some(tasks) = guard.as_mut() else {
+            return (Spawned::Closed, None);
+        };
+        tasks.retain(|_, task| !task.is_finished());
+        if tasks.contains_key(&key) {
+            return (Spawned::Duplicate, None);
         }
         let cancellation = Cancellation {
             closed: cancel_rx.clone(),
             revision: None,
         };
         let inner = runtime.spawn(make(cancellation));
-        let failure_rx = cancel_rx.clone();
         let registry = self.clone();
         let running_key = key.clone();
         let supervisor = runtime.spawn(async move {
             if let Err(error) = inner.await
                 && error.is_panic()
-                && !*failure_rx.borrow()
+                && !*cancel_rx.borrow()
             {
                 on_failure(BackendError::TaskFailed(kind));
             }
             registry.finish(&running_key, &done_tx);
         });
-        {
-            let mut guard = lock(&self.state);
-            if let Some(tasks) = guard.as_mut()
-                && let Some(task) = tasks.get_mut(&key)
-            {
-                task.task = Some(supervisor);
-            }
-        }
+        tasks.insert(
+            key,
+            TrackedTask {
+                cancel: cancel_tx,
+                task: Some(supervisor),
+                finished: false,
+            },
+        );
+        drop(guard);
         (Spawned::Started, Some(TaskDone { receiver: done_rx }))
     }
 

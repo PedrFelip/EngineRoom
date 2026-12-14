@@ -72,6 +72,7 @@ pub fn compose(options: HostOptions, wake: Wake) -> Result<Backend, HostError> {
     config.scheduler = options.scheduler;
     config.resources = resources::detect_resources();
     config.history = Some(history);
+    config.engine_slots = options.engine_slots;
     Backend::new(config).map_err(HostError::Runtime)
 }
 

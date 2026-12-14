@@ -161,8 +161,9 @@ impl State {
         &mut self,
         result: Result<Option<std::path::PathBuf>, crate::file_dialog::DialogError>,
     ) {
-        let Some((request_id, path, snapshot)) =
-            self.export.picked(result.map_err(|error| error.to_string()))
+        let Some((request_id, path, snapshot)) = self
+            .export
+            .picked(result.map_err(|error| error.to_string()))
         else {
             return;
         };

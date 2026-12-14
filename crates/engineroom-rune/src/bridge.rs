@@ -4,8 +4,7 @@
 //! tasks, generation registry, cancellation and ordered shutdown now live
 //! in `engineroom-backend`. This module keeps only Rune/desktop concerns:
 //! converting the Rune [`rune::Waker`], resolving the engine/database
-//! paths and CLI/environment modes, delegating host composition, the
-//! PGN export file dialog, and adapting play jobs (which use Rune's
+//! paths and CLI/environment modes, delegating host composition, and adapting play jobs (which use Rune's
 //! match types) to the typed backend job interface. The rest of the crate
 //! talks to the backend through the typed [`Command`]/[`Query`]/
 //! [`BackendEvent`] API re-exported here, never through infrastructure
@@ -161,27 +160,14 @@ impl Bridge {
             });
     }
 
-    /// Submits a command; live analysis settings are clamped to this
-    /// machine's engine slots before they reach the backend.
+    /// Submits a command; the backend clamps live analysis settings to
+    /// this machine's engine slots.
     ///
     /// # Errors
     /// Returns the backend's structured rejection (busy queue, duplicate
     /// session, shutdown).
     pub fn send(&self, command: Command) -> Result<(), BackendError> {
-        self.core.send(match command {
-            Command::AnalyzePosition {
-                id,
-                request_id,
-                request,
-                settings,
-            } => Command::AnalyzePosition {
-                id,
-                request_id,
-                request,
-                settings: resources::clamp_live_settings(settings, resources::engine_slots()),
-            },
-            command => command,
-        })
+        self.core.send(command)
     }
 
     /// Submits a read whose result arrives as [`DataEvent`].
@@ -195,34 +181,6 @@ impl Bridge {
     /// Drains every pending backend event in processing order.
     pub fn drain(&self) -> Vec<BackendEvent> {
         self.core.drain()
-    }
-
-    pub fn export_pgn(&self, pgn: String, review: engineroom_backend::review::types::ReviewResult) {
-        let publisher = self.core.data_publisher();
-        self.core.spawn_detached(async move {
-            let result = async {
-                let Some(file) = rfd::AsyncFileDialog::new()
-                    .add_filter("PGN", &["pgn"])
-                    .set_file_name("revisao-anotada.pgn")
-                    .save_file()
-                    .await
-                else {
-                    return Ok(None);
-                };
-                let path = file.path().to_owned();
-                tokio::task::spawn_blocking(move || {
-                    let annotated = engineroom_backend::export::annotated_pgn(&pgn, &review)
-                        .map_err(|error| error.to_string())?;
-                    engineroom_backend::export::save_pgn(&path, &annotated)
-                        .map_err(|error| error.to_string())?;
-                    Ok(Some(()))
-                })
-                .await
-                .map_err(|error| error.to_string())?
-            }
-            .await;
-            publisher.publish(DataEvent::PgnExport(result.map_err(BackendError::Job)));
-        });
     }
 }
 

@@ -94,8 +94,7 @@ impl From<io::Error> for ExportError {
 /// [`ExportError::InvalidPgn`] when `source` cannot be parsed and
 /// [`ExportError::ReviewMismatch`] when the review is for another game.
 pub fn annotated_pgn(source: &str, review: &ReviewResult) -> Result<String, ExportError> {
-    let game =
-        core::extract(source).map_err(|error| ExportError::InvalidPgn(error.to_string()))?;
+    let game = core::extract(source).map_err(|error| ExportError::InvalidPgn(error.to_string()))?;
     if review.moves.len() != game.moves.len()
         || review
             .moves
@@ -164,7 +163,8 @@ pub fn save_pgn(path: &Path, pgn: &str) -> Result<(), ExportError> {
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.write_all(pgn.as_bytes())?;
     file.as_file().sync_all()?;
-    file.persist(path).map_err(|error| ExportError::from(error.error))?;
+    file.persist(path)
+        .map_err(|error| ExportError::from(error.error))?;
     Ok(())
 }
 

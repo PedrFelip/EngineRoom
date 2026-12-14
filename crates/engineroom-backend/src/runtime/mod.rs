@@ -344,6 +344,9 @@ pub struct Config {
     pub history: Option<Arc<dyn Library>>,
     /// Text-file reader for session file imports.
     pub files: Arc<dyn FileReader>,
+    /// Concurrent engine groups sharing this host; live analysis settings
+    /// are clamped to this share of threads and a bounded hash size.
+    pub engine_slots: usize,
 }
 
 impl Config {
@@ -364,6 +367,7 @@ impl Config {
             http,
             history: None,
             files: Arc::new(LocalFileReader),
+            engine_slots: crate::host::resources::engine_slots(),
         }
     }
 }
@@ -371,6 +375,7 @@ impl Config {
 /// State shared by the handle, the actors and the tracked tasks.
 struct Inner {
     scheduler: SchedulerMode,
+    engine_slots: usize,
     runtime: tokio::runtime::Handle,
     factory: Arc<dyn EngineFactory>,
     wake: Wake,
@@ -484,10 +489,12 @@ impl Backend {
             http,
             history,
             files,
+            engine_slots,
         } = config;
         let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
         let inner = Arc::new(Inner {
             scheduler,
+            engine_slots,
             runtime: runtime.handle().clone(),
             factory: factory.clone(),
             wake,
@@ -565,7 +572,10 @@ impl BackendHandle {
             } => inner.sessions.push(SessionIntent::Analyze {
                 id,
                 request_id,
-                live: Box::new((request, settings)),
+                live: Box::new((
+                    request,
+                    crate::host::resources::clamp_live_settings(settings, inner.engine_slots),
+                )),
             }),
             Command::CancelLive { id, request_id } => inner
                 .sessions

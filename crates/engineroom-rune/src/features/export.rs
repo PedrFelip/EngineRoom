@@ -109,7 +109,11 @@ impl ExportState {
     /// Forgets the export of a closed review. Returns the backend request
     /// to cancel, if one was already submitted.
     pub(crate) fn forget(&mut self, key: u64) -> Option<u64> {
-        if self.outcome.as_ref().is_some_and(|(owner, _)| *owner == key) {
+        if self
+            .outcome
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == key)
+        {
             self.outcome = None;
         }
         if self.pending_key() != Some(key) {

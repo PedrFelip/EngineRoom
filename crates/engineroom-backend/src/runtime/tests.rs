@@ -1377,10 +1377,12 @@ fn full_export_queue_rejects_with_busy_exports_without_blocking() {
         let path = temp_pgn_path(&format!("busy{id}"));
         paths.push(path.clone());
         backend.send(export_command(id, path)).expect("export");
+        // A primeira exportação passa a rodar (bloqueada no gate) antes
+        // das próximas: as outras duas ocupam a fila limitada.
+        if id == 1 {
+            gate.wait_entered();
+        }
     }
-    // A primeira exportação está em execução (bloqueada no gate); as
-    // outras duas ocupam a fila limitada.
-    gate.wait_entered();
     let rejected = backend.send(export_command(4, temp_pgn_path("busy4")));
     assert!(matches!(rejected, Err(BackendError::Busy(Queue::Exports))));
     assert_eq!(
