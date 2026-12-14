@@ -1,6 +1,6 @@
 //! Saved-game history: listing, paging, opening and deleting.
+use super::import::DraftEdit;
 use engineroom_backend::db::games::{GameCursor, GamePage, GameSummary};
-use rune::TextEdit;
 
 /// The last history request, kept so a failure can be retried as-is.
 #[derive(Clone, Debug, PartialEq)]
@@ -10,8 +10,9 @@ pub(crate) enum HistoryOperation {
     Open { id: i64, reanalyze: bool },
 }
 
+#[derive(Default)]
 pub struct HistoryState {
-    pub filter: TextEdit,
+    pub filter: DraftEdit,
     pub items: Vec<GameSummary>,
     pub cursor: Option<GameCursor>,
     pub total: i64,
@@ -24,25 +25,6 @@ pub struct HistoryState {
     /// Latest-wins token for opening a game; any navigation bumps it.
     pub(crate) load_id: u64,
     pub(crate) operation: Option<HistoryOperation>,
-}
-
-impl Default for HistoryState {
-    fn default() -> Self {
-        Self {
-            filter: TextEdit::new(""),
-            items: Vec::new(),
-            cursor: None,
-            total: 0,
-            loading: false,
-            error: None,
-            confirm_delete: None,
-            delete_pending: false,
-            delete_error: None,
-            focus_after_delete: false,
-            load_id: 0,
-            operation: None,
-        }
-    }
 }
 
 impl HistoryState {

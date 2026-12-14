@@ -155,7 +155,7 @@ impl State {
         }
     }
     pub fn drop_pgn_files(&mut self, files: &[std::path::PathBuf]) {
-        if self.import.file.busy() {
+        if (self.startup.enabled() && !self.startup.loaded) || self.import.file.busy() {
             return;
         }
         if let [path] = files {

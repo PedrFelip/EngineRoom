@@ -53,7 +53,7 @@ impl State {
             self.play.show_feedback
         };
         self.play.sessions.push(PlaySession::new(key, game));
-        self.sessions.order.push(SessionKey::Play(key));
+        self.sessions.order_mut().push(SessionKey::Play(key));
         self.play.active = Some(key);
         self.review_sidebar.set_open(true);
         self.page = Page::Play;
@@ -92,13 +92,17 @@ impl State {
             return None;
         }
         let request = self.play.next_request();
-        let entry = &mut self.play.sessions[index];
-        entry.request = Some(request);
-        Some((
-            request,
-            entry.game.opponent(),
-            entry.game.position_command(),
-        ))
+        self.play.sessions.update(index, |entry| {
+            entry.request = Some(request);
+            (
+                Some((
+                    request,
+                    entry.game.opponent(),
+                    entry.game.position_command(),
+                )),
+                false,
+            )
+        })
     }
     pub(super) fn sync_play(&mut self) {
         if self.bridge.is_none() {
@@ -134,10 +138,15 @@ impl State {
         self.sync_play_aids();
     }
     fn cancel_play_aids(&mut self) {
-        for entry in &mut self.play.sessions {
-            if let Some(request) = entry.game.aid_request.take()
-                && let Some(bridge) = &self.bridge
-            {
+        for index in 0..self.play.sessions.len() {
+            let Some(request) = self.play.sessions[index].game.aid_request else {
+                continue;
+            };
+            self.play.sessions.update(index, |entry| {
+                entry.game.aid_request = None;
+                ((), false)
+            });
+            if let Some(bridge) = &self.bridge {
                 let _ = bridge.send(crate::bridge::Command::CancelPlay(request));
             }
         }
@@ -170,8 +179,15 @@ impl State {
             return;
         };
         let request = self.play.next_request();
-        if let Some(entry) = self.play.current_mut() {
-            entry.game.aid_request = Some(request);
+        if let Some(index) = self
+            .play
+            .active
+            .and_then(|key| self.play.session_index(key))
+        {
+            self.play.sessions.update(index, |entry| {
+                entry.game.aid_request = Some(request);
+                ((), false)
+            });
         }
         bridge.play_aid(request, vec![position]);
     }
@@ -180,10 +196,13 @@ impl State {
         request: u64,
         result: Result<Vec<(usize, i32)>, String>,
     ) {
-        let Some(entry) = self.play.by_aid_request(request) else {
+        let Some(index) = self.play.aid_request_index(request) else {
             return;
         };
-        entry.apply_aid(result);
+        self.play.sessions.update(index, |entry| {
+            entry.apply_aid(result);
+            ((), false)
+        });
         self.sync_play_aids();
     }
     pub fn retry_play_aids(&mut self) {
@@ -229,9 +248,9 @@ impl State {
         self.navigate(Page::Play);
     }
     pub fn activate_play(&mut self, key: u64) {
-        if self.play.session(key).is_none() {
+        let Some(index) = self.play.session_index(key) else {
             return;
-        }
+        };
         self.invalidate_history_load();
         self.import.file.context = None;
         if self.page == Page::Play {
@@ -242,9 +261,10 @@ impl State {
         // Selection by key only: the match already owns its board, cursor,
         // orientation, pending promotion and in-flight request.
         self.play.active = Some(key);
-        if let Some(entry) = self.play.current_mut() {
+        self.play.sessions.update(index, |entry| {
             entry.enter_view();
-        }
+            ((), false)
+        });
         self.review.playing = false;
         self.page = Page::Play;
         self.sync_play();
@@ -267,7 +287,9 @@ impl State {
             self.play.active = None;
         }
         self.forget_session_order(SessionKey::Play(key));
-        self.play.sessions.retain(|entry| entry.key != key);
+        if let Some(index) = self.play.session_index(key) {
+            self.play.sessions.remove(index, |entry| entry.key);
+        }
         if visible && let Some(next) = self.play.sessions.last() {
             self.activate_play(next.key);
         }
@@ -541,18 +563,20 @@ mod ownership_tests {
     }
 
     #[test]
-    fn checkpoint_signature_observes_the_selected_match_in_place() {
+    fn checkpoint_captures_the_selected_match_in_place() {
+        use crate::session_store::SavedSession;
+
         let mut s = crate::fixtures::play_scene(2);
-        let before = s.workspace_signature();
+        s.take_workspace_changes();
         s.play_go_to(3);
-        let moved = s.workspace_signature();
-        assert_ne!(before, moved);
         *s.flipped_mut() = !s.flipped();
-        assert_ne!(moved, s.workspace_signature());
-        let doc = s.workspace_document();
-        let active = s.play.active.expect("match");
-        let saved = doc.plays.iter().find(|p| p.key() == active).expect("saved");
-        assert_eq!(saved.cursor(), 3, "capture reads the match directly");
+        let delta = s.take_workspace_changes();
+        let [(SessionKey::Play(key), Some(SavedSession::Play(saved)))] = delta.sessions.as_slice()
+        else {
+            panic!("expected just the selected game");
+        };
+        assert_eq!(Some(*key), s.play.active);
+        assert_eq!(saved.cursor(), 3);
     }
 
     #[test]

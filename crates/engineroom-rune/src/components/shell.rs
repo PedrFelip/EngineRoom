@@ -1104,7 +1104,8 @@ mod tests {
             while state.workspace.reviews.len() < sessions {
                 state.register_review(config.clone());
             }
-            for (i, entry) in state.workspace.reviews.iter_mut().enumerate() {
+            for i in 0..state.workspace.reviews.len() {
+                let entry = &mut state.workspace.reviews[i];
                 entry.folder_id = Some(format!("bench-{}", i % folders));
             }
             state.sessions.order = state

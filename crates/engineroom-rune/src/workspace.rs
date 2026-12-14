@@ -187,6 +187,7 @@ impl ReviewData {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn checkpoint_hash(&self, hash: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
 
@@ -245,19 +246,20 @@ impl WorkspaceReview {
     pub(crate) fn apply_envelope(
         &mut self,
         envelope: engineroom_backend::review::types::Envelope,
-    ) -> bool {
+    ) -> (bool, bool) {
         use engineroom_backend::review::types::Event;
         if !self
             .data
             .session
             .accepts(&envelope.session_id, envelope.sequence, envelope.request_id)
         {
-            return false;
+            return (false, false);
         }
         match envelope.event {
             Event::Progress { progress } => {
+                let resumed = self.data.real_progress.is_none() && self.data.bridge_error.is_none();
                 self.data.real_progress = Some((progress.completed, progress.total));
-                false
+                (false, resumed)
             }
             Event::Completed { result } => {
                 self.data.real_result = Some(result);
@@ -265,23 +267,25 @@ impl WorkspaceReview {
                 if !std::mem::take(&mut self.data.live_during_review) {
                     self.data.live_key = None;
                 }
-                false
+                (false, true)
             }
             Event::Error {
                 error,
                 fen: Some(_),
-            } => self.data.stop_live_with_error(error.to_string()),
+            } => (self.data.stop_live_with_error(error.to_string()), false),
             Event::Error { error, fen: None } => {
+                let was_resumable =
+                    self.data.real_progress.is_some() && self.data.bridge_error.is_none();
                 self.data.bridge_error = Some(error.to_string());
                 self.data.real_progress = None;
                 self.data.live_running = false;
                 self.data.live_during_review = false;
-                true
+                (true, was_resumable)
             }
             Event::LiveStarted { .. } => {
                 self.data.live_running = true;
                 self.data.live_error = None;
-                false
+                (false, false)
             }
             Event::LiveCompleted { analysis, .. } => {
                 self.data.live_running = false;
@@ -295,19 +299,20 @@ impl WorkspaceReview {
                         .live_positions
                         .insert(analysis.fen.clone(), analysis);
                 }
-                false
+                (false, false)
             }
             Event::Classification {
                 node_id,
                 classification,
             } => {
+                let revision = self.data.variations.revision();
                 self.data
                     .apply_variation_classification(&node_id, classification);
-                false
+                (false, self.data.variations.revision() != revision)
             }
             Event::Warning { error } => {
                 eprintln!("review warning: {error}");
-                false
+                (false, false)
             }
         }
     }
@@ -350,7 +355,7 @@ impl WorkspaceReview {
 /// active entry (or the draft) in place, and bridge events route straight
 /// to the entry owning their session, active or not.
 pub(crate) struct Workspace {
-    pub reviews: Vec<WorkspaceReview>,
+    pub reviews: crate::checkpoint_entries::Entries<WorkspaceReview>,
     pub active: Option<u64>,
     /// Slot for frame-time reads. The stable key remains authoritative.
     pub(super) slot: usize,
@@ -370,7 +375,7 @@ pub(crate) struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
-            reviews: Vec::new(),
+            reviews: Default::default(),
             active: None,
             slot: 0,
             next_key: 0,
@@ -474,7 +479,7 @@ impl Workspace {
 
     /// Removes the entry at `index`, keeping the cached slot consistent.
     pub(super) fn remove(&mut self, index: usize) -> WorkspaceReview {
-        let entry = self.reviews.remove(index);
+        let entry = self.reviews.remove(index, |entry| entry.key);
         if index < self.slot {
             self.slot -= 1;
         }
@@ -488,7 +493,8 @@ impl Workspace {
 
     #[cfg(test)]
     pub(crate) fn review_mut_by_key(&mut self, key: u64) -> Option<&mut WorkspaceReview> {
-        self.reviews.iter_mut().find(|entry| entry.key == key)
+        let index = self.index_of(key)?;
+        self.reviews.get_mut(index)
     }
 
     /// Index of the entry owning bridge session `id`, if any.
@@ -509,7 +515,10 @@ impl Workspace {
     ) -> Option<bool> {
         let index = self.session_index(&envelope.session_id)?;
         let was_active = self.active == Some(self.reviews[index].key);
-        Some(self.reviews[index].apply_envelope(envelope) && was_active)
+        let halt = self
+            .reviews
+            .update(index, |entry| entry.apply_envelope(envelope));
+        Some(halt && was_active)
     }
 
     /// Routes one lifecycle event straight to the entry that owns it, with
@@ -526,20 +535,24 @@ impl Workspace {
         };
         let index = self.session_index(id)?;
         let was_active = self.active == Some(self.reviews[index].key);
-        let entry = &mut self.reviews[index];
-        let halt = match event {
-            BridgeLifecycle::Opened { id } => {
-                entry.data.session.acquired(&id);
-                false
-            }
-            BridgeLifecycle::Closed { id } => {
-                entry.data.session.closed(&id);
-                false
-            }
-            BridgeLifecycle::Error { id, error, origin } => {
-                entry.handle_lifecycle_error(&id, &error, origin)
-            }
-        };
+        let halt = self.reviews.update(index, |entry| {
+            let before = entry.data.real_progress.is_some() && entry.data.bridge_error.is_none();
+            let halt = match event {
+                BridgeLifecycle::Opened { id } => {
+                    entry.data.session.acquired(&id);
+                    false
+                }
+                BridgeLifecycle::Closed { id } => {
+                    entry.data.session.closed(&id);
+                    false
+                }
+                BridgeLifecycle::Error { id, error, origin } => {
+                    entry.handle_lifecycle_error(&id, &error, origin)
+                }
+            };
+            let after = entry.data.real_progress.is_some() && entry.data.bridge_error.is_none();
+            (halt, before != after)
+        });
         Some(halt && was_active)
     }
 }
@@ -641,7 +654,7 @@ impl State {
     pub(crate) fn register_review(&mut self, config: ReviewConfig) {
         let key = self.workspace.register(config);
         self.sessions
-            .order
+            .order_mut()
             .push(crate::session_style::SessionKey::Review(key));
     }
     pub fn activate_review(&mut self, key: u64) {
@@ -760,6 +773,7 @@ impl State {
 }
 
 impl WorkspaceReview {
+    #[cfg(test)]
     pub(crate) fn checkpoint_hash(&self, hash: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         self.key.hash(hash);
@@ -880,7 +894,7 @@ impl State {
         for index in 0..self.workspace.reviews.len() {
             let key = self.workspace.reviews[index].key;
             let is_active = self.workspace.active == Some(key);
-            let entry = &mut self.workspace.reviews[index];
+            let entry = &self.workspace.reviews[index];
             if entry.data.session.id().is_some() {
                 continue;
             }
@@ -890,6 +904,7 @@ impl State {
             let id = next_session_id();
             let mut config = entry.config.clone();
             config.initial_result = entry.data.real_result.clone();
+            let entry = &mut self.workspace.reviews[index];
             match bridge.send(crate::bridge::Command::OpenReview {
                 id: id.clone(),
                 config,
@@ -906,7 +921,6 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use crate::state::Page;
 
     #[test]
     fn switching_reviews_only_changes_the_selected_key() {
@@ -1069,23 +1083,26 @@ mod tests {
             .find(|review| review.key == first)
             .expect("saved active review");
         assert_eq!(saved.view.ply, 5);
-        assert_eq!(doc.active_review, Some(first));
+        assert_eq!(doc.globals.active_review, Some(first));
     }
 
     #[test]
-    fn background_signature_tracks_each_entry() {
+    fn background_checkpoint_captures_the_changed_entry() {
+        use crate::{session_store::SavedSession, session_style::SessionKey};
         let mut state = crate::fixtures::workspace_scene();
         let second = state.workspace.reviews[1].key;
-        let before = state.workspace_signature();
-        let original_ply = state.review_by_key(second).unwrap().data.ply;
-        state.review_mut_by_key(second).unwrap().data.ply = original_ply + 1;
-        assert_ne!(before, state.workspace_signature());
-        state.review_mut_by_key(second).unwrap().data.ply = original_ply;
-        assert_eq!(before, state.workspace_signature());
-        state.activate_review(second);
-        state.data_mut().ply = original_ply + 1;
-        assert_ne!(before, state.workspace_signature());
-        assert_eq!(state.page, Page::Review);
+        state.take_workspace_changes();
+        state.review_mut_by_key(second).unwrap().data.ply = 3;
+        let delta = state.take_workspace_changes();
+        let [(SessionKey::Review(key), Some(SavedSession::Review(saved)))] =
+            delta.sessions.as_slice()
+        else {
+            panic!("expected just the background review");
+        };
+        assert_eq!(*key, second);
+        assert_eq!(saved.view.ply, 3);
+        assert!(delta.globals.is_none());
+        assert!(state.take_workspace_changes().is_empty());
     }
 
     #[test]

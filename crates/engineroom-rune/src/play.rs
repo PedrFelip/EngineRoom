@@ -150,7 +150,7 @@ pub struct Play {
     pub draw_side: Side,
     pub draw_show_eval: bool,
     pub draw_show_feedback: bool,
-    pub sessions: Vec<PlaySession>,
+    pub sessions: crate::checkpoint_entries::Entries<PlaySession>,
     /// Key of the selected match. It stays selected while another page is
     /// visible; `Page::Play` shows it again on return.
     pub active: Option<u64>,
@@ -170,7 +170,7 @@ impl Default for Play {
             draw_side: Side::White,
             draw_show_eval: false,
             draw_show_feedback: false,
-            sessions: Vec::new(),
+            sessions: Default::default(),
             active: None,
             next_key: 0,
             rating: 1500,
@@ -189,7 +189,8 @@ impl Play {
         self.sessions.iter().find(|entry| entry.key == key)
     }
     pub fn session_mut(&mut self, key: u64) -> Option<&mut PlaySession> {
-        self.sessions.iter_mut().find(|entry| entry.key == key)
+        let index = self.session_index(key)?;
+        self.sessions.get_mut(index)
     }
     /// The selected match, read in place.
     pub fn current(&self) -> Option<&PlaySession> {
@@ -220,14 +221,16 @@ impl Play {
         self.request
     }
     pub fn by_request(&mut self, request: u64) -> Option<&mut PlaySession> {
-        self.sessions
-            .iter_mut()
-            .find(|entry| entry.request == Some(request))
+        let index = self
+            .sessions
+            .iter()
+            .position(|entry| entry.request == Some(request))?;
+        self.sessions.get_mut(index)
     }
-    pub fn by_aid_request(&mut self, request: u64) -> Option<&mut PlaySession> {
+    pub fn aid_request_index(&self, request: u64) -> Option<usize> {
         self.sessions
-            .iter_mut()
-            .find(|entry| entry.game.aid_request == Some(request))
+            .iter()
+            .position(|entry| entry.game.aid_request == Some(request))
     }
 }
 
