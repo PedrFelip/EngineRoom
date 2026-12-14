@@ -254,7 +254,11 @@ impl State {
         changed
     }
 
-    pub(crate) fn checkpoint_workspace(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
+    pub(crate) fn checkpoint_workspace(
+        &mut self,
+        now: f64,
+        wake_after: impl FnOnce(std::time::Duration),
+    ) -> bool {
         if !self.startup.writable || self.startup.checkpoint_in_flight {
             return false;
         }
@@ -264,7 +268,7 @@ impl State {
         }
         let elapsed = now - self.startup.last_checkpoint;
         if elapsed < 1.0 {
-            tx.wake_after(std::time::Duration::from_secs_f64(
+            wake_after(std::time::Duration::from_secs_f64(
                 (1.0 - elapsed).clamp(0.01, 1.0),
             ));
             return false;
@@ -571,6 +575,100 @@ mod revision_tests {
         state.startup.loaded = true;
         state.drop_pgn_files(&[]);
         assert!(state.import.error.is_some());
+    }
+
+    #[test]
+    fn last_edit_waits_for_the_checkpoint_deadline_and_previous_ack() {
+        use crate::session_store::Store;
+        use std::{
+            sync::{Arc, mpsc},
+            time::Duration,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let (wake, events) = mpsc::channel();
+        let mut state = State::default();
+        state.startup.wake = Some(Arc::new(|| {}));
+        state.startup.store = Some(Store::open(dir.path().join("workspace.json"), move || {
+            let _ = wake.send(());
+        }));
+        let no_timer = |_| panic!("unexpected checkpoint timer");
+        state.checkpoint_workspace(1.0, no_timer);
+        assert!(!state.startup.checkpoint_in_flight);
+        events.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(state.poll_startup());
+        assert!(state.startup.writable);
+
+        let mut scheduled = None;
+        state.checkpoint_workspace(0.75, |delay| scheduled = Some(delay));
+        assert_eq!(scheduled, Some(Duration::from_millis(250)));
+        assert!(!state.startup.checkpoint_in_flight);
+        state.checkpoint_workspace(1.0, no_timer);
+        assert!(state.startup.checkpoint_in_flight);
+
+        state.import.pgn.replace_text("1. d4 *");
+        state.checkpoint_workspace(2.0, no_timer);
+        assert_eq!(state.startup.last_checkpoint, 1.0);
+        events.recv_timeout(Duration::from_secs(5)).unwrap();
+        state.poll_startup();
+        assert!(!state.startup.checkpoint_in_flight);
+        state.checkpoint_workspace(2.0, no_timer);
+        events.recv_timeout(Duration::from_secs(5)).unwrap();
+        state.poll_startup();
+        assert!(!state.startup.checkpoint_in_flight);
+        assert!(!state.workspace_is_dirty(state.workspace_stamp()));
+
+        let (wake, events) = mpsc::channel();
+        let mut reopened = State::default();
+        reopened.startup.wake = Some(Arc::new(|| {}));
+        reopened.startup.store = Some(Store::open(dir.path().join("workspace.json"), move || {
+            let _ = wake.send(());
+        }));
+        events.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(reopened.poll_startup());
+        assert_eq!(reopened.import.pgn.text, "1. d4 *");
+    }
+
+    #[test]
+    fn creating_collapsing_and_deleting_a_folder_captures_its_definition() {
+        use crate::session_style::SessionKey;
+
+        let mut state = crate::fixtures::play_scene(1);
+        state.take_workspace_changes();
+        state.edit_folder(None, Some(SessionKey::Play(1)));
+        state.sessions.folder_name.replace_text("Torneio");
+        state.save_folder();
+        let created = state.take_workspace_changes();
+        let presentation = created.globals.unwrap().presentation.unwrap();
+        let folder = &presentation.folders[0];
+        assert_eq!(folder.name, "Torneio");
+        assert_eq!(created.sessions.len(), 1);
+
+        state.toggle_folder(folder.id.clone());
+        let collapsed = state.take_workspace_changes();
+        assert!(
+            collapsed
+                .globals
+                .unwrap()
+                .presentation
+                .unwrap()
+                .collapsed_folders
+                .contains(&folder.id)
+        );
+        assert!(collapsed.sessions.is_empty());
+
+        state.delete_folder(&folder.id);
+        let deleted = state.take_workspace_changes();
+        assert!(
+            deleted
+                .globals
+                .unwrap()
+                .presentation
+                .unwrap()
+                .folders
+                .is_empty()
+        );
+        assert_eq!(deleted.sessions.len(), 1);
     }
 
     #[test]
