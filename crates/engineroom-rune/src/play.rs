@@ -1,4 +1,5 @@
 //! Local games against Stockfish, independent of review and variation state.
+use crate::features::board::{BoardIntent, BoardView, Persisted};
 use crate::game::Game;
 use engineroom_backend::runtime::BackendError;
 use shakmaty::{Chess, Color, EnPassantMode, Move, Position, fen::Fen, san::SanPlus, uci::UciMove};
@@ -27,28 +28,28 @@ pub struct PlaySession {
     pub folder_id: Option<String>,
     pub game: Match,
     pub cursor: usize,
-    pub flipped: bool,
     pub error: Option<String>,
-    pub promotion: Option<(usize, usize)>,
-    /// Transient square selection; never persisted, cleared on activation.
-    pub selected_square: Option<usize>,
-    /// Compact move list toggle; never persisted, reset on activation.
-    pub compact_panel: bool,
+    /// Board presentation. Orientation and the pending promotion are saved;
+    /// the square selection and the compact list are reset on activation.
+    pub board: BoardView,
 }
 
 impl PlaySession {
+    /// Board fields a match writes to its checkpoint.
+    pub(crate) const BOARD: Persisted = Persisted::OrientationAndPromotion;
+
     pub fn new(key: u64, game: Match) -> Self {
         Self {
             request: None,
             key,
             folder_id: None,
-            flipped: game.human.is_black(),
+            board: BoardView {
+                flipped: game.human.is_black(),
+                ..BoardView::default()
+            },
             game,
             cursor: 0,
             error: None,
-            promotion: None,
-            selected_square: None,
-            compact_panel: false,
         }
     }
     /// Whether the human may move on the visible board right now.
@@ -65,7 +66,7 @@ impl PlaySession {
     pub fn push_move(&mut self, m: Move) {
         self.error = self.game.push(m).err();
         self.cursor = self.game.moves.len();
-        self.selected_square = None;
+        self.board.apply(BoardIntent::Select(None), Self::BOARD);
     }
     /// Applies the engine reply. A reader following the live end of the
     /// game keeps following it; one browsing history stays where it is.
@@ -95,30 +96,17 @@ impl PlaySession {
     }
     pub fn go_to(&mut self, ply: usize) {
         self.cursor = ply.min(self.game.moves.len());
-        self.selected_square = None;
-        self.promotion = None;
+        self.board.apply(BoardIntent::ClearInput, Self::BOARD);
     }
     pub fn resign(&mut self) {
         self.game.resign();
-        self.selected_square = None;
-        self.promotion = None;
-    }
-    /// Resets transient view state when the match becomes visible.
-    pub fn enter_view(&mut self) {
-        self.selected_square = None;
-        self.compact_panel = false;
+        self.board.apply(BoardIntent::ClearInput, Self::BOARD);
     }
 }
 
 /// Board controls used while the Play page shows no match (setup screen).
 /// Writes land here and are discarded by the next match; no session reads it.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct IdleBoard {
-    pub flipped: bool,
-    pub selected_square: Option<usize>,
-    pub promotion: Option<(usize, usize)>,
-    pub compact_panel: bool,
-}
+pub type IdleBoard = BoardView;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PlaySetup {

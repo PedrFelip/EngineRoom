@@ -171,8 +171,8 @@ impl SavedPlay {
                 .collect(),
             resigned: s.game.reason == Some("Desistência"),
             cursor: s.cursor,
-            flipped: s.flipped,
-            promotion: s.promotion,
+            flipped: s.board.flipped,
+            promotion: s.board.promotion,
         }
     }
     fn restore(self) -> Result<PlaySession, String> {
@@ -217,11 +217,12 @@ impl SavedPlay {
                 .filter(|id| !id.is_empty() && !id.contains('/')),
             game,
             cursor,
-            flipped: self.flipped,
             error: None,
-            promotion,
-            selected_square: None,
-            compact_panel: false,
+            board: crate::features::board::BoardView {
+                flipped: self.flipped,
+                promotion,
+                ..Default::default()
+            },
         })
     }
 }
@@ -795,7 +796,7 @@ mod tests {
         let variation = s
             .variations()
             .san(s.active_variation().expect("candidate variation"));
-        *s.review_tab_mut() = ReviewTab::Analysis;
+        s.data_mut().review_tab = ReviewTab::Analysis;
         for i in 0..15 {
             s.open_play_setup();
             s.play.rating = 1400 + i * 50;
@@ -883,8 +884,8 @@ mod tests {
     fn restores_incomplete_analysis_as_resumable_not_completed() {
         let mut s = State::fixture();
         s.activate_review(s.workspace.active.expect("review"));
-        *s.real_result_mut() = None;
-        *s.real_progress_mut() = Some((4, 17));
+        s.data_mut().real_result = None;
+        s.data_mut().real_progress = Some((4, 17));
         s.bridge_error = None;
         let restored = roundtrip(&mut s);
         assert!(restored.real_result().is_none());
@@ -1050,7 +1051,7 @@ mod tests {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
         state.play.sessions[0].cursor = 0;
-        state.play.sessions[0].flipped = true;
+        state.play.sessions[0].board.flipped = true;
         let first = SavedPlay::capture(&state.play.sessions[0]);
         assert!(
             store
@@ -1060,7 +1061,7 @@ mod tests {
                 })
                 .is_err()
         );
-        assert!(!load_db(&path).plays[0].flipped);
+        assert!(!load_db(&path).plays[0].board.flipped);
         lock.rollback().unwrap();
         store
             .flush(Delta {
@@ -1069,7 +1070,7 @@ mod tests {
             })
             .unwrap();
         let restored = load_db(&path);
-        assert!(restored.plays[0].flipped);
+        assert!(restored.plays[0].board.flipped);
         assert_eq!(restored.document.pgn, "1. e4 *");
         // The move record is already staged when PGN validation fails.
         assert!(
@@ -1259,9 +1260,9 @@ mod perf_fixture {
         let path = std::env::var_os("ENGINE_ROOM_PERF_REVIEW").expect("set fixture output path");
         let mut state = crate::state::State::fixture();
         let pgn = format!("{} *", "Nf3 Nf6 Ng1 Ng8 ".repeat(50));
-        *state.game_mut() = crate::game::parse(&pgn).expect("long headless game is legal");
-        *state.real_result_mut() = None;
-        *state.real_progress_mut() = None;
+        state.data_mut().game = crate::game::parse(&pgn).expect("long headless game is legal");
+        state.data_mut().real_result = None;
+        state.data_mut().real_progress = None;
         state.import.pgn.replace_text(pgn);
         state.prepare();
         state.start_review();

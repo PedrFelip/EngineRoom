@@ -57,8 +57,8 @@ pub fn result() -> ReviewResult {
 impl State {
     pub fn fixture() -> Self {
         let mut state = Self::default();
-        *state.game_mut() = game::parse(game::DEMO_PGN).expect("fixture PGN");
-        *state.real_result_mut() = Some(result());
+        state.data_mut().game = game::parse(game::DEMO_PGN).expect("fixture PGN");
+        state.data_mut().real_result = Some(result());
         state.register_review(engineroom_backend::review::types::ReviewConfig {
             pgn: game::DEMO_PGN.into(),
             meta: core::extract(game::DEMO_PGN).unwrap().meta,
@@ -156,7 +156,7 @@ pub fn workspace_scene() -> State {
     state.prepare();
     state.start_review();
     state.clear_review_error();
-    *state.real_progress_mut() = Some((5, 17));
+    state.data_mut().real_progress = Some((5, 17));
     state.activate_review(first);
     state
 }

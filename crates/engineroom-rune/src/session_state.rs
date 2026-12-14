@@ -144,12 +144,8 @@ impl State {
         self.section = d.globals.section;
         self.previous_page = d.globals.previous_page;
         if let Some(game) = draft {
-            let flipped = self.workspace.draft.flipped;
-            self.workspace.draft = crate::state::ReviewData {
-                game,
-                flipped,
-                ..crate::state::ReviewData::default()
-            };
+            let flipped = self.workspace.draft.board.flipped;
+            self.workspace.draft = crate::state::ReviewData::draft(game, flipped);
         }
         if self.previous_page == Page::Review && self.workspace.active.is_none() {
             self.previous_page = Page::Home;
@@ -161,8 +157,8 @@ impl State {
         if self.page != Page::Review && self.page != Page::Play {
             // The draft was just replaced above (or is empty); review
             // selections stay in their entries for when Review reopens.
-            self.workspace.draft.promotion_pending = None;
-            self.workspace.draft.selected_square = None;
+            self.workspace.draft.board.promotion = None;
+            self.workspace.draft.board.selected_square = None;
         }
     }
     pub fn poll_startup(&mut self) -> bool {
@@ -443,8 +439,8 @@ impl State {
                 entry.game.moves.len(),
                 entry.game.result,
                 entry.cursor,
-                entry.flipped,
-                entry.promotion,
+                entry.board.flipped,
+                entry.board.promotion,
                 &entry.folder_id,
             )
                 .hash(&mut hash);
@@ -802,6 +798,155 @@ mod revision_tests {
         ] if *changed == review));
         assert!(delta.order.is_some());
         assert!(!state.workspace_is_dirty(state.workspace_stamp()));
+    }
+
+    #[test]
+    fn view_only_intents_do_not_capture_sessions() {
+        use crate::{session_store::SavedSession, session_style::SessionKey, state::Page};
+
+        let mut state = crate::fixtures::play_scene(1);
+        state.navigate(Page::Home);
+        state.take_workspace_changes();
+        // Entering Play clears the match selection, which is never saved.
+        state.navigate(Page::Play);
+        state.click_square(62);
+        assert_eq!(state.selected_square(), Some(62));
+        state.set_compact_panel(true);
+        state.clear_square_selection();
+        let delta = state.take_workspace_changes();
+        assert!(
+            delta.sessions.is_empty(),
+            "match view changes were captured"
+        );
+        state.flip_board();
+        let delta = state.take_workspace_changes();
+        assert!(matches!(
+            delta.sessions.as_slice(),
+            [(SessionKey::Play(1), Some(SavedSession::Play(_)))]
+        ));
+
+        let mut state = crate::fixtures::workspace_scene();
+        state.take_workspace_changes();
+        let tab = state.review_tab();
+        state.set_review_tab(tab);
+        state.select_candidate(state.selected_candidate());
+        state.set_profile(state.profile());
+        state.set_depth(state.depth());
+        state.set_manual_time(state.manual_time());
+        state.cancel_promotion();
+        assert!(state.take_workspace_changes().sessions.is_empty());
+        state.set_depth(state.depth() + 1);
+        state.set_review_tab(crate::state::ReviewTab::Summary);
+        let delta = state.take_workspace_changes();
+        let [(_, Some(SavedSession::Review(review)))] = delta.sessions.as_slice() else {
+            panic!("the active review should be captured once");
+        };
+        assert_eq!(review.view.tab, crate::state::ReviewTab::Summary);
+        assert_eq!(review.view.depth, state.depth());
+    }
+
+    #[test]
+    fn settings_without_an_active_review_change_only_the_defaults() {
+        let mut state = crate::fixtures::workspace_scene();
+        state.navigate(crate::state::Page::Home);
+        assert!(state.workspace.active.is_none());
+        state.take_workspace_changes();
+        state.set_depth(31);
+        state.set_profile(crate::state::Profile::Deep);
+        state.set_manual_time(true);
+        let delta = state.take_workspace_changes();
+        assert!(delta.sessions.is_empty());
+        let globals = delta.globals.expect("configure defaults are globals");
+        assert_eq!(
+            (globals.depth, globals.profile, globals.manual_time),
+            (31, crate::state::Profile::Deep, true)
+        );
+    }
+
+    #[test]
+    fn edits_inside_the_checkpoint_window_survive_only_a_flush() {
+        use crate::session_store::Store;
+        use std::{
+            sync::{Arc, mpsc},
+            time::Duration,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let open = || {
+            let (wake, events) = mpsc::channel();
+            let mut state = State::default();
+            state.startup.wake = Some(Arc::new(|| {}));
+            state.startup.store = Some(Store::open(path.clone(), move || {
+                let _ = wake.send(());
+            }));
+            events.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(state.poll_startup());
+            (state, events)
+        };
+
+        let (mut state, events) = open();
+        state.import.pgn.replace_text("1. d4 *");
+        state.checkpoint_workspace(10.0, |_| panic!("deadline already passed"));
+        events.recv_timeout(Duration::from_secs(5)).unwrap();
+        state.poll_startup();
+        // An abrupt exit inside the next one-second window loses this edit:
+        // it only lives in the UI until the next checkpoint or a flush.
+        state.import.pgn.replace_text("1. c4 *");
+        drop(state);
+        let (mut state, _events) = open();
+        assert_eq!(state.import.pgn.text, "1. d4 *");
+
+        state.import.pgn.replace_text("1. c4 *");
+        state.flush_workspace();
+        drop(state);
+        let (state, _events) = open();
+        assert_eq!(state.import.pgn.text, "1. c4 *");
+    }
+
+    #[test]
+    #[ignore = "medição de gravações causadas por interações de visualização"]
+    fn view_interaction_write_bench() {
+        use crate::state::Page;
+        for count in [10, 50] {
+            let mut state = State::fixture();
+            let template = state.workspace.reviews[0].clone();
+            for _ in 1..count / 2 {
+                state.workspace.draft = template.data.clone();
+                state.register_review(template.config.clone());
+            }
+            for _ in 1..count / 2 {
+                state.start_play();
+                state.click_square(52);
+                state.click_square(36);
+            }
+            // The visible match waits for the human, so square input is live.
+            state.start_play();
+            state.take_workspace_changes();
+            let (mut captured, mut bytes) = (0, 0);
+            for step in 0..100 {
+                if step % 10 == 0 {
+                    state.navigate(Page::Home);
+                    state.navigate(Page::Play);
+                }
+                state.click_square(if step % 2 == 0 { 62 } else { 57 });
+                assert!(state.selected_square().is_some());
+                for (_, session) in state.take_workspace_changes().sessions {
+                    use crate::session_store::SavedSession;
+                    captured += 1;
+                    bytes += match session {
+                        Some(SavedSession::Review(review)) => serde_json::to_vec(&review),
+                        Some(SavedSession::Play(play)) => serde_json::to_vec(&play),
+                        None => Ok(Vec::new()),
+                    }
+                    .unwrap()
+                    .len();
+                }
+            }
+            println!(
+                "{count} sessões | 100 checkpoints com seleção de casas e retorno a Play | {captured} sessões capturadas | {bytes} bytes de JSON"
+            );
+        }
     }
 
     #[test]

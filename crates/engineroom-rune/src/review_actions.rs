@@ -68,11 +68,7 @@ impl State {
                     return;
                 }
             };
-            self.workspace.draft = ReviewData {
-                game: parsed,
-                flipped: inherited_flipped,
-                ..ReviewData::default()
-            };
+            self.workspace.draft = ReviewData::draft(parsed, inherited_flipped);
         }
         self.bridge_error = None;
         self.register_review(config.clone());
@@ -314,7 +310,7 @@ mod tests {
         let mut state = State::fixture();
         state.bridge = Some(bridge);
         state.page = Page::Review;
-        state.session_mut().open("live".into());
+        state.data_mut().session.open("live".into());
         state.preferences.live_engine = true;
         state.review.playing = true;
 
@@ -341,8 +337,18 @@ mod tests {
         let rejected_id = rejected_id.expect("rejected request");
         let accepted_id = accepted_id.expect("retried request");
         assert!(accepted_id > rejected_id);
-        assert!(!state.session_mut().accepts("live", 1, Some(rejected_id)));
-        assert!(state.session_mut().accepts("live", 2, Some(accepted_id)));
+        assert!(
+            !state
+                .data_mut()
+                .session
+                .accepts("live", 1, Some(rejected_id))
+        );
+        assert!(
+            state
+                .data_mut()
+                .session
+                .accepts("live", 2, Some(accepted_id))
+        );
 
         state.sync_live_with(|_, _| panic!("accepted request must not be duplicated"));
     }

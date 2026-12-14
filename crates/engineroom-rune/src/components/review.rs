@@ -259,7 +259,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                     .label("Girar tabuleiro")
                     .help("Girar tabuleiro")
                     .shortcut("F")
-                    .on_press(|s: &mut State| *s.flipped_mut() = !s.flipped())
+                    .on_press(|s: &mut State| s.flip_board())
                     .build(k),
                 k,
             )
@@ -275,7 +275,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                     .label("Voltar à partida")
                     .help("Voltar à partida")
                     .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                        *s.selected_square_mut() = None;
+                        s.clear_square_selection();
                         s.go_to(s.ply());
                         crate::reveal_move(s, tx);
                     })
@@ -753,11 +753,11 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
         .label("Painéis da revisão")
         .width(None)
         .on_pick(|s: &mut State, i, tx| {
-            *s.review_tab_mut() = match i {
+            s.set_review_tab(match i {
                 0 => ReviewTab::Moves,
                 1 => ReviewTab::Analysis,
                 _ => ReviewTab::Summary,
-            };
+            });
             s.review.playing = false;
             if i == 0 {
                 crate::reveal_move(s, tx);
@@ -840,13 +840,13 @@ fn toolbar(s: &State, k: &Kit, compact: bool) -> El {
     .label("Área da revisão")
     .width(None)
     .on_pick(|s: &mut State, i, tx| {
-        *s.compact_panel_mut() = i != 0;
+        s.set_compact_panel(i != 0);
         if i != 0 {
-            *s.review_tab_mut() = match i {
+            s.set_review_tab(match i {
                 1 => ReviewTab::Moves,
                 2 => ReviewTab::Analysis,
                 _ => ReviewTab::Summary,
-            };
+            });
         }
         s.review.playing = false;
         if i == 1 {
@@ -924,7 +924,7 @@ pub(super) fn promotion_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
         .open(s.promotion_pending().is_some())
         .width(440.0)
         .fit()
-        .on_close(|s: &mut State| *s.promotion_pending_mut() = None)
+        .on_close(|s: &mut State| s.cancel_promotion())
         .child(choices.padding(16.0))
         .build(k, layers);
 }

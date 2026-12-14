@@ -578,8 +578,8 @@ fn close_during_stalled_initial_review_is_not_blocked_by_live_cancel() {
     state.bridge = Some(bridge);
     state.import.pgn.replace_text("1. e4 e5 *");
     state.prepare();
-    *state.profile_mut() = crate::state::Profile::Manual;
-    *state.depth_mut() = 3;
+    state.set_profile(crate::state::Profile::Manual);
+    state.set_depth(3);
     state.start_review();
 
     // Wait until the initial review has acquired the stalled engine, so no
@@ -644,8 +644,8 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     state.bridge = Some(bridge);
     state.import.pgn.replace_text("1. e4 e5 *");
     state.prepare();
-    *state.profile_mut() = crate::state::Profile::Manual;
-    *state.depth_mut() = 3;
+    state.set_profile(crate::state::Profile::Manual);
+    state.set_depth(3);
     state.preferences.search_seconds = 1;
     state.preferences.lines = 2;
     state.preferences.threads_auto = false;
@@ -670,7 +670,7 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     state.click_square(52); // e2
     state.click_square(36); // e4
     assert!(state.active_variation().is_some());
-    while state.displayed_classification().is_none() || state.live_positions().is_empty() {
+    while state.displayed_classification().is_none() || state.data().live_positions.is_empty() {
         state.poll_bridge();
         assert!(
             state.review_error().is_none(),
@@ -702,7 +702,7 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     state.go_to(2);
     state.poll_bridge();
     let latest_fen = core::fen(state.position());
-    while !state.live_positions().contains_key(&latest_fen) {
+    while !state.data().live_positions.contains_key(&latest_fen) {
         state.poll_bridge();
         assert!(
             state.live_error().is_none(),
@@ -1112,8 +1112,8 @@ fn real_stockfish_workspace_switch_during_analysis_preserves_completed_review() 
     let (b, wake) = bridge(Arc::new(NativeEngineFactory::new(engine)), repo);
     let mut state = State::default();
     state.bridge = Some(b);
-    *state.profile_mut() = Profile::Manual;
-    *state.depth_mut() = 3;
+    state.set_profile(Profile::Manual);
+    state.set_depth(3);
     state.import.pgn.replace_text("1. e4 e5 *");
     state.prepare();
     state.start_review();
@@ -1133,11 +1133,11 @@ fn real_stockfish_workspace_switch_during_analysis_preserves_completed_review() 
     }
     let first = state.workspace.active.unwrap();
     state.go_to(2);
-    *state.flipped_mut() = true;
+    state.board_mut().flipped = true;
     state.navigate(Page::Home);
     state.import.pgn.replace_text("1. d4 d5 2. c4 e6 *");
     state.prepare();
-    *state.depth_mut() = 30;
+    state.set_depth(30);
     state.start_review();
     let second = state.workspace.active.unwrap();
     assert_ne!(first, second);

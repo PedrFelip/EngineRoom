@@ -11,7 +11,7 @@ impl State {
         let has_bridge = self.bridge.is_some();
         let sound_on = self.preferences.sound;
         let data = self.data_mut();
-        data.promotion_pending = None;
+        data.board.promotion = None;
         let previous_ply = data.ply;
         let was_mainline = data.active_variation.is_none();
         data.ply = ply.min(data.game.moves.len());
@@ -32,7 +32,7 @@ impl State {
         self.review.playing = false;
         let data = self.data_mut();
         data.active_variation = None;
-        data.selected_square = None;
+        data.board.selected_square = None;
         data.selected_candidate = 0;
     }
     pub fn go_to_variation(&mut self, index: usize, cursor: usize) {
@@ -44,7 +44,7 @@ impl State {
         variation.cursor = cursor.min(variation.len());
         data.ply = variation.root_ply;
         data.active_variation = Some(index);
-        data.selected_square = None;
+        data.board.selected_square = None;
         data.selected_candidate = 0;
     }
     pub fn next(&mut self) {
@@ -54,7 +54,7 @@ impl State {
         }
         self.review.playing = false;
         let data = self.data_mut();
-        data.selected_square = None;
+        data.board.selected_square = None;
         data.selected_candidate = 0;
         if let Some(index) = data.active_variation {
             let v = &mut data.variations[index];
@@ -71,7 +71,7 @@ impl State {
         }
         self.review.playing = false;
         let data = self.data_mut();
-        data.selected_square = None;
+        data.board.selected_square = None;
         data.selected_candidate = 0;
         if let Some(index) = data.active_variation {
             if let Some((parent, cursor)) = data.variations[index].branch_from
@@ -102,7 +102,7 @@ impl State {
         self.review.playing = false;
         let data = self.data_mut();
         data.selected_candidate = 0;
-        data.selected_square = None;
+        data.board.selected_square = None;
         if let Some(i) = data.active_variation {
             data.variations[i].cursor = data.variations[i]
                 .branch_from
@@ -120,7 +120,7 @@ impl State {
         self.review.playing = false;
         let data = self.data_mut();
         data.selected_candidate = 0;
-        data.selected_square = None;
+        data.board.selected_square = None;
         if let Some(i) = data.active_variation {
             data.variations[i].cursor = data.variations[i].len();
         } else {
@@ -247,7 +247,7 @@ impl State {
         }
         data.variations[i].cursor = start;
         data.active_variation = Some(i);
-        data.selected_square = None;
+        data.board.selected_square = None;
         self.review.playing = true;
         self.review.next_step = self.review.clock + 0.65;
     }
@@ -256,7 +256,7 @@ impl State {
         self.review.playing = !self.review.playing;
         self.review.next_step = self.review.clock + 0.65;
         let data = self.data_mut();
-        data.selected_square = None;
+        data.board.selected_square = None;
         data.selected_candidate = 0;
         // Restart a finished variation from its branch origin.
         if was_not_playing
@@ -286,7 +286,7 @@ impl State {
         let v = &mut data.variations[i];
         v.cursor = (v.cursor + 1).min(v.len());
         let done = v.cursor >= v.len();
-        data.selected_square = None;
+        data.board.selected_square = None;
         data.selected_candidate = 0;
         self.review.playing = !done;
         self.review.next_step = now + 0.65;
@@ -310,8 +310,7 @@ impl State {
                 .find(|m| m.from() == Some(source) && review_data::squares(*m).1 == index);
             if let Some(m) = m {
                 if m.promotion().is_some() {
-                    *self.promotion_pending_mut() = Some((from, index));
-                    *self.selected_square_mut() = None;
+                    self.update_board(BoardIntent::AwaitPromotion { from, to: index });
                     return;
                 }
                 self.play_exploration_move(m);
@@ -324,15 +323,16 @@ impl State {
             .piece_at(target)
             .filter(|p| p.color == self.position().turn())
             .map(|_| index);
-        *self.selected_square_mut() = selected;
+        self.update_board(BoardIntent::Select(selected));
     }
     pub fn promote(&mut self, role: Role) {
         if self.page == Page::Play && !self.play_can_move() {
             return;
         }
-        let Some((from, target)) = self.promotion_pending_mut().take() else {
+        let Some((from, target)) = self.promotion_pending() else {
             return;
         };
+        self.update_board(BoardIntent::CancelPromotion);
         let source = Square::new((from ^ 56) as u32);
         if let Some(m) = self.position().legal_moves().into_iter().find(|m| {
             m.from() == Some(source)
@@ -362,7 +362,7 @@ impl State {
         };
         data.active_variation = Some(i);
         data.variations.append(i, m);
-        data.selected_square = None;
+        data.board.selected_square = None;
         data.selected_candidate = 0;
     }
     pub fn critical_matches(&self, ply: usize) -> bool {

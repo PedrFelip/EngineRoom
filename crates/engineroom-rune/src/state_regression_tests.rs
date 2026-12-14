@@ -8,16 +8,19 @@ use std::{
 #[test]
 fn activating_missing_workspace_keeps_current_session_and_history_request() {
     let mut state = State::fixture();
-    state.session_mut().open("active".into());
-    *state.real_progress_mut() = Some((2, 10));
+    state.data_mut().session.open("active".into());
+    state.data_mut().real_progress = Some((2, 10));
     let history_load_id = state.history.load_id;
     let active = state.workspace.active;
 
     state.activate_review(u64::MAX);
 
     assert_eq!(state.workspace.active, active);
-    assert_eq!(state.session().id(), Some("active"));
-    assert_eq!(state.session().phase, crate::review_session::Phase::Opening);
+    assert_eq!(state.data().session.id(), Some("active"));
+    assert_eq!(
+        state.data().session.phase,
+        crate::review_session::Phase::Opening
+    );
     assert_eq!(state.real_progress(), Some((2, 10)));
     assert_eq!(state.history.load_id, history_load_id);
 }
@@ -44,9 +47,9 @@ fn playback_intent_restarts_finished_variation_and_clears_selection() {
     let index = state.active_variation().expect("fixture has a candidate");
     state.review.playing = false;
     let len = state.variations()[index].len();
-    state.variations_mut()[index].cursor = len;
-    *state.selected_square_mut() = Some(1);
-    *state.selected_candidate_mut() = 1;
+    state.data_mut().variations[index].cursor = len;
+    state.board_mut().selected_square = Some(1);
+    state.data_mut().selected_candidate = 1;
     state.review.clock = 4.0;
     state.toggle_playback();
     assert!(state.review.playing);
@@ -118,8 +121,10 @@ fn recoverable_live_error_keeps_session_banner_and_results() {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             state.poll_bridge();
-            if matches!(state.session().phase, crate::review_session::Phase::Running)
-                && state.real_result().is_some()
+            if matches!(
+                state.data().session.phase,
+                crate::review_session::Phase::Running
+            ) && state.real_result().is_some()
             {
                 return;
             }
@@ -128,7 +133,7 @@ fn recoverable_live_error_keeps_session_banner_and_results() {
     };
     settle(&mut state);
     assert_eq!(
-        state.session().phase,
+        state.data().session.phase,
         crate::review_session::Phase::Running,
         "fixture session should be running"
     );
@@ -151,7 +156,7 @@ fn recoverable_live_error_keeps_session_banner_and_results() {
         "a recoverable live error must not show the fatal banner"
     );
     assert_eq!(
-        state.session().phase,
+        state.data().session.phase,
         crate::review_session::Phase::Running,
         "a recoverable live error must not close the session"
     );
@@ -166,7 +171,7 @@ fn recoverable_live_error_keeps_session_banner_and_results() {
     // fresh request. With the failing engine it produces a live error; the point
     // is that the request is accepted at all (a Closed phase would skip it).
     state.preferences.lines = 3;
-    *state.live_error_mut() = None;
+    state.data_mut().live_error = None;
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline && state.live_error().is_none() {
         state.poll_bridge();
@@ -192,10 +197,10 @@ fn fatal_and_session_closed_lifecycle_errors_still_close_the_session() {
         (LifecycleOrigin::Open, ReviewErrorCode::EngineSpawn),
     ] {
         let mut state = State::fixture();
-        state.session_mut().open("live".into());
-        state.session_mut().acquired("live");
-        *state.real_progress_mut() = Some((1, 9));
-        *state.live_key_mut() = Some("fen:None:1:true".into());
+        state.data_mut().session.open("live".into());
+        state.data_mut().session.acquired("live");
+        state.data_mut().real_progress = Some((1, 9));
+        state.data_mut().live_key = Some("fen:None:1:true".into());
         let error = ReviewError::new(code, "analyze", "fatal");
         assert!(
             state.apply_lifecycle(crate::bridge::BridgeLifecycle::Error {
@@ -205,7 +210,7 @@ fn fatal_and_session_closed_lifecycle_errors_still_close_the_session() {
             })
         );
         assert_eq!(
-            state.session().phase,
+            state.data().session.phase,
             crate::review_session::Phase::Closed,
             "{origin:?}/{code:?} must close the session"
         );
@@ -378,7 +383,7 @@ fn starting_a_prepared_review_moves_the_imported_game_and_keeps_its_avatar() {
     state.navigate(crate::state::Page::Home);
     state.import.pgn.replace_text("1. d4 d5 2. c4 e6 *");
     state.prepare();
-    state.game_mut().avatar_key = Some("imported".into());
+    state.data_mut().game.avatar_key = Some("imported".into());
     let moves = state.game().moves.as_ptr();
     state.start_review();
     let current = state.workspace.active.unwrap();
@@ -393,9 +398,9 @@ fn starting_a_prepared_review_moves_the_imported_game_and_keeps_its_avatar() {
 fn closing_last_review_keeps_analysis_settings_for_checkpoint_and_next_game() {
     let mut state = State::fixture();
     state.page = crate::state::Page::Review;
-    *state.profile_mut() = super::Profile::Manual;
-    *state.depth_mut() = 27;
-    *state.manual_time_mut() = true;
+    state.set_profile(super::Profile::Manual);
+    state.set_depth(27);
+    state.set_manual_time(true);
     state.close_review(state.workspace.active.unwrap());
     let saved = state.workspace_document();
     assert_eq!(saved.globals.active_review, None);
@@ -718,4 +723,53 @@ fn closing_review_while_export_dialog_open_keeps_slot_until_answer_arrives() {
 
     drop(state);
     std::fs::remove_dir_all(dir).expect("remove temp dir");
+}
+
+#[test]
+fn review_and_play_selection_share_the_page_transition_rules() {
+    use super::{ImportSource, Page};
+    let mut state = crate::fixtures::workspace_scene();
+    state.start_play();
+    let review = state.workspace.reviews[0].key;
+    let play = state.play.active.expect("new match is selected");
+    let context = || Some((Page::Home, ImportSource::File, "a.pgn".to_string()));
+
+    for select_review in [true, false] {
+        state.navigate(Page::History);
+        state.history_open(9, false);
+        let pending = state.history.load_id;
+        state.import.file.context = context();
+        state.review.playing = true;
+        if select_review {
+            state.activate_review(review);
+            assert_eq!(state.page, Page::Review);
+            assert_eq!(state.workspace.active, Some(review));
+        } else {
+            state.activate_play(play);
+            assert_eq!(state.page, Page::Play);
+            assert!(
+                state.workspace.active.is_none(),
+                "Play never shows a review"
+            );
+        }
+        assert!(
+            state.import.file.context.is_none(),
+            "file context left its page"
+        );
+        assert_ne!(
+            state.history.load_id, pending,
+            "history load not invalidated"
+        );
+        assert!(!state.review.playing);
+    }
+
+    // Starting a match follows the same rules as selecting one.
+    state.navigate(Page::History);
+    state.history_open(10, false);
+    let pending = state.history.load_id;
+    state.activate_review(review);
+    state.start_play();
+    assert_eq!(state.page, Page::Play);
+    assert!(state.workspace.active.is_none());
+    assert_ne!(state.history.load_id, pending);
 }
