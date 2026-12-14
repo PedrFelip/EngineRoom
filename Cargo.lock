@@ -1017,10 +1017,12 @@ dependencies = [
  "engineroom-application",
  "engineroom-sqlite",
  "engineroom-uci",
+ "pgn-reader",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "shakmaty",
+ "tempfile",
  "tokio",
 ]
 

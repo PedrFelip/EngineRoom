@@ -8,8 +8,9 @@
 //! [`ImportError`](crate::imports::ImportError)) until the host presents
 //! them; `Display` renders the user-facing Portuguese message.
 use crate::{
+    export::ExportError,
     imports,
-    review::types::{Envelope, LiveRequest, LiveSettings, ReviewConfig, ReviewError},
+    review::types::{Envelope, LiveRequest, LiveSettings, ReviewConfig, ReviewError, ReviewResult},
 };
 use engineroom_application::db::history::{GameCursor, GamePage, StorageStats};
 use std::path::PathBuf;
@@ -57,6 +58,25 @@ pub enum Command {
     StartProbe,
     /// Cancels the play job registered under this request ID.
     CancelPlay(u64),
+    /// Generates the annotated PGN of `review` and writes it to `path` on
+    /// the isolated export queue; acknowledged by
+    /// [`DataEvent::PgnExport`] with this `request_id`, which must be unique
+    /// per export: each request gets exactly one outcome, provided any
+    /// [`Command::CancelExport`] follows its export and arrives within the
+    /// last 64 exports.
+    ExportPgn {
+        request_id: u64,
+        path: PathBuf,
+        pgn: String,
+        review: Box<ReviewResult>,
+    },
+    /// Cancels the export registered under this request ID: a queued export
+    /// is discarded (and acknowledged as [`BackendError::Cancelled`])
+    /// without writing its file, and a running one is stopped before its
+    /// atomic rename and acknowledged the same way. The rename is the
+    /// commit point: a cancellation that arrives during it is too late, and
+    /// the export reports its written path.
+    CancelExport { request_id: u64 },
 }
 
 /// Reads answered asynchronously through [`BackendEvent::Data`].
@@ -113,7 +133,11 @@ pub enum DataEvent {
     Games(Result<GamePage, BackendError>, bool),
     Deleted(i64, Result<(), BackendError>),
     Probe(Result<Option<String>, BackendError>),
-    PgnExport(Result<Option<()>, BackendError>),
+    /// Outcome of [`Command::ExportPgn`]: the written path on success.
+    PgnExport {
+        request_id: u64,
+        result: Result<PathBuf, BackendError>,
+    },
     Storage(Result<StorageStats, BackendError>),
     /// Outcome of a clear; `true` for history, `false` for the cache.
     Cleared(Result<(), BackendError>, bool),
@@ -143,6 +167,7 @@ pub enum Queue {
     Imports,
     History,
     Files,
+    Exports,
 }
 
 impl Queue {
@@ -152,6 +177,31 @@ impl Queue {
             Self::Imports => "Fila de importação",
             Self::History => "Fila do histórico",
             Self::Files => "Fila de arquivos",
+            Self::Exports => "Fila de exportação",
+        }
+    }
+}
+
+/// Kind of a tracked background task, named in [`BackendError::TaskFailed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskKind {
+    /// A play opponent-move job.
+    Play,
+    /// A play training-aid job.
+    Aid,
+    /// The engine diagnostic probe.
+    Probe,
+    /// A PGN export.
+    Export,
+}
+
+impl TaskKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Play => "de partida",
+            Self::Aid => "de auxílio",
+            Self::Probe => "de diagnóstico do motor",
+            Self::Export => "de exportação",
         }
     }
 }
@@ -180,8 +230,14 @@ pub enum BackendError {
     Review(ReviewError),
     /// The file could not be read.
     File(String),
-    /// Failure reported by a host-supplied job (for example, PGN export).
+    /// Failure reported by a host-supplied job (for example, play jobs).
     Job(String),
+    /// A PGN export failed while generating or writing the file.
+    Export(ExportError),
+    /// The operation was cancelled before producing a result.
+    Cancelled,
+    /// A tracked background task panicked instead of publishing a result.
+    TaskFailed(TaskKind),
 }
 
 impl std::fmt::Display for BackendError {
@@ -194,6 +250,11 @@ impl std::fmt::Display for BackendError {
             Self::SessionExists => f.write_str("Uma sessão com este identificador já está aberta."),
             Self::Review(error) => error.fmt(f),
             Self::File(message) | Self::Job(message) => f.write_str(message),
+            Self::Export(error) => error.fmt(f),
+            Self::Cancelled => f.write_str("Operação cancelada."),
+            Self::TaskFailed(kind) => {
+                write!(f, "A tarefa {} falhou inesperadamente.", kind.label())
+            }
         }
     }
 }

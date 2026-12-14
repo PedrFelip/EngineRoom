@@ -2,9 +2,11 @@
 //!
 //! [`Backend`] owns the multi-threaded Tokio runtime and its actors: the
 //! session actor (open/analyze/cancel/close with per-generation
-//! registration), the Chess.com import actor, the isolated history and
-//! file queues, and cancellable play/probe tasks. Dropping it shuts down in
-//! order and awaits engine teardown before the lease is released.
+//! registration), the Chess.com import actor, the isolated history, file
+//! and export queues, and tracked play/probe/export tasks. Dropping it
+//! signals every cancellation first, awaits tracked tasks in parallel
+//! (non-engine work bounded by [`SHUTDOWN_GRACE`]), closes the mailboxes
+//! in order and awaits engine teardown before the lease is released.
 //!
 //! Hosts talk to it through a cloneable [`BackendHandle`] with a typed API
 //! ([`Command`], [`Query`], [`BackendEvent`], [`BackendError`]): commands
@@ -32,13 +34,15 @@ pub mod probe;
 mod api;
 mod ports;
 mod queue;
+mod tasks;
 
 pub use api::{
     BackendError, BackendEvent, Command, DataEvent, Lifecycle, LifecycleOrigin, Query, Queue,
-    Service,
+    Service, TaskKind,
 };
 pub use ports::{FileReader, Library, LocalFileReader, Wake};
 pub use queue::OutboxStats;
+use tasks::{Spawned, TaskRegistry, TaskState};
 
 use crate::{
     imports::{self, ImportTasks},
@@ -46,7 +50,9 @@ use crate::{
         engine::{Cancellation, EngineFactory},
         repository::Repository,
         session::{Resources, ReviewSessions, SchedulerMode},
-        types::{LiveRequest, LiveSettings, ReviewConfig, ReviewError, ReviewErrorCode},
+        types::{
+            LiveRequest, LiveSettings, ReviewConfig, ReviewError, ReviewErrorCode, ReviewResult,
+        },
     },
 };
 use engineroom_application::db::history::GameCursor;
@@ -60,6 +66,7 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 /// Message returned by operations submitted after shutdown began.
@@ -77,21 +84,22 @@ pub const IMPORT_CAPACITY: usize = 8;
 pub const HISTORY_CAPACITY: usize = 32;
 /// Pending file reads admitted before [`BackendError::Busy`].
 pub const FILE_CAPACITY: usize = 8;
-
-/// Cloneable publisher for detached jobs (for example, file-dialog exports
-/// owned by the host) that report through [`DataEvent`].
-#[derive(Clone)]
-pub struct DataPublisher {
-    inner: Arc<Inner>,
-}
-
-impl DataPublisher {
-    /// Queues `event` and invokes the wake callback.
-    pub fn publish(&self, event: DataEvent) {
-        self.inner.outbox.push_data(event);
-        (self.inner.wake)();
-    }
-}
+/// Pending PGN exports admitted before [`BackendError::Busy`].
+pub const EXPORT_CAPACITY: usize = 2;
+/// Global grace for non-engine tasks and export actors during shutdown:
+/// after every cancellation is signalled, this bounds how long `Drop`
+/// waits for work that does not own an engine lease before abandoning it
+/// to the runtime's own shutdown timeout. Engine teardown (sessions,
+/// play and probe ports) is still awaited to completion.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+/// Started export IDs remembered to keep late cancellations silent.
+const EXPORT_TOMBSTONES: usize = 64;
+/// Upper bound for engine teardown (play/probe jobs and the session actor)
+/// during shutdown. Engine teardown is normally awaited well within it;
+/// past it, the runtime shutdown drops the remaining tasks and each engine
+/// process is killed synchronously by its port's `Drop`, so closing the
+/// app never hangs and never leaves an orphan process.
+pub const ENGINE_SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
 
 enum ImportIntent {
     Search(imports::SearchRequest),
@@ -234,9 +242,112 @@ impl Intent for HistoryIntent {
 
 impl Intent for PathBuf {}
 
-struct PlayTask {
-    cancel: tokio::sync::watch::Sender<bool>,
-    task: tokio::task::JoinHandle<()>,
+#[derive(Debug)]
+enum ExportIntent {
+    Start {
+        request_id: u64,
+        path: PathBuf,
+        pgn: String,
+        review: Box<ReviewResult>,
+    },
+    Cancel(u64),
+}
+
+impl Intent for ExportIntent {
+    fn merge(&self, newer: &Self) -> Merge {
+        match (self, newer) {
+            // A queued export cancelled before starting is discarded; the
+            // cancellation takes its place so the actor acknowledges it as
+            // `Cancelled` without ever writing the file.
+            (
+                Self::Start {
+                    request_id: queued, ..
+                },
+                Self::Cancel(id),
+            ) if queued == id => Merge::Replace,
+            (Self::Cancel(queued), Self::Cancel(id)) if queued == id => Merge::Absorb,
+            _ => Merge::Keep,
+        }
+    }
+    fn urgent(&self) -> bool {
+        matches!(self, Self::Cancel(_))
+    }
+}
+
+/// Test-only gate inside the export blocking closure: lets tests hold an
+/// export deterministically "running" (queued and busy-queue cases) or
+/// stuck in blocking I/O (shutdown deadline case).
+#[cfg(test)]
+pub(crate) struct ExportGate {
+    state: Mutex<ExportGateState>,
+    changed: std::sync::Condvar,
+    ignore_cancel: bool,
+    /// Panics inside the blocking export instead of waiting.
+    panics: bool,
+}
+
+#[cfg(test)]
+struct ExportGateState {
+    entered: bool,
+    released: bool,
+}
+
+#[cfg(test)]
+impl ExportGate {
+    fn new(ignore_cancel: bool) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ExportGateState {
+                entered: false,
+                released: false,
+            }),
+            changed: std::sync::Condvar::new(),
+            ignore_cancel,
+            panics: false,
+        })
+    }
+
+    fn panicking() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ExportGateState {
+                entered: false,
+                released: false,
+            }),
+            changed: std::sync::Condvar::new(),
+            ignore_cancel: false,
+            panics: true,
+        })
+    }
+
+    fn wait(&self, cancel: &tokio::sync::watch::Receiver<bool>) {
+        assert!(!self.panics, "falha simulada na exportação");
+        let mut state = lock(&self.state);
+        state.entered = true;
+        self.changed.notify_all();
+        while !state.released && (self.ignore_cancel || !*cancel.borrow()) {
+            let (next, _) = self
+                .changed
+                .wait_timeout(state, Duration::from_millis(10))
+                .expect("export gate lock poisoned");
+            state = next;
+        }
+    }
+
+    fn wait_entered(&self) {
+        let mut state = lock(&self.state);
+        while !state.entered {
+            let (next, _) = self
+                .changed
+                .wait_timeout(state, Duration::from_secs(5))
+                .expect("export gate lock poisoned");
+            state = next;
+            assert!(state.entered, "export nunca entrou no bloqueio de teste");
+        }
+    }
+
+    fn release(&self) {
+        lock(&self.state).released = true;
+        self.changed.notify_all();
+    }
 }
 
 /// Dependencies injected by the host when creating a [`Backend`].
@@ -257,6 +368,9 @@ pub struct Config {
     pub history: Option<Arc<dyn Library>>,
     /// Text-file reader for session file imports.
     pub files: Arc<dyn FileReader>,
+    /// Concurrent engine groups sharing this host; live analysis settings
+    /// are clamped to this share of threads and a bounded hash size.
+    pub engine_slots: usize,
 }
 
 impl Config {
@@ -277,6 +391,7 @@ impl Config {
             http,
             history: None,
             files: Arc::new(LocalFileReader),
+            engine_slots: crate::host::resources::engine_slots(),
         }
     }
 }
@@ -284,6 +399,7 @@ impl Config {
 /// State shared by the handle, the actors and the tracked tasks.
 struct Inner {
     scheduler: SchedulerMode,
+    engine_slots: usize,
     runtime: tokio::runtime::Handle,
     factory: Arc<dyn EngineFactory>,
     wake: Wake,
@@ -291,14 +407,23 @@ struct Inner {
     imports: Mailbox<ImportIntent>,
     history: Mailbox<HistoryIntent>,
     files: Mailbox<PathBuf>,
+    exports: Mailbox<ExportIntent>,
     generation: AtomicU64,
     registrations: Mutex<HashMap<String, u64>>,
     outbox: Outbox,
-    /// Play jobs by request ID; `None` once shutdown began.
-    play_tasks: Mutex<Option<HashMap<u64, PlayTask>>>,
-    probe_cancel: tokio::sync::watch::Sender<bool>,
-    /// The in-flight probe; `Err(())` once shutdown began.
-    probe_task: Mutex<Result<Option<tokio::task::JoinHandle<()>>, ()>>,
+    /// Play jobs (moves and aids) by request ID.
+    play_tasks: Arc<TaskRegistry<u64>>,
+    /// The single in-flight probe, keyed by `()`.
+    probe_tasks: Arc<TaskRegistry<()>>,
+    /// Running PGN exports by request ID.
+    export_tasks: Arc<TaskRegistry<u64>>,
+    /// Export IDs whose cancellation is still in flight. Checked after an
+    /// export registers, so a cancellation racing the registration is
+    /// never lost; consumed by the matching `Cancel` intent.
+    export_cancels: Mutex<std::collections::HashSet<u64>>,
+    /// Test-only blocking gate inside the export closure (see [`ExportGate`]).
+    #[cfg(test)]
+    export_gate: Mutex<Option<Arc<ExportGate>>>,
 }
 
 impl Inner {
@@ -326,6 +451,16 @@ impl Inner {
             registrations.remove(id);
         }
     }
+
+    #[cfg(test)]
+    fn set_export_gate(&self, gate: Option<Arc<ExportGate>>) {
+        *lock(&self.export_gate) = gate;
+    }
+
+    #[cfg(test)]
+    fn export_gate(&self) -> Option<Arc<ExportGate>> {
+        lock(&self.export_gate).clone()
+    }
 }
 
 /// Cloneable, thread-safe host API of a running [`Backend`].
@@ -340,13 +475,16 @@ pub struct BackendHandle {
 
 /// Owned Tokio runtime plus its actors and tracked tasks.
 ///
-/// Dropping the backend cancels probes and play tasks, drains the import,
-/// file, history and session actors in order, and only then releases the
-/// runtime: engine teardown is always awaited, never detached.
+/// Dropping the backend signals every tracked cancellation first, awaits
+/// play/probe/export tasks in parallel (exports bounded by
+/// [`SHUTDOWN_GRACE`]), drains the import, export, file, history and
+/// session actors in order — awaiting engine teardown before the lease
+/// is released — and finally shuts the runtime down explicitly so a stuck
+/// blocking task cannot hang the drop.
 pub struct Backend {
     handle: BackendHandle,
-    runtime: tokio::runtime::Runtime,
-    /// Actors in shutdown order: imports, files, history, sessions.
+    runtime: Option<tokio::runtime::Runtime>,
+    /// Actors in shutdown order: imports, exports, files, history, sessions.
     actors: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -379,11 +517,12 @@ impl Backend {
             http,
             history,
             files,
+            engine_slots,
         } = config;
         let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-        let (probe_cancel, _) = tokio::sync::watch::channel(false);
         let inner = Arc::new(Inner {
             scheduler,
+            engine_slots,
             runtime: runtime.handle().clone(),
             factory: factory.clone(),
             wake,
@@ -391,24 +530,29 @@ impl Backend {
             imports: Mailbox::new(Queue::Imports, IMPORT_CAPACITY),
             history: Mailbox::new(Queue::History, HISTORY_CAPACITY),
             files: Mailbox::new(Queue::Files, FILE_CAPACITY),
+            exports: Mailbox::new(Queue::Exports, EXPORT_CAPACITY),
             generation: AtomicU64::new(0),
             registrations: Mutex::new(HashMap::new()),
             outbox: Outbox::default(),
-            play_tasks: Mutex::new(Some(HashMap::new())),
-            probe_cancel,
-            probe_task: Mutex::new(Ok(None)),
+            play_tasks: TaskRegistry::new(),
+            probe_tasks: TaskRegistry::new(),
+            export_tasks: TaskRegistry::new(),
+            export_cancels: Mutex::new(std::collections::HashSet::new()),
+            #[cfg(test)]
+            export_gate: Mutex::new(None),
         });
         let sessions =
             Arc::new(ReviewSessions::new(factory, repository, resources).with_scheduler(scheduler));
         let actors = vec![
             runtime.spawn(import_actor(inner.clone(), http)),
+            runtime.spawn(export_actor(inner.clone())),
             runtime.spawn(file_actor(inner.clone(), files)),
             runtime.spawn(history_actor(inner.clone(), history)),
             runtime.spawn(session_actor(inner.clone(), sessions)),
         ];
         Ok(Self {
             handle: BackendHandle { inner },
-            runtime,
+            runtime: Some(runtime),
             actors,
         })
     }
@@ -424,7 +568,10 @@ impl Backend {
     /// Intended for hosts/tests that must await port operations (such as
     /// seeding storage) with the same runtime that owns the actors.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
-        self.runtime.block_on(future)
+        self.runtime
+            .as_ref()
+            .expect("runtime já encerrado")
+            .block_on(future)
     }
 }
 
@@ -454,7 +601,10 @@ impl BackendHandle {
             } => inner.sessions.push(SessionIntent::Analyze {
                 id,
                 request_id,
-                live: Box::new((request, settings)),
+                live: Box::new((
+                    request,
+                    crate::host::resources::clamp_live_settings(settings, inner.engine_slots),
+                )),
             }),
             Command::CancelLive { id, request_id } => inner
                 .sessions
@@ -475,6 +625,32 @@ impl BackendHandle {
             Command::CancelPlay(request) => {
                 self.cancel_play(request);
                 Ok(())
+            }
+            Command::ExportPgn {
+                request_id,
+                path,
+                pgn,
+                review,
+            } => inner.exports.push(ExportIntent::Start {
+                request_id,
+                path,
+                pgn,
+                review,
+            }),
+            Command::CancelExport { request_id } => {
+                // Sinaliza já: uma exportação em execução confere o
+                // cancelamento antes de persistir. O intento enfileirado
+                // descarta a exportação que ainda não começou (o merge
+                // substitui a `Start` correspondente) ou reconhece a que
+                // já publicou o próprio cancelamento.
+                lock(&inner.export_cancels).insert(request_id);
+                inner.export_tasks.cancel(&request_id);
+                inner
+                    .exports
+                    .push(ExportIntent::Cancel(request_id))
+                    .inspect_err(|_| {
+                        lock(&inner.export_cancels).remove(&request_id);
+                    })
             }
         }
     }
@@ -509,25 +685,6 @@ impl BackendHandle {
         self.inner.outbox.stats()
     }
 
-    /// Returns a publisher for detached host jobs reporting [`DataEvent`]s.
-    #[must_use]
-    pub fn data_publisher(&self) -> DataPublisher {
-        DataPublisher {
-            inner: self.inner.clone(),
-        }
-    }
-
-    /// Spawns a detached job on the owned runtime.
-    ///
-    /// Detached jobs are not awaited during shutdown beyond runtime
-    /// teardown; tracked work (sessions, imports, play, probes) is.
-    pub fn spawn_detached<F>(&self, future: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        self.inner.runtime.spawn(future);
-    }
-
     fn open(&self, id: String, config: ReviewConfig) -> Result<(), BackendError> {
         let inner = &self.inner;
         let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -549,12 +706,7 @@ impl BackendHandle {
     }
 
     fn cancel_play(&self, request: u64) {
-        if let Some(job) = lock(&self.inner.play_tasks)
-            .as_ref()
-            .and_then(|tasks| tasks.get(&request))
-        {
-            job.cancel.send_replace(true);
-        }
+        self.inner.play_tasks.cancel(&request);
     }
 
     /// Runs a play move job under `request`, deduplicating concurrent
@@ -569,7 +721,7 @@ impl BackendHandle {
         F: FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
         Fut: Future<Output = Result<String, BackendError>> + Send + 'static,
     {
-        self.spawn_play(request, job, move |result| {
+        self.spawn_play(request, TaskKind::Play, job, move |result| {
             DataEvent::PlayMove(request, result)
         });
     }
@@ -583,47 +735,41 @@ impl BackendHandle {
         F: FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
         Fut: Future<Output = Result<Vec<(usize, i32)>, BackendError>> + Send + 'static,
     {
-        self.spawn_play(request, job, move |result| {
+        self.spawn_play(request, TaskKind::Aid, job, move |result| {
             DataEvent::PlayAid(request, result)
         });
     }
 
-    fn spawn_play<F, Fut, E>(
+    fn spawn_play<F, Fut, T>(
         &self,
         request: u64,
+        kind: TaskKind,
         job: F,
-        publish: impl FnOnce(E) -> DataEvent + Send + 'static,
+        publish: impl Fn(Result<T, BackendError>) -> DataEvent + Send + Sync + 'static,
     ) where
         F: FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
-        Fut: Future<Output = E> + Send + 'static,
-        E: Send + 'static,
+        Fut: Future<Output = Result<T, BackendError>> + Send + 'static,
+        T: Send + 'static,
     {
-        let mut guard = lock(&self.inner.play_tasks);
-        let Some(tasks) = guard.as_mut() else {
-            return;
-        };
-        tasks.retain(|_, job| !job.task.is_finished());
-        if tasks.contains_key(&request) {
-            return;
-        }
-        let (cancel_tx, closed) = tokio::sync::watch::channel(false);
-        let cancel = Cancellation {
-            closed,
-            revision: None,
-        };
-        let gate = cancel.clone();
-        let inner = self.inner.clone();
-        let task = self.inner.runtime.spawn(async move {
-            let result = job(inner.factory.clone(), cancel).await;
-            if gate.check().is_ok() {
-                inner.data(publish(result));
-            }
-        });
-        tasks.insert(
+        let publish = Arc::new(publish);
+        let failure_inner = self.inner.clone();
+        let failure_publish = publish.clone();
+        let make_inner = self.inner.clone();
+        self.inner.play_tasks.spawn_tracked(
+            &self.inner.runtime,
             request,
-            PlayTask {
-                cancel: cancel_tx,
-                task,
+            kind,
+            move |cancel| async move {
+                let gate = cancel.clone();
+                let result = job(make_inner.factory.clone(), cancel).await;
+                if gate.check().is_ok() {
+                    // Um panic do job nunca chega aqui: o supervisor do
+                    // registro publica `TaskFailed` em seu lugar.
+                    make_inner.data(publish(result));
+                }
+            },
+            move |error| {
+                failure_inner.data(failure_publish(Err(error)));
             },
         );
     }
@@ -633,23 +779,173 @@ impl BackendHandle {
     /// The slot is claimed before spawning: a duplicate start must not
     /// detach the in-flight task that shutdown awaits.
     fn start_probe(&self) -> Result<(), BackendError> {
-        let mut slot = lock(&self.inner.probe_task);
-        let Ok(slot) = slot.as_mut() else {
+        if self.inner.probe_tasks.is_closed() {
             return Err(BackendError::Closed);
-        };
-        if slot.as_ref().is_some_and(|task| !task.is_finished()) {
+        }
+        if self.inner.probe_tasks.contains_active(&()) {
             return Ok(());
         }
-        let cancel = Cancellation {
-            closed: self.inner.probe_cancel.subscribe(),
-            revision: None,
-        };
         let inner = self.inner.clone();
-        *slot = Some(self.inner.runtime.spawn(async move {
-            let result = probe::run(inner.factory.as_ref(), &cancel).await;
-            inner.data(DataEvent::Probe(result.map_err(BackendError::Review)));
-        }));
-        Ok(())
+        let failure_inner = self.inner.clone();
+        match self.inner.probe_tasks.spawn_tracked(
+            &self.inner.runtime,
+            (),
+            TaskKind::Probe,
+            move |cancel| async move {
+                let result = probe::run(inner.factory.as_ref(), &cancel).await;
+                inner.data(DataEvent::Probe(result.map_err(BackendError::Review)));
+            },
+            move |error| {
+                failure_inner.data(DataEvent::Probe(Err(error)));
+            },
+        ) {
+            // Uma duplicata não substitui a sonda em voo: o encerramento
+            // aguarda exatamente a tarefa registrada aqui.
+            (Spawned::Started | Spawned::Duplicate, _) => Ok(()),
+            (Spawned::Closed, _) => Err(BackendError::Closed),
+        }
+    }
+}
+
+/// Desfecho interno do trabalho bloqueante de exportação.
+enum ExportOutcome {
+    Cancelled,
+    Failed(crate::export::ExportError),
+}
+
+/// Ator de exportação: uma exportação por vez, fora da mailbox das
+/// sessões. Cada `Start` vira uma tarefa rastreada que gera e grava o PGN
+/// em `spawn_blocking`; o ator aguarda o sinal de conclusão do supervisor
+/// antes do próximo intento, de modo que cancelamentos urgentes e a fila
+/// limitada têm semântica determinística.
+async fn export_actor(inner: Arc<Inner>) {
+    // Recently started request IDs: a late cancellation of an export that
+    // already published its outcome stays silent, so every request gets
+    // exactly one terminal event.
+    let mut started: VecDeque<u64> = VecDeque::with_capacity(EXPORT_TOMBSTONES);
+    while let Some(intent) = inner.exports.recv().await {
+        match intent {
+            ExportIntent::Start {
+                request_id,
+                path,
+                pgn,
+                review,
+            } => {
+                if started.len() == EXPORT_TOMBSTONES {
+                    started.pop_front();
+                }
+                started.push_back(request_id);
+                let task_inner = inner.clone();
+                let failure_inner = inner.clone();
+                let (spawned, mut done) = inner.export_tasks.spawn_tracked(
+                    &inner.runtime,
+                    request_id,
+                    TaskKind::Export,
+                    move |cancel| async move {
+                        let task_cancel = cancel.closed.clone();
+                        #[cfg(test)]
+                        let gate = task_inner.export_gate();
+                        let blocking = tokio::task::spawn_blocking(move || {
+                            #[cfg(test)]
+                            if let Some(gate) = &gate {
+                                gate.wait(&task_cancel);
+                            }
+                            let annotated = crate::export::annotated_pgn(&pgn, &review)
+                                .map_err(ExportOutcome::Failed)?;
+                            // Antes de persistir: um cancelamento que
+                            // chegou durante a geração impede a gravação.
+                            if *task_cancel.borrow() {
+                                return Err(ExportOutcome::Cancelled);
+                            }
+                            // Checked again after the write, right before the
+                            // atomic replace: only the rename itself can race
+                            // a cancellation.
+                            let persisted =
+                                crate::export::save_pgn_unless(&path, &annotated, || {
+                                    *task_cancel.borrow()
+                                })
+                                .map_err(ExportOutcome::Failed)?;
+                            if !persisted {
+                                return Err(ExportOutcome::Cancelled);
+                            }
+                            Ok(path)
+                        })
+                        .await;
+                        let cancelled = cancel.check().is_err();
+                        let result = match blocking {
+                            // A successful persist is the commit point: the
+                            // file was written, so report it even when a
+                            // cancellation arrived meanwhile.
+                            Ok(Ok(path)) => Ok(path),
+                            Ok(Err(ExportOutcome::Cancelled)) => Err(BackendError::Cancelled),
+                            Ok(Err(ExportOutcome::Failed(error))) => {
+                                if cancelled {
+                                    Err(BackendError::Cancelled)
+                                } else {
+                                    Err(BackendError::Export(error))
+                                }
+                            }
+                            Err(_) => {
+                                if cancelled {
+                                    Err(BackendError::Cancelled)
+                                } else {
+                                    Err(BackendError::TaskFailed(TaskKind::Export))
+                                }
+                            }
+                        };
+                        task_inner.data(DataEvent::PgnExport { request_id, result });
+                    },
+                    move |error| {
+                        failure_inner.data(DataEvent::PgnExport {
+                            request_id,
+                            result: Err(error),
+                        });
+                    },
+                );
+                match spawned {
+                    Spawned::Started => {
+                        if lock(&inner.export_cancels).contains(&request_id) {
+                            inner.export_tasks.cancel(&request_id);
+                        }
+                        if let Some(done) = done.as_mut() {
+                            done.wait().await;
+                        }
+                    }
+                    // Inalcançável enquanto o ator aguarda cada exportação;
+                    // `request_id` é único por operação (ver `ExportPgn`).
+                    Spawned::Duplicate => {}
+                    Spawned::Closed => {
+                        inner.data(DataEvent::PgnExport {
+                            request_id,
+                            result: Err(BackendError::Cancelled),
+                        });
+                    }
+                }
+            }
+            ExportIntent::Cancel(request_id) => {
+                lock(&inner.export_cancels).remove(&request_id);
+                match inner.export_tasks.state_of(&request_id) {
+                    // Já concluiu e publicou o próprio desfecho (inclusive
+                    // um `Cancelled`): só limpar o registro.
+                    Some(TaskState::Finished) => {
+                        inner.export_tasks.remove(&request_id);
+                    }
+                    // Ainda em execução (quem chamou já sinalizou em
+                    // `send`): a tarefa publica `Cancelled` ao terminar.
+                    Some(TaskState::Running) => {}
+                    // Já publicou e foi podada: nada a reconhecer.
+                    None if started.contains(&request_id) => {}
+                    // Nunca começou (estava enfileirada e o merge a
+                    // substituiu): reconhecer o cancelamento.
+                    None => {
+                        inner.data(DataEvent::PgnExport {
+                            request_id,
+                            result: Err(BackendError::Cancelled),
+                        });
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -930,31 +1226,73 @@ impl SessionActor {
 impl Drop for Backend {
     fn drop(&mut self) {
         let inner = &self.handle.inner;
-        let _ = inner.probe_cancel.send(true);
-        let probe = std::mem::replace(&mut *lock(&inner.probe_task), Err(()));
-        if let Ok(Some(task)) = probe {
-            let _ = self.runtime.block_on(task);
+        let started = Instant::now();
+        let deadline = started + SHUTDOWN_GRACE;
+        let engine_deadline = started + ENGINE_SHUTDOWN_GRACE;
+        // 1. Sinalizar todos os cancelamentos primeiro.
+        let probe = inner.probe_tasks.begin_shutdown();
+        let play = inner.play_tasks.begin_shutdown();
+        let exports = inner.export_tasks.begin_shutdown();
+        for task in probe.iter().chain(play.iter()).chain(exports.iter()) {
+            task.signal_cancel();
         }
-        let tasks = lock(&inner.play_tasks).take().unwrap_or_default();
-        for job in tasks.values() {
-            job.cancel.send_replace(true);
-        }
-        for (_, job) in tasks {
-            let _ = self.runtime.block_on(job.task);
-        }
-        let mut actors = std::mem::take(&mut self.actors).into_iter();
-        let mailboxes: [&dyn Fn(); 4] = [
-            &|| inner.imports.close(),
-            &|| inner.files.close(),
-            &|| inner.history.close(),
-            &|| inner.sessions.close(),
-        ];
-        for close in mailboxes {
-            close();
-            if let Some(actor) = actors.next() {
-                let _ = self.runtime.block_on(actor);
+        // Fechar todas as mailboxes já: cada ator drena o que foi admitido e
+        // encerra em paralelo, inclusive o teardown das sessões, que assim
+        // não disputa o prazo com uma tarefa de motor que demore a parar.
+        inner.imports.close();
+        inner.exports.close();
+        inner.files.close();
+        inner.history.close();
+        inner.sessions.close();
+        let Some(runtime) = self.runtime.take() else {
+            return;
+        };
+        // 2. Aguardar em paralelo: tarefas de motor (partida/sonda) até
+        // `ENGINE_SHUTDOWN_GRACE` — o lease só é liberado após o teardown —
+        // e exportações dentro do prazo global para trabalho não-motor.
+        // Tarefas que estourarem o prazo são descartadas pelo
+        // `shutdown_timeout` final; o `Drop` de cada porta mata o processo
+        // de forma síncrona, sem deixar órfãos.
+        runtime.block_on(async move {
+            let engine = async move {
+                for task in probe.into_iter().chain(play) {
+                    task.await_task().await;
+                }
+            };
+            let export_tasks = async move {
+                for task in exports {
+                    task.await_task().await;
+                }
+            };
+            let _ = tokio::join!(
+                tokio::time::timeout(ENGINE_SHUTDOWN_GRACE, engine),
+                tokio::time::timeout(SHUTDOWN_GRACE, export_tasks)
+            );
+        });
+        // 3. Aguardar os atores na ordem importações/exportações/arquivos/
+        // histórico/sessões. Atores não-motor respeitam o restante do prazo
+        // global; o ator de sessões (o teardown do motor) respeita
+        // `ENGINE_SHUTDOWN_GRACE`. Suas mailboxes já foram fechadas no
+        // passo 1, então o teardown das sessões correu em paralelo.
+        let actors = std::mem::take(&mut self.actors);
+        let last = actors.len().saturating_sub(1);
+        for (index, actor) in actors.into_iter().enumerate() {
+            let remaining = if index == last {
+                engine_deadline
+            } else {
+                deadline
             }
+            .saturating_duration_since(Instant::now());
+            // O prazo é criado dentro do bloco: `tokio::time` exige o
+            // contexto do runtime ao construir o futuro.
+            runtime.block_on(async move {
+                let _ = tokio::time::timeout(remaining, actor).await;
+            });
         }
+        // 4. Encerrar o runtime explicitamente dentro do prazo restante:
+        // um `spawn_blocking` travado em I/O não prende o drop.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        runtime.shutdown_timeout(remaining);
     }
 }
 
