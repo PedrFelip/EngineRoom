@@ -866,9 +866,16 @@ mod revision_tests {
         let request = 41;
         state.play.sessions[0].request = Some(request);
         state.play.sessions[0].error = Some("falhou".into());
+        state.play.sessions[0].game.aid_error = Some("auxílio falhou".into());
         state.take_workspace_changes();
         state.retry_play();
         state.retry_play_aids();
+        assert!(state.play.sessions[0].game.aid_error.is_none());
+        state.stop_play_search();
+        assert!(state.play.sessions[0].request.is_none());
+        assert!(state.take_workspace_changes().sessions.is_empty());
+        state.play.sessions[0].request = Some(request);
+        state.take_workspace_changes();
         state.receive_play_move(request, Err("motor indisponível".into()));
         assert!(state.play.sessions[0].error.is_some());
         assert!(state.take_workspace_changes().sessions.is_empty());
@@ -893,6 +900,15 @@ mod revision_tests {
         state.toggle_playback();
         state.toggle_playback();
         assert!(state.take_workspace_changes().sessions.is_empty());
+        // Playback that resets a saved field still captures the review.
+        state.select_candidate(1);
+        state.take_workspace_changes();
+        state.toggle_playback();
+        let delta = state.take_workspace_changes();
+        let [(_, Some(SavedSession::Review(review)))] = delta.sessions.as_slice() else {
+            panic!("the reset candidate must reach the checkpoint");
+        };
+        assert_eq!(review.view.selected_candidate, 0);
     }
 
     #[test]

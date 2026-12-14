@@ -17,6 +17,9 @@ impl State {
         if self.play.setup == crate::play::PlaySetup::SpecialModes {
             return;
         }
+        // A new match always parks the aids of the previous one, even when a
+        // restored or scripted flow starts it from another page.
+        self.park_play();
         let plan = self.begin_transition(Page::Play, Cause::SelectSession);
         let draw = self.play.setup == crate::play::PlaySetup::Draw;
         let human = match if draw {

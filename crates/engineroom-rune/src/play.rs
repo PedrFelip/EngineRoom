@@ -63,6 +63,7 @@ impl PlaySession {
             && self.request.is_none()
             && self.error.is_none()
     }
+    /// Changes saved fields; the caller marks the match (`current_mut`).
     pub fn push_move(&mut self, m: Move) {
         self.error = self.game.push(m).err();
         self.cursor = self.game.moves.len();
@@ -94,10 +95,14 @@ impl PlaySession {
             Err(error) => self.game.aid_error = Some(error),
         }
     }
+    /// Changes the saved cursor and may clear the saved promotion; the
+    /// caller marks the match (`current_mut`).
     pub fn go_to(&mut self, ply: usize) {
         self.cursor = ply.min(self.game.moves.len());
         self.board.apply(BoardIntent::ClearInput, Self::BOARD);
     }
+    /// Changes the saved result and may clear the saved promotion; the
+    /// caller marks the match (`current_mut`).
     pub fn resign(&mut self) {
         self.game.resign();
         self.board.apply(BoardIntent::ClearInput, Self::BOARD);

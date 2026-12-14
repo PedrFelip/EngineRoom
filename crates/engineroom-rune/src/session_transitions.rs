@@ -84,10 +84,14 @@ impl State {
             self.sessions.menu = None;
             return;
         };
-        let plan = self.begin_transition(Page::Review, Cause::SelectSession);
         if self.workspace.active == Some(key) && self.page == Page::Review {
+            // Already visible: only overlays close and pending history loads
+            // lose their claim on the page.
+            self.sessions.menu = None;
+            self.invalidate_history_load();
             return;
         }
+        let plan = self.begin_transition(Page::Review, Cause::SelectSession);
         self.workspace.select(index);
         self.finish_transition(plan);
         let entry = &self.workspace.reviews[index];
