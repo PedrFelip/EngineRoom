@@ -1839,6 +1839,65 @@ fn pages_and_switchable_panels_have_stable_identities() {
 }
 
 #[test]
+fn play_page_keeps_its_identity_inside_page_body() {
+    // `page-body` is keyed by the shell on whatever the page returns; the
+    // match page must stay its own keyed child, like `review-page`.
+    let mut rt = runtime();
+    rt.state = fixtures::play_scene(2);
+    rt.state.page = Page::Play;
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let rect = |rt: &Runtime<State>, key: &str| {
+        rt.presented(key)
+            .unwrap_or_else(|| panic!("{key} must be keyed and presented"))
+            .0
+    };
+    let body = rect(&rt, "page-body");
+    let page = rect(&rt, "play-page");
+    assert!(
+        body[0] <= page[0] + 0.5
+            && body[1] <= page[1] + 0.5
+            && page[0] + page[2] <= body[0] + body[2] + 0.5
+            && page[1] + page[3] <= body[1] + body[3] + 0.5,
+        "play-page sits inside page-body: {body:?} / {page:?}"
+    );
+    let path = |rt: &Runtime<State>, key: &str| {
+        rt.elements()
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .map(|e| e.path.clone())
+            .unwrap_or_else(|| panic!("{key} in the element tree"))
+    };
+    let play_path = path(&rt, "play-page");
+    assert!(
+        play_path.contains("page-body/") && play_path.ends_with("play-page"),
+        "play-page is a keyed descendant of page-body: {play_path}"
+    );
+    // Switching matches and pages keeps the same keyed root.
+    let second = rt.state.play.sessions[1].key;
+    rt.state.activate_play(second);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(path(&rt, "play-page"), play_path);
+    tap(&mut rt, "history-nav");
+    assert!(rt.presented("play-page").is_none());
+    present_after_play_nav(&mut rt);
+    assert_eq!(path(&rt, "play-page"), play_path);
+}
+
+fn present_after_play_nav(rt: &mut Runtime<State>) {
+    let key = rt.state.play.sessions[0].key;
+    rt.state.activate_play(key);
+    rt.state.page = Page::Play;
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
 fn rune_pin_and_patches_stay_consistent_and_used() {
     // Patches Rune applies upstream at this rev that enter EngineRoom's graph.
     // Moving the pin means checking upstream's `[patch.crates-io]` again.
@@ -1969,4 +2028,126 @@ fn rune_pin_and_patches_stay_consistent_and_used() {
     {
         assert!(locked.contains(name), "{name} resolves to Rune at {PIN}");
     }
+}
+
+#[test]
+fn long_move_list_builds_a_window_and_reveals_the_current_move() {
+    let mut rt = runtime();
+    rt.state = State::fixture_with(&fixtures::long_pgn(480));
+    rt.state.page = Page::Review;
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let cells = |rt: &Runtime<State>| {
+        rt.elements()
+            .iter()
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .and_then(|k| k.strip_prefix("move-"))
+                    .is_some_and(|n| n.parse::<usize>().is_ok())
+            })
+            .count()
+    };
+    assert!(rt.find("move-1").is_some());
+    assert!(cells(&rt) < 200, "480 moves, {} built", cells(&rt));
+    // The keyboard reaches the last move and reveals its row.
+    rt.key(rune::KeyEvent {
+        key: rune::Key::End,
+        mods: Default::default(),
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.ply(), 480);
+    let last = rt.find("move-480").expect("the current move is built");
+    assert!(rt.presented("move-480").is_some(), "{last:?} is on screen");
+    assert!(
+        rt.find("move-1").is_none(),
+        "the start scrolled out of the window"
+    );
+    assert!(cells(&rt) < 200);
+    // Back home: the first move is revealed again.
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Home,
+        mods: Default::default(),
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.ply(), 0);
+    assert!(rt.find("move-1").is_some());
+}
+
+#[test]
+fn move_rows_cover_every_ply_once_around_branches() {
+    let end = State::fixture().game().moves.len();
+    // A branch at the start, after a white move (splitting its row), after a
+    // black move and at the last move.
+    for roots in [vec![0], vec![3], vec![4], vec![end], vec![0, 3, 4, end]] {
+        let mut state = State::fixture();
+        for &root in &roots {
+            state.go_to(root);
+            state.explore_candidate();
+        }
+        let rows = crate::components::review::move_rows(&state);
+        let mut covered = Vec::new();
+        for row in &rows {
+            if let crate::components::review::MoveRow::Line { start, len, .. } = *row {
+                covered.extend(start + 1..=start + len);
+            }
+        }
+        assert_eq!(covered, (1..=end).collect::<Vec<_>>(), "{roots:?}");
+        let mut keys: Vec<_> = rows.iter().map(|row| row.key()).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), rows.len(), "unique row keys for {roots:?}");
+        for i in 0..state.variations().len() {
+            let branch =
+                crate::components::review::MoveRow::Branches(state.variations()[i].root_ply);
+            assert!(rows.contains(&branch), "{roots:?}");
+        }
+        for ply in 1..=end {
+            let key = crate::components::review::move_row_key(&state, ply).expect("row");
+            assert!(key.starts_with("move-row-"));
+        }
+    }
+}
+
+#[test]
+fn entering_a_variation_late_in_a_long_game_reveals_its_move() {
+    let mut rt = runtime();
+    rt.state = State::fixture_with(&fixtures::long_pgn(480));
+    rt.state.page = Page::Review;
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.state.go_to(400);
+    rt.state.explore_candidate();
+    rt.invalidate();
+    // A keyboard step inside the variation runs the reveal from the top of the list.
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Right,
+        mods: Default::default(),
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (i, cursor) = rt
+        .state
+        .data()
+        .visible_variation_cursor()
+        .expect("still inside the variation");
+    let key = format!("variation-{i}-move-{cursor}");
+    let viewport = rt.presented("move-list").expect("move list").0;
+    let cell = rt
+        .presented(&key)
+        .unwrap_or_else(|| panic!("{key} is built"))
+        .0;
+    assert!(
+        cell[1] >= viewport[1] - 1.0 && cell[1] + cell[3] <= viewport[1] + viewport[3] + 1.0,
+        "{key} {cell:?} lies within the move list {viewport:?}"
+    );
 }

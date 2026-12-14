@@ -78,3 +78,16 @@ for path in paths:
     if path.stem == "settings-sidebar-wide-720x560":
         assert keyed["page-body"]["rect"][0] >= 280, "sidebar resized via dragging"
     print(f"{path.stem}: responsive bounds, reflow and controls OK")
+
+# The match page keeps its own keyed root under the shell's `page-body`, at
+# every size, so switching pages never reuses its unkeyed children.
+for size in ("720x560", "900x700", "1024x768", "1440x1080"):
+    tree = json.loads((ARTIFACTS / f"play-game-{size}.json").read_text())
+    assert not tree["warnings"], (size, tree["warnings"])
+    width, _ = tree["viewport"]
+    keyed = {e["key"]: e for e in tree["elements"] if "key" in e}
+    assert "play-page" in keyed and "page-body" in keyed, (size, "play-page keyed under page-body")
+    page, body = keyed["play-page"], keyed["page-body"]
+    assert page["path"].startswith(body["path"] + "/"), (size, page["path"], body["path"])
+    x, _, w, _ = page["rect"]
+    assert x >= -0.5 and x + w <= width + 0.5, (size, "play-page horizontal overflow", page["rect"])

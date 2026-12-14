@@ -11,5 +11,6 @@ tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt
 engineroom-application = { path = "../engineroom-application" }
 
 [dev-dependencies]
+engineroom-metrics = { path = "../engineroom-metrics" }
 tokio = { version = "1", features = ["time"] }
 shakmaty = "0.30"

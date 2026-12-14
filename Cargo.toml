@@ -5,6 +5,7 @@ members = [
     "crates/engineroom-ui",
     "crates/engineroom-sqlite",
     "crates/engineroom-uci",
+    "crates/engineroom-metrics",
 ]
 default-members = ["."]
 resolver = "2"
@@ -51,6 +52,7 @@ pgn-reader = "0.29"
 shakmaty = "0.30"
 
 [dev-dependencies]
+engineroom-metrics = { path = "crates/engineroom-metrics" }
 # Reads the manifests in `rune_pin_and_patches_stay_consistent_and_used`.
 toml = "1"
 

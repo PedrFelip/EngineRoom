@@ -143,25 +143,30 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
     true
 }
 
+/// Reveals the current move in the virtual move list: by the key of the row
+/// that holds it, which also mounts a row that is not built yet.
 fn reveal_move(s: &State, tx: &mut rune::Tx) {
+    let row = |ply| components::review::move_row_key(s, ply).unwrap_or_else(|| "move-list".into());
     if s.page == Page::Play {
         tx.scroll_into_view(if s.play.cursor() > 0 {
-            format!("move-{}", s.play.cursor())
+            row(s.play.cursor())
         } else {
             "move-list".into()
         });
         return;
     }
     let data = s.data();
-    let key = match data.visible_variation_cursor() {
-        Some((i, cursor)) if cursor > 0 => {
-            format!("variation-{i}-move-{cursor}")
+    match data.visible_variation_cursor() {
+        Some((i, cursor)) => {
+            // Mount the variation block first, then reveal the move inside it.
+            tx.scroll_into_view(format!("branches-{}", data.variations[i].root_ply));
+            if cursor > 0 {
+                tx.scroll_into_view(format!("variation-{i}-move-{cursor}"));
+            }
         }
-        Some((i, _)) => format!("branches-{}", data.variations[i].root_ply),
-        None if data.ply > 0 => format!("move-{}", data.ply),
-        None => "move-list".to_string(),
-    };
-    tx.scroll_into_view(key);
+        None if data.ply > 0 => tx.scroll_into_view(row(data.ply)),
+        None => tx.scroll_into_view("move-list"),
+    }
 }
 
 fn initial_state() -> State {
@@ -694,7 +699,7 @@ fn spec() -> AppSpec<State> {
                 && s.history.confirm_delete.is_some()
                 && matches!(key.key, rune::Key::Escape)
             {
-                s.cancel_history_delete();
+                components::history::cancel_delete(s, tx);
                 return true;
             }
             // Control is literal on every platform; cmd is also set with it on Linux/Windows.
@@ -766,6 +771,12 @@ fn main() {
 mod analysis_lookup_bench;
 #[cfg(test)]
 mod perf_headless;
+#[cfg(test)]
+mod render_metrics;
+// Test binaries count allocations per thread for the opt-in metrics harnesses.
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: engineroom_metrics::alloc::CountingAlloc = engineroom_metrics::alloc::CountingAlloc;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
