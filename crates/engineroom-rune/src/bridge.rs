@@ -8,7 +8,7 @@
 //! match types) to the typed backend job interface. The rest of the crate
 //! talks to the backend through the typed [`Command`]/[`Query`]/
 //! [`BackendEvent`] API re-exported here, never through infrastructure
-//! types; errors stay [`BackendError`] until the UI presents them.
+//! types (only the test constructors below build concrete adapters); errors stay [`BackendError`] until the UI presents them.
 #[cfg(test)]
 use engineroom_backend::{
     host::adapters::{ChessComHttp, NativeEngineFactory, SqliteRepository},

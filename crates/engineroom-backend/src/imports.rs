@@ -1,6 +1,8 @@
 //! Native Chess.com imports with bounded HTTP and owner-scoped tasks.
 mod chess_com;
 /// Concrete client, re-exported for hosts by [`crate::host::adapters`].
+/// `pub(in crate::host)` is not expressible here (`host` is not an
+/// ancestor); `tests/architecture.rs` confines its use instead.
 pub(crate) mod http;
 mod tasks;
 

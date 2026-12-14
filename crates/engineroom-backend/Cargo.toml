@@ -18,3 +18,7 @@ shakmaty = "0.30"
 tempfile = "3"
 
 # shakmaty also lets examples generate a chess-legal PV from the FEN.
+
+[dev-dependencies]
+# Reads the manifests in `tests/architecture.rs`.
+toml = "1"
