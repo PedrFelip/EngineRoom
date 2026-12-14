@@ -1680,11 +1680,11 @@ fn real_stockfish_default_scheduler_uses_contextual_evidence_in_both_profiles() 
 }
 
 /// Sob carga (três revisões com buscas longas em andamento e um lance de
-/// partida submetido), dropar a `Bridge` deve terminar em menos de 20s e
-/// não deixar nenhum Stockfish filho do processo de teste vivo. Processos
-/// mortos ainda não colhidos aparecem como zumbis em `/proc`: não são
-/// "vivos", mas são reportados explicitamente. Padrão de `/proc` espelhado
-/// de `engineroom-uci/tests/real_process_lifecycle.rs`.
+/// partida submetido), dropar a `Bridge` deve terminar em menos de 15s e
+/// não deixar nenhum Stockfish filho do processo de teste: nem vivo, nem
+/// zumbi ainda não colhido em `/proc` (este último também é processo filho
+/// que sobrou). Padrão de `/proc` espelhado de
+/// `engineroom-uci/tests/real_process_lifecycle.rs`.
 #[test]
 #[ignore = "requires ENGINE_ROOM_STOCKFISH on Linux; drop sob carga sem filhos vivos em /proc"]
 #[cfg(target_os = "linux")]
@@ -1782,7 +1782,7 @@ fn real_stockfish_drop_bridge_under_load_leaves_no_live_stockfish_children() {
                 .into_keys()
                 .filter(|pid| !baseline.contains(pid)),
         );
-        if !observed.is_empty() {
+        if observed.len() >= 2 {
             break;
         }
         assert!(
@@ -1797,8 +1797,8 @@ fn real_stockfish_drop_bridge_under_load_leaves_no_live_stockfish_children() {
     let elapsed = started.elapsed();
     eprintln!("real_stockfish drop sob carga: filhos observados={observed:?} drop={elapsed:?}");
     assert!(
-        elapsed < Duration::from_secs(20),
-        "drop da Bridge demorou {elapsed:?} sob carga (limite de 20s)"
+        elapsed < Duration::from_secs(15),
+        "drop da Bridge demorou {elapsed:?} sob carga (limite de 15s)"
     );
 
     // Polling limitado (padrão do teste de lifecycle do UCI): processos
@@ -1842,5 +1842,9 @@ fn real_stockfish_drop_bridge_under_load_leaves_no_live_stockfish_children() {
     assert!(
         alive.is_empty(),
         "Stockfish vivos após o drop da Bridge sob carga: {alive:?} (zumbis: {zombies:?})"
+    );
+    assert!(
+        zombies.is_empty(),
+        "Stockfish zumbis (filhos não colhidos) após o drop da Bridge sob carga: {zombies:?}"
     );
 }
