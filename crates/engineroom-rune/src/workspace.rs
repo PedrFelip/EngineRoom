@@ -5,8 +5,8 @@
 //! (`active_workspace`) and every read/write goes straight to the entry,
 //! so selecting a running review only changes its key and cached slot
 //! and background events route directly to the owning entry.
-use super::{Page, Profile, ReviewTab, State};
-use crate::{game::Game, variation::Variations};
+use super::{Profile, ReviewTab, State};
+use crate::{features::board::BoardView, game::Game, variation::Variations};
 use engineroom_backend::review::types::{ReviewConfig, ReviewResult};
 
 /// Engine session IDs are process-local and must change on every reopen,
@@ -79,14 +79,12 @@ impl RenderStatus {
 pub(crate) struct ReviewData {
     pub game: Game,
     pub ply: usize,
-    pub flipped: bool,
+    /// How this review's board is shown, kept apart from its data.
+    pub board: BoardView,
     pub review_tab: ReviewTab,
-    pub compact_panel: bool,
     pub variations: Variations,
     pub active_variation: Option<usize>,
     pub selected_candidate: usize,
-    pub selected_square: Option<usize>,
-    pub promotion_pending: Option<(usize, usize)>,
     pub real_result: Option<ReviewResult>,
     pub real_progress: Option<(usize, usize)>,
     pub bridge_error: Option<String>,
@@ -107,14 +105,11 @@ impl Default for ReviewData {
         Self {
             game: Game::empty(),
             ply: 0,
-            flipped: false,
+            board: BoardView::default(),
             review_tab: ReviewTab::Moves,
-            compact_panel: false,
             variations: Variations::default(),
             active_variation: None,
             selected_candidate: 0,
-            selected_square: None,
-            promotion_pending: None,
             real_result: None,
             real_progress: None,
             bridge_error: None,
@@ -132,6 +127,19 @@ impl Default for ReviewData {
 }
 
 impl ReviewData {
+    /// The unregistered configure preview of `game`, keeping the board
+    /// orientation the user had.
+    pub(crate) fn draft(game: Game, flipped: bool) -> Self {
+        Self {
+            game,
+            board: BoardView {
+                flipped,
+                ..BoardView::default()
+            },
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn variation_node_id(&self) -> Option<String> {
         let i = self.active_variation?;
         let variation = self.variations.get(i)?;
@@ -193,13 +201,13 @@ impl ReviewData {
 
         (
             self.ply,
-            self.flipped,
+            self.board.flipped,
             self.review_tab as u8,
-            self.compact_panel,
+            self.board.compact_panel,
             self.active_variation,
             self.selected_candidate,
-            self.selected_square,
-            self.promotion_pending,
+            self.board.selected_square,
+            self.board.promotion,
         )
             .hash(hash);
         (
@@ -402,6 +410,48 @@ impl Workspace {
         match self.selected_slot() {
             Some(index) => &mut self.reviews[index].data,
             None => &mut self.draft,
+        }
+    }
+
+    /// Applies `update` to the active entry (or the draft). The update
+    /// reports whether it touched saved data, so only real changes mark the
+    /// entry for the next checkpoint; the draft is never saved.
+    pub(crate) fn update_data<R>(
+        &mut self,
+        update: impl FnOnce(&mut ReviewData) -> (R, bool),
+    ) -> R {
+        match self.selected_slot() {
+            Some(index) => self.reviews.update(index, |entry| update(&mut entry.data)),
+            None => update(&mut self.draft).0,
+        }
+    }
+
+    /// Applies `update` to live-search state of the active review, which is
+    /// never saved and so never marks the entry for a checkpoint.
+    pub(crate) fn update_live(&mut self, update: impl FnOnce(&mut ReviewData)) {
+        self.update_data(|data| {
+            update(data);
+            ((), false)
+        });
+    }
+
+    /// Sets one analysis setting on the active review, or on the configure
+    /// defaults while none is active.
+    pub(super) fn update_settings<T: PartialEq>(
+        &mut self,
+        entry_field: impl FnOnce(&mut ReviewData) -> &mut T,
+        default_field: impl FnOnce(&mut Self) -> &mut T,
+        value: T,
+    ) {
+        if self.selected_slot().is_some() {
+            self.update_data(|data| {
+                let field = entry_field(data);
+                let changed = *field != value;
+                *field = value;
+                ((), changed)
+            });
+        } else {
+            *default_field(self) = value;
         }
     }
 
@@ -657,30 +707,7 @@ impl State {
             .order_mut()
             .push(crate::session_style::SessionKey::Review(key));
     }
-    pub fn activate_review(&mut self, key: u64) {
-        self.sessions.menu = None;
-        let Some(index) = self.workspace.index_of(key) else {
-            return;
-        };
-        if self.page == Page::Play {
-            self.park_play();
-        }
-        self.invalidate_history_load();
-        if self.workspace.active == Some(key) && self.page == Page::Review {
-            return;
-        }
-        // Selection by key only: the incoming entry already owns its state
-        // and data, and the outgoing entry keeps its own untouched.
-        self.workspace.select(index);
-        self.page = Page::Review;
-        self.review.playing = false;
-        self.review.settings_open = false;
-        let entry = &self.workspace.reviews[index];
-        if self.bridge.is_some() && entry.data.session.id().is_none() {
-            self.resume_review(entry.config.clone());
-        }
-    }
-    fn resume_review(&mut self, mut config: ReviewConfig) {
+    pub(super) fn resume_review(&mut self, mut config: ReviewConfig) {
         config.initial_result = self.data().real_result.clone();
         self.open_active_session(config);
     }
@@ -727,49 +754,6 @@ impl State {
             self.start_review();
         }
     }
-    pub fn close_review(&mut self, key: u64) {
-        self.sessions
-            .cancel_drag_of(crate::session_style::SessionKey::Review(key));
-        self.sessions.menu = None;
-        self.invalidate_history_load();
-        let original_page = self.page;
-        let Some(index) = self.workspace.index_of(key) else {
-            return;
-        };
-        let active = self.workspace.active == Some(key);
-        if active {
-            self.cancel_review();
-            self.clear_active_review();
-        } else if let Some(id) = self.workspace.reviews[index].data.session.close()
-            && let Some(bridge) = &self.bridge
-        {
-            let _ = bridge.send(crate::bridge::Command::CloseReview { id });
-        }
-        self.forget_session_order(crate::session_style::SessionKey::Review(key));
-        self.forget_export(key);
-        self.workspace.remove(index);
-        if active && original_page != Page::Review {
-            self.workspace.draft = ReviewData::default();
-            self.bridge_error = None;
-            if self.previous_page == Page::Review {
-                self.previous_page = Page::Home;
-            }
-        }
-        if active && original_page == Page::Review {
-            if let Some(next) = self
-                .workspace
-                .reviews
-                .get(index.min(self.workspace.reviews.len().saturating_sub(1)))
-            {
-                let next_key = next.key;
-                self.activate_review(next_key);
-            } else {
-                self.workspace.draft = ReviewData::default();
-                self.bridge_error = None;
-                self.page = Page::Home;
-            }
-        }
-    }
 }
 
 impl WorkspaceReview {
@@ -791,9 +775,9 @@ impl WorkspaceReview {
             view: ReviewView {
                 avatar_key: self.data.game.avatar_key.clone(),
                 ply: self.data.ply,
-                flipped: self.data.flipped,
+                flipped: self.data.board.flipped,
                 tab: self.data.review_tab,
-                compact_panel: self.data.compact_panel,
+                compact_panel: self.data.board.compact_panel,
                 variations: self
                     .data
                     .variations
@@ -803,8 +787,8 @@ impl WorkspaceReview {
                     .collect(),
                 active_variation: self.data.active_variation,
                 selected_candidate: self.data.selected_candidate,
-                selected_square: self.data.selected_square,
-                promotion: self.data.promotion_pending,
+                selected_square: self.data.board.selected_square,
+                promotion: self.data.board.promotion,
                 profile: self.data.profile,
                 depth: self.data.depth,
                 manual_time: self.data.manual_time,
@@ -862,14 +846,16 @@ impl WorkspaceReview {
             data: ReviewData {
                 game,
                 ply,
-                flipped: saved.view.flipped,
+                board: BoardView {
+                    flipped: saved.view.flipped,
+                    selected_square: saved.view.selected_square.filter(|s| *s < 64),
+                    promotion: promotion_pending,
+                    compact_panel: saved.view.compact_panel,
+                },
                 review_tab: saved.view.tab,
-                compact_panel: saved.view.compact_panel,
                 variations,
                 active_variation,
                 selected_candidate: saved.view.selected_candidate.min(4),
-                selected_square: saved.view.selected_square.filter(|s| *s < 64),
-                promotion_pending,
                 real_result: result,
                 real_progress: progress,
                 bridge_error: None,
@@ -930,9 +916,9 @@ mod tests {
         assert_eq!(state.workspace.active, Some(first));
         // Dirty the active entry through the single-entry accessors.
         state.data_mut().ply = 3;
-        state.data_mut().flipped = true;
+        state.data_mut().board.flipped = true;
         state.data_mut().review_tab = crate::state::ReviewTab::Analysis;
-        state.data_mut().compact_panel = true;
+        state.data_mut().board.compact_panel = true;
         state.data_mut().active_variation = Some(0);
         state.data_mut().selected_candidate = 2;
         state.data_mut().live_running = true;
@@ -964,7 +950,7 @@ mod tests {
         // The outgoing entry still owns everything written above.
         let first_entry = state.review_by_key(first).expect("first entry");
         assert_eq!(first_entry.data.ply, 3);
-        assert!(first_entry.data.flipped);
+        assert!(first_entry.data.board.flipped);
         assert_eq!(
             first_entry.data.review_tab,
             crate::state::ReviewTab::Analysis
@@ -972,7 +958,7 @@ mod tests {
         assert_eq!(first_entry.data.active_variation, Some(0));
         assert_eq!(first_entry.data.selected_candidate, 2);
         assert_eq!(first_entry.data.live_error.as_deref(), Some("boom"));
-        assert!(first_entry.data.compact_panel);
+        assert!(first_entry.data.board.compact_panel);
         assert!(first_entry.data.live_running);
         assert_eq!(first_entry.data.depth, 42);
         assert_eq!(first_entry.data.variations.len(), 1);
@@ -987,12 +973,12 @@ mod tests {
 
         state.activate_review(first);
         assert_eq!(state.data().ply, 3);
-        assert!(state.data().flipped);
+        assert!(state.data().board.flipped);
         assert_eq!(state.data().review_tab, crate::state::ReviewTab::Analysis);
         assert_eq!(state.data().active_variation, Some(0));
         assert_eq!(state.data().selected_candidate, 2);
         assert_eq!(state.data().live_error.as_deref(), Some("boom"));
-        assert!(state.data().compact_panel);
+        assert!(state.data().board.compact_panel);
         assert!(state.data().live_running);
         assert_eq!(state.data().depth, 42);
         assert_eq!(state.data().variations.len(), 1);
@@ -1154,7 +1140,7 @@ mod tests {
         let mut state = crate::fixtures::workspace_scene();
         let keys: Vec<u64> = state.workspace.reviews.iter().map(|e| e.key).collect();
         state.activate_review(keys[1]);
-        *state.depth_mut() = 31;
+        state.set_depth(31);
         state.clear_active_review();
         assert_eq!(state.workspace.active, None);
         assert_eq!(state.depth(), 31, "configure inherits the outgoing review");

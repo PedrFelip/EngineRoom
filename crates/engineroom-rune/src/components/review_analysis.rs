@@ -96,7 +96,7 @@ pub fn view(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
                     Color::TRANSPARENT
                 })
                 .on_press(move |s: &mut State| {
-                    *s.selected_candidate_mut() = i;
+                    s.select_candidate(i);
                     s.review.playing = false;
                 }),
         );
@@ -181,7 +181,7 @@ pub fn dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
             .label("Quantidade de linhas candidatas")
             .on_pick(|s: &mut State, i, _| {
                 s.preferences.lines = i + 1;
-                *s.selected_candidate_mut() = 0;
+                s.select_candidate(0);
             })
             .build(k)
             .key("dialog-lines"),

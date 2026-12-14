@@ -134,7 +134,7 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
         rune::Key::End if !key.mods.shift => s.last(),
         rune::Key::Text(text) if !key.mods.shift && text.eq_ignore_ascii_case("f") => {
             if !tx.key_repeat() {
-                *s.flipped_mut() = !s.flipped();
+                s.flip_board();
             }
         }
         _ => return false,
@@ -360,7 +360,7 @@ fn spec() -> AppSpec<State> {
             ("configure-deep", |s| {
                 s.load_fixture();
                 s.prepare();
-                *s.profile_mut() = Profile::Deep;
+                s.set_profile(Profile::Deep);
             }),
             ("review", |s| {
                 *s = State::fixture();
@@ -384,7 +384,7 @@ fn spec() -> AppSpec<State> {
             ("review-flipped", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.data_mut().flipped = true;
+                s.data_mut().board.flipped = true;
             }),
             ("review-preliminary", |s| {
                 *s = State::fixture();
@@ -422,7 +422,7 @@ fn spec() -> AppSpec<State> {
             ("review-avatars", |s| {
                 *s = State::fixture();
                 s.fixture_avatars();
-                s.game_mut().white = "Jogador de brancas com nome muito longo".into();
+                s.data_mut().game.white = "Jogador de brancas com nome muito longo".into();
                 s.page = Page::Review;
             }),
             ("review-light", |s| {
@@ -478,14 +478,14 @@ fn spec() -> AppSpec<State> {
             }),
             ("demo-analysis", |s| {
                 *s = State::fixture();
-                s.data_mut().compact_panel = true;
+                s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
                 s.go_to(8);
                 s.data_mut().review_tab = state::ReviewTab::Analysis;
             }),
             ("demo-summary", |s| {
                 *s = State::fixture();
-                s.data_mut().compact_panel = true;
+                s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
                 s.go_to(11);
                 s.data_mut().review_tab = state::ReviewTab::Summary;
@@ -505,14 +505,14 @@ fn spec() -> AppSpec<State> {
             }),
             ("demo-progress", |s| {
                 *s = State::fixture();
-                s.data_mut().compact_panel = true;
+                s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
                 s.data_mut().real_result = None;
                 s.data_mut().real_progress = Some((10, 17));
             }),
             ("demo-error", |s| {
                 *s = State::fixture();
-                s.data_mut().compact_panel = true;
+                s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
                 s.data_mut().real_result = None;
                 s.set_review_error(Some("É necessário tentar novamente.".into()));
@@ -611,7 +611,7 @@ fn spec() -> AppSpec<State> {
             ("manual", |s| {
                 s.load_fixture();
                 s.prepare();
-                *s.profile_mut() = state::Profile::Manual;
+                s.set_profile(state::Profile::Manual);
             }),
             ("settings", |s| s.open_settings()),
             ("settings-update", |s| {
