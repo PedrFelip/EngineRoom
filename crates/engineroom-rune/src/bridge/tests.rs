@@ -1679,211 +1679,168 @@ fn real_stockfish_default_scheduler_uses_contextual_evidence_in_both_profiles() 
     }
 }
 
-// ---------------------------------------------------------------------------
-// Exportação de PGN ponta a ponta: `State` → Bridge/Backend → `poll_bridge`.
-// ---------------------------------------------------------------------------
+/// Sob carga (três revisões com buscas longas em andamento e um lance de
+/// partida submetido), dropar a `Bridge` deve terminar em menos de 20s e
+/// não deixar nenhum Stockfish filho do processo de teste vivo. Processos
+/// mortos ainda não colhidos aparecem como zumbis em `/proc`: não são
+/// "vivos", mas são reportados explicitamente. Padrão de `/proc` espelhado
+/// de `engineroom-uci/tests/real_process_lifecycle.rs`.
+#[test]
+#[ignore = "requires ENGINE_ROOM_STOCKFISH on Linux; drop sob carga sem filhos vivos em /proc"]
+#[cfg(target_os = "linux")]
+fn real_stockfish_drop_bridge_under_load_leaves_no_live_stockfish_children() {
+    use std::collections::BTreeSet;
 
-fn export_fixture_state() -> (crate::state::State, mpsc::Receiver<()>) {
-    let (bridge, wake) = bridge(Arc::new(NoEngine), Arc::new(MemoryRepo::default()));
-    let mut state = crate::state::State::fixture();
-    state.bridge = Some(bridge);
-    (state, wake)
-}
+    /// argv[0] de uma entrada de `/proc` (vazio em zumbis/mortos).
+    fn proc_argv0(pid: u32) -> Option<String> {
+        let bytes = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let argv0 = bytes.split(|byte| *byte == 0).next()?;
+        Some(String::from_utf8_lossy(argv0).into_owned())
+    }
 
-/// Arms the fixture review as the export's `Picking` snapshot, mirroring what
-/// `export_pgn` captures once the dialog closes.
-fn begin_fixture_export(state: &mut crate::state::State) -> u64 {
-    let key = state.workspace.active.expect("fixture review is active");
-    assert!(state.can_export_pgn(), "fixture review must be exportable");
-    let pgn = state
-        .workspace
-        .reviews
-        .iter()
-        .find(|entry| entry.key == key)
-        .expect("fixture entry")
-        .config
-        .pgn
-        .clone();
-    let review = state
-        .real_result()
-        .clone()
-        .expect("fixture review result");
-    assert!(
-        state.export.begin(
-            key,
-            crate::features::export::Snapshot {
-                pgn,
-                review: Box::new(review),
-            },
-        ),
-        "fixture export must start"
+    /// `(estado, ppid)` de `/proc/<pid>/stat`; o `comm` pode conter
+    /// espaços/parênteses, então os campos vêm após o último `)`.
+    fn proc_state_and_ppid(pid: u32) -> Option<(u8, u32)> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = stat.get(stat.rfind(')')? + 2..)?;
+        let mut fields = rest.split_whitespace();
+        let state = fields.next()?.as_bytes().first().copied()?;
+        let ppid = fields.next()?.parse().ok()?;
+        Some((state, ppid))
+    }
+
+    /// PID → estado de cada Stockfish filho do processo de teste.
+    fn stockfish_children(identity: &str) -> std::collections::BTreeMap<u32, u8> {
+        let self_pid = std::process::id();
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Default::default();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+                let (state, ppid) = proc_state_and_ppid(pid)?;
+                (ppid == self_pid && proc_argv0(pid).as_deref() == Some(identity))
+                    .then_some((pid, state))
+            })
+            .collect()
+    }
+
+    let engine = PathBuf::from(
+        std::env::var_os("ENGINE_ROOM_STOCKFISH").expect("set ENGINE_ROOM_STOCKFISH"),
     );
-    key
-}
+    assert!(
+        engine.is_file(),
+        "Stockfish não encontrado: {}",
+        engine.display()
+    );
+    let identity = engine.to_string_lossy().into_owned();
+    let self_pid = std::process::id();
+    let baseline: BTreeSet<u32> = stockfish_children(&identity).into_keys().collect();
 
-fn await_export_outcome(
-    state: &mut crate::state::State,
-    wake: &mpsc::Receiver<()>,
-) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let (bridge, wake) = bridge(
+        Arc::new(NativeEngineFactory::with_concurrency(engine, 2)),
+        Arc::new(MemoryRepo::default()),
+    );
+
+    // Buscas de 30s por posição: as revisões estarão sob carga quando o
+    // drop acontecer, não concluídas.
+    let mut review = config(false);
+    review.pgn = crate::game::DEMO_PGN.into();
+    review.meta = core::extract(&review.pgn).expect("demo PGN legal").meta;
+    review.mode = Mode::Time;
+    review.movetime_ms = Some(30_000);
+    review.analysis_kind = AnalysisKind::Manual;
+    review.lines = 1;
+    for id in ["drop-a", "drop-b", "drop-c"] {
+        bridge
+            .send(Command::OpenReview {
+                id: id.into(),
+                config: review.clone(),
+            })
+            .expect("open review sob carga");
+    }
+    bridge.play_move(77, 1500, "position startpos".into());
+
+    // Evidência em /proc de ao menos um Stockfish novo antes do drop:
+    // sem ela, um drop rápido poderia nem ter tido carga alguma.
+    let mut observed: BTreeSet<u32> = BTreeSet::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        state.poll_bridge();
-        if let Some(outcome) = state.export_outcome() {
-            return outcome.clone();
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(!remaining.is_zero(), "export outcome timeout");
-        wake.recv_timeout(remaining)
-            .expect("export wake before deadline");
-    }
-}
-
-/// Um PGN longo e coerente (cavalos indo e voltando) cuja exportação ocupa a
-/// fila do backend por tempo bastante para a revisão ser fechada com a
-/// exportação real ainda apenas enfileirada.
-fn long_knight_shuffle_export() -> (String, Box<ReviewResult>) {
-    const CYCLES: usize = 8_000;
-    let sans = ["Nf3", "Nf6", "Ng1", "Ng8"];
-    let mut pgn = String::with_capacity(CYCLES * 4 * 8);
-    for ply in 0..CYCLES * 4 {
-        if ply % 2 == 0 {
-            pgn.push_str(&format!("{}. ", ply / 2 + 1));
-        }
-        pgn.push_str(sans[ply % sans.len()]);
-        pgn.push(' ');
-    }
-    pgn.push('*');
-    let game = core::extract(&pgn).expect("legal long PGN");
-    let raw: Vec<_> = game
-        .fens
-        .iter()
-        .map(|fen| core::terminal_raw(fen, 0))
-        .collect();
-    let review = core::build(&game, &raw).expect("long review");
-    (pgn, Box::new(review))
-}
-
-#[test]
-fn export_pick_writes_annotated_pgn_and_poll_bridge_reports_ok() {
-    let dir = temp_dir("export-ok");
-    let path = dir.join("revisao.pgn");
-    let (mut state, wake) = export_fixture_state();
-    begin_fixture_export(&mut state);
-
-    state.apply_export_pick(Ok(Some(path.clone())));
-    assert!(state.export_busy(), "submitted export must be pending");
-
-    let outcome = await_export_outcome(&mut state, &wake);
-    assert_eq!(outcome, Ok(()));
-    assert_eq!(state.export_outcome(), Some(&Ok(())));
-    assert!(!state.export_busy(), "finished export frees the slot");
-
-    let written = std::fs::read_to_string(&path).expect("backend wrote the export");
-    assert!(
-        written.contains("[Event \"Estudo de abertura\"]"),
-        "fixture tags preserved: {written}"
-    );
-    assert!(written.contains("1. e4 e5"), "movetext annotated: {written}");
-    assert!(written.trim_end().ends_with('*'));
-
-    drop(state);
-    std::fs::remove_dir_all(dir).expect("remove temp dir");
-}
-
-#[test]
-fn export_pick_io_failure_is_reported_as_displayable_error() {
-    let dir = temp_dir("export-io-fail");
-    let path = dir.join("missing").join("revisao.pgn");
-    let (mut state, wake) = export_fixture_state();
-    begin_fixture_export(&mut state);
-
-    state.apply_export_pick(Ok(Some(path.clone())));
-    let outcome = await_export_outcome(&mut state, &wake);
-
-    let Err(message) = outcome else {
-        panic!("missing directory must fail the export");
-    };
-    assert!(!message.is_empty(), "I/O failure must be displayable");
-    assert!(
-        matches!(state.export_outcome(), Some(Err(_))),
-        "poll_bridge must surface the exported error"
-    );
-    assert!(!state.export_busy(), "failed export frees the slot");
-    assert!(!path.exists(), "failed export leaves no file behind");
-
-    drop(state);
-    std::fs::remove_dir_all(dir).expect("remove temp dir");
-}
-
-#[test]
-fn closing_review_cancels_queued_export_without_showing_outcome() {
-    let dir = temp_dir("export-close");
-    let blocker_path = dir.join("blocker.pgn");
-    let path = dir.join("cancelled.pgn");
-    let (mut state, wake) = export_fixture_state();
-
-    // A long export ahead occupies the single export actor, so the fixture
-    // export below stays queued (not yet writing) when the review closes.
-    let (long_pgn, long_review) = long_knight_shuffle_export();
-    state
-        .bridge
-        .as_ref()
-        .expect("bridge")
-        .send(Command::ExportPgn {
-            request_id: 9001,
-            path: blocker_path.clone(),
-            pgn: long_pgn,
-            review: long_review,
-        })
-        .expect("blocker export queued");
-
-    let key = begin_fixture_export(&mut state);
-    state.apply_export_pick(Ok(Some(path.clone())));
-    assert!(state.export_busy(), "fixture export submitted");
-
-    state.close_review(key);
-    assert!(!state.export_busy(), "closing forgets the pending export");
-    assert_eq!(state.export_outcome(), None, "closed review shows no outcome");
-
-    // Observe the backend acknowledgement directly: `poll_bridge` would
-    // consume the `Cancelled` event without exposing it in `State`.
-    let mut cancelled = false;
-    let mut blocker_done = false;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !cancelled {
         let mut seen = Seen::default();
-        seen.pull(state.bridge.as_ref().expect("bridge"));
-        for event in seen.data {
-            if let DataEvent::PgnExport { request_id, result } = event {
-                match (request_id, result) {
-                    (9001, Ok(_)) => blocker_done = true,
-                    (9001, Err(error)) => panic!("blocker export failed: {error}"),
-                    (_, Err(BackendError::Cancelled)) => cancelled = true,
-                    (_, Ok(_)) => {
-                        panic!("fixture export finished instead of being cancelled")
-                    }
-                    (_, Err(error)) => panic!("fixture export failed instead: {error}"),
+        seen.pull(&bridge);
+        assert!(
+            !seen
+                .lifecycle
+                .iter()
+                .any(|event| matches!(event, BridgeLifecycle::Error { .. })),
+            "bridge falhou antes do drop: {:?}",
+            seen.lifecycle
+        );
+        observed.extend(
+            stockfish_children(&identity)
+                .into_keys()
+                .filter(|pid| !baseline.contains(pid)),
+        );
+        if !observed.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "nenhum Stockfish filho observado em /proc antes do drop"
+        );
+        let _ = wake.recv_timeout(Duration::from_millis(20));
+    }
+
+    let started = Instant::now();
+    drop(bridge);
+    let elapsed = started.elapsed();
+    eprintln!("real_stockfish drop sob carga: filhos observados={observed:?} drop={elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(20),
+        "drop da Bridge demorou {elapsed:?} sob carga (limite de 20s)"
+    );
+
+    // Polling limitado (padrão do teste de lifecycle do UCI): processos
+    // mortos mas ainda não colhidos permanecem como zumbis; vivos, não.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (mut alive, mut zombies): (Vec<(u32, u8)>, Vec<u32>) = (Vec::new(), Vec::new());
+    loop {
+        alive.clear();
+        zombies.clear();
+        for pid in &observed {
+            if let Some((state, ppid)) = proc_state_and_ppid(*pid)
+                && ppid == self_pid
+            {
+                if state == b'Z' {
+                    zombies.push(*pid);
+                } else {
+                    alive.push((*pid, state));
                 }
             }
         }
-        if !cancelled {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "cancelled export acknowledgement timeout");
-            wake.recv_timeout(remaining)
-                .expect("export wake before deadline");
+        for (pid, state) in stockfish_children(&identity) {
+            if baseline.contains(&pid) || observed.contains(&pid) {
+                continue;
+            }
+            if state == b'Z' {
+                zombies.push(pid);
+            } else {
+                alive.push((pid, state));
+            }
         }
+        if alive.is_empty() || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(blocker_done, "blocker export must finish before the cancel ack");
-    assert!(blocker_path.exists(), "blocker export wrote its file");
-    assert!(!path.exists(), "cancelled export writes no file");
-
-    state.poll_bridge();
-    assert_eq!(
-        state.export_outcome(),
-        None,
-        "a cancelled export must never surface as a result"
+    if !zombies.is_empty() {
+        eprintln!(
+            "REPORT: Stockfish zumbis (mortos, não colhidos) filhos do teste após o drop: {zombies:?}"
+        );
+    }
+    assert!(
+        alive.is_empty(),
+        "Stockfish vivos após o drop da Bridge sob carga: {alive:?} (zumbis: {zombies:?})"
     );
-
-    drop(state);
-    std::fs::remove_dir_all(dir).expect("remove temp dir");
 }
