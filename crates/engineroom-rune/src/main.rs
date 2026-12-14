@@ -2,6 +2,7 @@
 mod audio;
 mod avatar;
 mod bridge;
+mod checkpoint_entries;
 mod components;
 mod desktop_paths;
 mod engine_probe;
@@ -28,6 +29,9 @@ use state::{Appearance, FrameAnalysis, ImportSource, Page, Profile, SettingsSect
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.reduced_motion(s.preferences.reduced_motion);
     let k = &theme::kit(s.preferences.appearance);
+    if s.startup.enabled() && !s.startup.loaded {
+        return components::ui::label("Restaurando sessões…", 14.0, k.c.text_muted).padding(16.0);
+    }
     let mut layers = Vec::new();
     let shell_size = cx.layout_size("shell").unwrap_or([1220.0, 900.0]);
     let review_size = [
@@ -659,8 +663,12 @@ fn spec() -> AppSpec<State> {
                     .map(|i| (i, data.variations[i].cursor))
             };
             let before = cursor(s);
-            let changed =
-                s.poll_startup(now, tx) | s.tick(now) | s.poll_bridge() | s.updater.poll(tx);
+            let changed = s.poll_startup();
+            if s.startup.enabled() && !s.startup.loaded {
+                return changed;
+            }
+            let changed = changed | s.tick(now) | s.poll_bridge() | s.updater.poll(tx);
+            s.checkpoint_workspace(now, tx);
             if s.history.focus_after_delete {
                 s.history.focus_after_delete = false;
                 tx.focus("history-search", true);
@@ -679,6 +687,9 @@ fn spec() -> AppSpec<State> {
             changed
         }),
         on_key: Some(|s, key, tx| {
+            if s.startup.enabled() && !s.startup.loaded {
+                return false;
+            }
             if s.page == Page::History
                 && s.history.confirm_delete.is_some()
                 && matches!(key.key, rune::Key::Escape)

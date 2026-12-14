@@ -398,10 +398,10 @@ fn closing_last_review_keeps_analysis_settings_for_checkpoint_and_next_game() {
     *state.manual_time_mut() = true;
     state.close_review(state.workspace.active.unwrap());
     let saved = state.workspace_document();
-    assert_eq!(saved.active_review, None);
-    assert_eq!(saved.profile, super::Profile::Manual);
-    assert_eq!(saved.depth, 27);
-    assert!(saved.manual_time);
+    assert_eq!(saved.globals.active_review, None);
+    assert_eq!(saved.globals.profile, super::Profile::Manual);
+    assert_eq!(saved.globals.depth, 27);
+    assert!(saved.globals.manual_time);
     state.import.pgn.replace_text("1. d4 d5 *");
     state.prepare();
     state.start_review();

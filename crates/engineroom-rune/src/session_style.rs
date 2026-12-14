@@ -461,7 +461,7 @@ impl State {
     /// Rebuilds the global order after a restore, dropping stale keys and
     /// appending sessions a saved order does not mention yet.
     pub(crate) fn normalize_session_order(&mut self) {
-        let existing = std::mem::take(&mut self.sessions.order);
+        let existing = std::mem::take(self.sessions.order_mut());
         let mut seen = BTreeSet::new();
         for key in existing {
             let exists = match key {
@@ -469,19 +469,19 @@ impl State {
                 SessionKey::Play(key) => play_slot(&self.play.sessions, key).is_some(),
             };
             if exists && seen.insert(key) {
-                self.sessions.order.push(key);
+                self.sessions.order_mut().push(key);
             }
         }
         for entry in &self.workspace.reviews {
             let key = SessionKey::Review(entry.key);
             if seen.insert(key) {
-                self.sessions.order.push(key);
+                self.sessions.order_mut().push(key);
             }
         }
         for entry in &self.play.sessions {
             let key = SessionKey::Play(entry.key);
             if seen.insert(key) {
-                self.sessions.order.push(key);
+                self.sessions.order_mut().push(key);
             }
         }
     }
@@ -582,6 +582,7 @@ impl State {
             }
             (DragItem::Session(key), SessionDropTarget::Unfiled) => self.move_session(key, None),
             (DragItem::Folder(source), SessionDropTarget::Reorder(DragItem::Folder(target), _)) => {
+                self.sessions.presentation_changed();
                 move_to(
                     &mut self.preferences.sessions.folders,
                     |folder| folder.id == source,
@@ -600,7 +601,7 @@ impl State {
                 }
                 self.normalize_session_order();
                 move_to(
-                    &mut self.sessions.order,
+                    self.sessions.order_mut(),
                     |key| *key == source,
                     |key| *key == target,
                 );
@@ -610,7 +611,7 @@ impl State {
     }
 
     pub fn forget_session_order(&mut self, key: SessionKey) {
-        self.sessions.order.retain(|entry| *entry != key);
+        self.sessions.order_mut().retain(|entry| *entry != key);
     }
 
     pub fn session_folder(&self, key: SessionKey) -> Option<&SessionFolder> {
@@ -659,10 +660,12 @@ impl State {
         };
         if previous != folder {
             self.forget_session_order(key);
-            self.sessions.order.push(key);
+            self.sessions.order_mut().push(key);
         }
-        if let Some(id) = &folder {
-            self.preferences.sessions.collapsed_folders.remove(id);
+        if let Some(id) = &folder
+            && self.preferences.sessions.collapsed_folders.remove(id)
+        {
+            self.sessions.presentation_changed();
         }
     }
     pub fn edit_folder(&mut self, id: Option<String>, session: Option<SessionKey>) {
@@ -724,30 +727,33 @@ impl State {
             });
             id
         };
+        self.sessions.presentation_changed();
         if let Some(key) = editor.session {
             self.move_session(key, Some(id));
         }
     }
     pub fn delete_folder(&mut self, id: &str) {
         self.sessions.folder_menu = None;
+        self.sessions.presentation_changed();
         self.preferences
             .sessions
             .folders
             .retain(|folder| folder.id != id);
-        for entry in &mut self.workspace.reviews {
-            if entry.folder_id.as_deref() == Some(id) {
-                entry.folder_id = None;
+        for index in 0..self.workspace.reviews.len() {
+            if self.workspace.reviews[index].folder_id.as_deref() == Some(id) {
+                self.workspace.reviews[index].folder_id = None;
             }
         }
-        for entry in &mut self.play.sessions {
-            if entry.folder_id.as_deref() == Some(id) {
-                entry.folder_id = None;
+        for index in 0..self.play.sessions.len() {
+            if self.play.sessions[index].folder_id.as_deref() == Some(id) {
+                self.play.sessions[index].folder_id = None;
             }
         }
         self.preferences.sessions.collapsed_folders.remove(id);
         self.sessions.folder_editor = None;
     }
     pub fn toggle_folder(&mut self, id: String) {
+        self.sessions.presentation_changed();
         if !self.preferences.sessions.collapsed_folders.remove(&id) {
             self.preferences.sessions.collapsed_folders.insert(id);
         }

@@ -7,6 +7,8 @@ pub struct SessionSidebar {
     /// Global visual order of reviews and games across every folder.
     /// Folder membership lives on each session; moves and closes prune this list.
     pub order: Vec<SessionKey>,
+    pub(crate) order_dirty: bool,
+    pub(crate) presentation_revision: u64,
     pub drag: Option<SessionDrag>,
     /// Secondary-press target for the sidebar's context menu: session key and anchor point.
     pub menu: Option<(SessionKey, PointerPress)>,
@@ -19,6 +21,8 @@ impl Default for SessionSidebar {
     fn default() -> Self {
         Self {
             order: Vec::new(),
+            order_dirty: false,
+            presentation_revision: 0,
             drag: None,
             menu: None,
             folder_menu: None,
@@ -29,6 +33,15 @@ impl Default for SessionSidebar {
 }
 
 impl SessionSidebar {
+    pub(crate) fn order_mut(&mut self) -> &mut Vec<SessionKey> {
+        self.order_dirty = true;
+        &mut self.order
+    }
+
+    pub(crate) fn presentation_changed(&mut self) {
+        self.presentation_revision = self.presentation_revision.wrapping_add(1);
+    }
+
     /// Closes every transient sidebar overlay (navigation, selection).
     pub(crate) fn dismiss(&mut self) {
         self.drag = None;

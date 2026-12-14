@@ -1,6 +1,11 @@
 //! Persistent workspace capture and deferred restoration on the UI boundary.
 use super::{Page, State};
-use crate::session_store::{Document, Event, Restored, SavedPlay, Store};
+use crate::{
+    checkpoint_entries::Entries,
+    session_store::{Delta, Event, Globals, Restored, SavedPlay, SavedSession, Store},
+    session_style::SessionKey,
+    startup::{GlobalStamp, WorkspaceStamp},
+};
 use std::sync::mpsc;
 
 impl State {
@@ -9,17 +14,8 @@ impl State {
         self.start_backend();
         match crate::desktop_paths::data_dir() {
             Ok(dir) => {
-                let (store, initial) = Store::open(dir.join("workspace.json"), move || (wake)());
-                self.startup.store = Some(store);
-                // The initial read is synchronous: setup runs before the first
-                // frame, so the window opens already showing the restored
-                // workspace instead of a loading state.
-                match initial {
-                    Ok(Some(restored)) => self.restore_workspace(*restored),
-                    Ok(None) => {}
-                    Err(e) => self.startup.error = Some(e),
-                }
-                self.startup.loaded = true;
+                self.startup.store =
+                    Some(Store::open(dir.join("workspace.json"), move || (wake)()));
             }
             Err(e) => {
                 self.startup.error = Some(e.to_string());
@@ -47,23 +43,30 @@ impl State {
             }
         }
     }
-    pub(crate) fn workspace_document(&self) -> Document {
-        Document {
+    #[cfg(test)]
+    pub(crate) fn workspace_document(&self) -> crate::session_store::Document {
+        crate::session_store::Document {
             version: 1,
             reviews: self
                 .workspace
                 .reviews
                 .iter()
-                .map(|v| v.persisted())
+                .map(|entry| entry.persisted())
                 .collect(),
             plays: self.play.sessions.iter().map(SavedPlay::capture).collect(),
+            session_order: self.sessions.order.clone(),
+            pgn: self.import.pgn.text.clone(),
+            globals: self.workspace_globals(),
+        }
+    }
+
+    fn workspace_globals(&self) -> Globals {
+        Globals {
             active_review: self.workspace.active,
             active_play: self.play.active,
             page: self.page,
             previous_page: self.previous_page,
             section: self.section,
-            session_order: self.sessions.order.clone(),
-            pgn: self.import.pgn.text.clone(),
             import_source: self.import.source,
             profile: self.profile(),
             depth: self.depth(),
@@ -78,6 +81,7 @@ impl State {
             },
             play_rating: self.play.rating,
             play_side: self.play.side,
+            presentation: Some(self.preferences.sessions.clone()),
         }
     }
     pub(crate) fn restore_workspace(&mut self, restored: Restored) {
@@ -87,10 +91,13 @@ impl State {
             plays,
             draft,
         } = restored;
-        self.workspace.reviews = reviews;
-        self.play.sessions = plays;
-        self.sessions.order = d.session_order.clone();
+        self.workspace.reviews = Entries::restored(reviews);
+        self.play.sessions = Entries::restored(plays);
+        self.sessions.order = d.session_order;
         self.normalize_session_order();
+        if let Some(presentation) = d.globals.presentation {
+            self.preferences.sessions = presentation;
+        }
         self.workspace.next_key = self
             .workspace
             .reviews
@@ -102,39 +109,40 @@ impl State {
         self.workspace.active = None;
         self.play.active = None;
         self.page = Page::Home;
-        if let Some(key) = d.active_play {
+        if let Some(key) = d.globals.active_play {
             self.activate_play(key);
         }
-        if let Some(key) = d.active_review {
+        if let Some(key) = d.globals.active_review {
             self.activate_review(key);
         }
         self.import.pgn.replace_text(d.pgn);
         self.history
             .filter
-            .replace_text(d.draft_fields.history_filter);
+            .replace_text(d.globals.draft_fields.history_filter);
         self.import
             .chess
             .username
-            .replace_text(d.draft_fields.chess_username);
+            .replace_text(d.globals.draft_fields.chess_username);
         self.import
             .chess
             .filter
-            .replace_text(d.draft_fields.chess_filter);
-        self.import.chess.speed = d.draft_fields.chess_speed.min(4);
+            .replace_text(d.globals.draft_fields.chess_filter);
+        self.import.chess.speed = d.globals.draft_fields.chess_speed.min(4);
         self.play.rating = d
+            .globals
             .play_rating
             .clamp(crate::play::MIN_ELO, crate::play::MAX_ELO);
-        self.play.side = d.play_side;
-        self.import.source = d.import_source;
-        self.workspace.default_profile = d.profile;
-        self.workspace.default_depth = d.depth.clamp(1, 128);
-        self.workspace.default_manual_time = d.manual_time;
-        self.sidebar.set_open(d.sidebar.0);
-        self.sidebar.set_width(d.sidebar.1);
-        self.review_sidebar.set_open(d.inspector.0);
-        self.review_sidebar.set_width(d.inspector.1);
-        self.section = d.section;
-        self.previous_page = d.previous_page;
+        self.play.side = d.globals.play_side;
+        self.import.source = d.globals.import_source;
+        self.workspace.default_profile = d.globals.profile;
+        self.workspace.default_depth = d.globals.depth.clamp(1, 128);
+        self.workspace.default_manual_time = d.globals.manual_time;
+        self.sidebar.set_open(d.globals.sidebar.0);
+        self.sidebar.set_width(d.globals.sidebar.1);
+        self.review_sidebar.set_open(d.globals.inspector.0);
+        self.review_sidebar.set_width(d.globals.inspector.1);
+        self.section = d.globals.section;
+        self.previous_page = d.globals.previous_page;
         if let Some(game) = draft {
             let flipped = self.workspace.draft.flipped;
             self.workspace.draft = crate::state::ReviewData {
@@ -146,7 +154,7 @@ impl State {
         if self.previous_page == Page::Review && self.workspace.active.is_none() {
             self.previous_page = Page::Home;
         }
-        self.page = match d.page {
+        self.page = match d.globals.page {
             Page::Review if self.workspace.active.is_none() => Page::Home,
             page => page,
         };
@@ -157,7 +165,7 @@ impl State {
             self.workspace.draft.selected_square = None;
         }
     }
-    pub fn poll_startup(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
+    pub fn poll_startup(&mut self) -> bool {
         if !self.startup.enabled() {
             return false;
         }
@@ -169,10 +177,33 @@ impl State {
             .map_or_else(Vec::new, Store::drain);
         for event in events {
             match event {
-                Event::Saved(Err(e)) => self.startup.error = Some(e),
-                Event::Saved(Ok(())) => {}
+                Event::Loaded(initial) => {
+                    match initial {
+                        Ok(restored) => {
+                            if let Some(restored) = restored {
+                                let has_presentation =
+                                    restored.document.globals.presentation.is_some();
+                                self.restore_workspace(*restored);
+                                self.startup.submitted =
+                                    has_presentation.then(|| self.workspace_stamp());
+                                self.sessions.order_dirty = false;
+                            }
+                            self.startup.writable = true;
+                        }
+                        Err(error) => self.startup.error = Some(error),
+                    }
+                    self.startup.loaded = true;
+                    changed = true;
+                }
+                Event::Saved { result, requested } => {
+                    if requested {
+                        self.startup.checkpoint_in_flight = false;
+                    }
+                    let error = result.err();
+                    changed |= error != self.startup.error;
+                    self.startup.error = error;
+                }
             }
-            changed = true;
         }
         if let Some(result) = self
             .startup
@@ -185,21 +216,19 @@ impl State {
                 Err(e) => self.bridge_error = Some(e),
             }
             self.startup.backend = None;
+            changed = true;
+        }
+        if self.startup.loaded && self.bridge.is_some() && !self.startup.ready_reported {
+            self.startup.ready_reported = true;
+            self.resume_restored_reviews();
             if self.page == Page::History {
                 self.refresh_history();
             }
             if self.page == Page::Settings && self.section == super::SettingsSection::Storage {
                 self.refresh_storage();
             }
-            changed = true;
-        }
-        if self.startup.loaded && self.bridge.is_some() {
-            self.resume_restored_reviews();
-            if !self.startup.ready_reported {
-                self.startup.ready_reported = true;
-                if std::env::var_os("ENGINE_ROOM_STARTUP_METRICS").is_some() {
-                    println!("ENGINE_ROOM_READY");
-                }
+            if std::env::var_os("ENGINE_ROOM_STARTUP_METRICS").is_some() {
+                println!("ENGINE_ROOM_READY");
             }
         }
         if self.page == Page::Review
@@ -222,31 +251,116 @@ impl State {
                 avatars.request(key, 1, None);
             }
         }
-        if self.startup.loaded {
-            let signature = self.workspace_signature();
-            match self.startup.last_signature {
-                None => self.startup.last_signature = Some(signature),
-                Some(saved) if saved != signature => {
-                    let elapsed = now - self.startup.last_checkpoint;
-                    if elapsed >= 1.0 {
-                        self.startup.last_checkpoint = now;
-                        self.startup.last_signature = Some(signature);
-                        let doc = self.workspace_document();
-                        if let Some(store) = &self.startup.store {
-                            store.save(doc);
-                        }
-                    } else {
-                        tx.wake_after(std::time::Duration::from_secs_f64(
-                            (1.0 - elapsed).clamp(0.01, 1.0),
-                        ));
-                    }
-                }
-                _ => {}
-            }
-        }
         changed
     }
-    pub(crate) fn workspace_signature(&self) -> u64 {
+
+    pub(crate) fn checkpoint_workspace(&mut self, now: f64, tx: &mut rune::Tx) {
+        if !self.startup.writable || self.startup.checkpoint_in_flight {
+            return;
+        }
+        let stamp = self.workspace_stamp();
+        if !self.workspace_is_dirty(stamp) {
+            return;
+        }
+        let elapsed = now - self.startup.last_checkpoint;
+        if elapsed < 1.0 {
+            tx.wake_after(std::time::Duration::from_secs_f64(
+                (1.0 - elapsed).clamp(0.01, 1.0),
+            ));
+            return;
+        }
+        self.startup.last_checkpoint = now;
+        let delta = self.capture_checkpoint(stamp);
+        if let Some(store) = &self.startup.store {
+            self.startup.checkpoint_in_flight = true;
+            store.save(delta);
+        }
+    }
+
+    fn workspace_is_dirty(&self, stamp: WorkspaceStamp) -> bool {
+        self.startup.submitted != Some(stamp)
+            || self.sessions.order_dirty
+            || self.workspace.reviews.is_dirty()
+            || self.play.sessions.is_dirty()
+    }
+
+    fn workspace_stamp(&self) -> WorkspaceStamp {
+        WorkspaceStamp {
+            globals: GlobalStamp {
+                active_review: self.workspace.active,
+                active_play: self.play.active,
+                page: self.page,
+                previous_page: self.previous_page,
+                section: self.section,
+                import_source: self.import.source,
+                review: (self.profile(), self.depth(), self.manual_time()),
+                sidebar: (self.sidebar.is_open(), self.sidebar.width().to_bits()),
+                inspector: (
+                    self.review_sidebar.is_open(),
+                    self.review_sidebar.width().to_bits(),
+                ),
+                draft_revisions: [
+                    self.history.filter.revision(),
+                    self.import.chess.username.revision(),
+                    self.import.chess.filter.revision(),
+                ],
+                chess_speed: self.import.chess.speed,
+                presentation_revision: self.sessions.presentation_revision,
+                play: (self.play.rating, self.play.side),
+            },
+            pgn_revision: self.import.pgn.revision(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_workspace_changes(&mut self) -> Delta {
+        self.capture_checkpoint(self.workspace_stamp())
+    }
+
+    fn capture_checkpoint(&mut self, stamp: WorkspaceStamp) -> Delta {
+        let previous = self.startup.submitted.replace(stamp);
+        let globals =
+            (previous.map(|p| p.globals) != Some(stamp.globals)).then(|| self.workspace_globals());
+        let pgn = (previous.map(|p| p.pgn_revision) != Some(stamp.pgn_revision))
+            .then(|| self.import.pgn.text.clone());
+        let order_dirty = std::mem::take(&mut self.sessions.order_dirty);
+        let order = (previous.is_none() || order_dirty).then(|| self.sessions.order.clone());
+        let (reviews, closed_reviews) = self.workspace.reviews.take_changes(|entry| {
+            (
+                SessionKey::Review(entry.key),
+                Some(SavedSession::Review(Box::new(entry.persisted()))),
+            )
+        });
+        let (plays, closed_plays) = self.play.sessions.take_changes(|entry| {
+            (
+                SessionKey::Play(entry.key),
+                Some(SavedSession::Play(SavedPlay::capture(entry))),
+            )
+        });
+        let sessions = reviews
+            .into_iter()
+            .chain(plays)
+            .chain(
+                closed_reviews
+                    .into_iter()
+                    .map(|key| (SessionKey::Review(key), None)),
+            )
+            .chain(
+                closed_plays
+                    .into_iter()
+                    .map(|key| (SessionKey::Play(key), None)),
+            )
+            .collect();
+        Delta {
+            globals,
+            order,
+            pgn,
+            sessions,
+        }
+    }
+
+    #[cfg(test)]
+    fn legacy_workspace_signature(&self, pgn_hash: u64) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         for value in [
@@ -259,7 +373,7 @@ impl State {
         ] {
             value.hash(&mut hash);
         }
-        self.import.pgn.signature_hash().hash(&mut hash);
+        pgn_hash.hash(&mut hash);
         self.sessions.order.hash(&mut hash);
         (
             &self.history.filter.text,
@@ -327,18 +441,14 @@ impl State {
         hash.finish()
     }
     pub fn flush_workspace(&mut self) {
-        if !self.startup.enabled() {
-            return;
-        }
-        // A close before hydration must preserve the existing file rather than
-        // replace it with the initial empty screen.
-        if !self.startup.loaded {
+        if !self.startup.writable {
             return;
         }
         self.poll_bridge();
-        let doc = self.workspace_document();
+        let stamp = self.workspace_stamp();
+        let delta = self.capture_checkpoint(stamp);
         if let Some(store) = &self.startup.store
-            && let Err(error) = store.flush(doc)
+            && let Err(error) = store.flush(delta)
         {
             eprintln!("workspace save: {error}");
         }
@@ -350,109 +460,230 @@ mod revision_tests {
     use super::State;
 
     #[test]
-    fn signature_observes_same_length_edits_and_divergent_variations() {
-        let mut state = State::default();
+    fn same_length_draft_edits_and_variation_changes_are_saved() {
+        use crate::session_store::SavedSession;
+        let mut state = State::fixture();
         state.import.pgn.replace_text("1. e4 *");
-        let first = state.workspace_signature();
-        assert_eq!(first, state.workspace_signature());
+        state.capture_checkpoint(state.workspace_stamp());
         state.import.pgn.replace_text("1. d4 *");
-        assert_ne!(first, state.workspace_signature());
-
-        let root = state.variations_mut().root(0, shakmaty::Chess::default());
-        let original = state.variations().clone();
-        let before = state.workspace_signature();
-        for text in ["e2e4", "d2d4"] {
-            let m = text
-                .parse::<shakmaty::uci::UciMove>()
-                .unwrap()
-                .to_move(&shakmaty::Chess::default())
-                .unwrap();
-            state.variations_mut().append(root, m);
-            let after = state.workspace_signature();
-            assert_ne!(before, after);
-            *state.variations_mut() = original.clone();
-            assert_eq!(before, state.workspace_signature());
-        }
+        let draft = state.capture_checkpoint(state.workspace_stamp());
+        assert_eq!(draft.pgn.as_deref(), Some("1. d4 *"));
+        assert!(draft.sessions.is_empty());
+        state.explore_candidate();
+        let delta = state.capture_checkpoint(state.workspace_stamp());
+        let [(_, Some(SavedSession::Review(review)))] = delta.sessions.as_slice() else {
+            panic!("only the changed review should be captured");
+        };
+        assert_eq!(review.view.active_variation, Some(0));
+        assert!(!review.view.variations.is_empty());
     }
 
     #[test]
-    fn signature_ignores_draft_revision_bumps_without_text_change() {
-        let mut state = State::default();
-        state.import.pgn.replace_text("1. e4 *");
-        let first = state.workspace_signature();
-        // Replacing with identical text bumps the revision (selection-only
-        // edits bump it too) but must not change the signature.
-        state.import.pgn.replace_text("1. e4 *");
-        assert_eq!(first, state.workspace_signature());
-        let _ = std::ops::DerefMut::deref_mut(&mut state.import.pgn);
-        assert_eq!(first, state.workspace_signature());
-    }
+    fn background_review_marks_resume_transitions_but_skips_live_events() {
+        use crate::{session_store::SavedSession, session_style::SessionKey};
+        use engineroom_backend::review::types::{Envelope, Event, Progress};
 
-    #[test]
-    fn signature_observes_cursor_and_class_changes() {
-        let mut state = State::default();
-        let root = state.variations_mut().root(0, shakmaty::Chess::default());
-        for token in ["e2e4", "e7e5"] {
-            let m = token
-                .parse::<shakmaty::uci::UciMove>()
-                .unwrap()
-                .to_move(&state.variations().current(root).position)
-                .unwrap();
-            state.variations_mut().append(root, m);
-        }
-        let before = state.workspace_signature();
-        state.variations_mut()[root].cursor = 0;
-        assert_ne!(before, state.workspace_signature());
-        state.variations_mut()[root].cursor = 2;
-        let cursor_back = state.workspace_signature();
-        state.variations_mut().set_class(
-            root,
-            1,
-            Some(engineroom_backend::review::types::Classification::Bom),
-        );
-        assert_ne!(cursor_back, state.workspace_signature());
-    }
-
-    #[test]
-    fn signature_observes_session_order_and_folder_changes() {
         let mut state = crate::fixtures::workspace_scene();
-        assert!(
-            state.workspace.reviews.len() >= 2,
-            "scene needs two reviews"
-        );
-        let before = state.workspace_signature();
-        state.sessions.order.reverse();
-        assert_ne!(before, state.workspace_signature());
-        state.sessions.order.reverse();
-        assert_eq!(before, state.workspace_signature());
+        let review = &mut state.workspace.reviews[1];
+        let key = review.key;
+        review.data.session.open("background".into());
+        review.data.real_progress = None;
+        let result = state.workspace.reviews[0].data.real_result.clone().unwrap();
+        state.capture_checkpoint(state.workspace_stamp());
+        let route = |state: &mut State, sequence, event| {
+            assert_eq!(
+                state.workspace.route_envelope(Envelope {
+                    session_id: "background".into(),
+                    sequence,
+                    request_id: None,
+                    event,
+                }),
+                Some(false)
+            );
+        };
+        let progress = |completed| Event::Progress {
+            progress: Progress {
+                stage: "test".into(),
+                completed,
+                total: 17,
+                current_ply: completed,
+                phase: None,
+                cached_positions: 0,
+                engine_positions: completed,
+                remaining_budget_ms: None,
+                update: None,
+            },
+        };
+        route(&mut state, 1, progress(1));
+        let delta = state.capture_checkpoint(state.workspace_stamp());
+        assert!(matches!(delta.sessions.as_slice(), [
+            (SessionKey::Review(saved), Some(SavedSession::Review(review)))
+        ] if *saved == key && review.resume));
 
-        let active = state.workspace.active;
-        let inactive = state
-            .workspace
-            .reviews
-            .iter()
-            .position(|entry| Some(entry.key) != active)
-            .expect("an inactive review");
-        state.workspace.reviews[inactive].folder_id = Some("folder-1".into());
-        assert_ne!(before, state.workspace_signature());
-        state.workspace.reviews[inactive].folder_id = None;
-        assert_eq!(before, state.workspace_signature());
+        route(&mut state, 2, progress(2));
+        route(&mut state, 3, Event::LiveStarted { fen: String::new() });
+        assert!(!state.workspace_is_dirty(state.workspace_stamp()));
+        route(&mut state, 4, Event::Completed { result });
+        let delta = state.capture_checkpoint(state.workspace_stamp());
+        assert!(matches!(delta.sessions.as_slice(), [
+            (SessionKey::Review(saved), Some(SavedSession::Review(review)))
+        ] if *saved == key && !review.resume && review.config.initial_result.is_some()));
     }
 
     #[test]
-    #[ignore = "opt-in workspace checkpoint benchmark"]
+    fn captures_only_touched_sessions_and_metadata_records() {
+        use crate::{
+            session_store::SavedSession,
+            session_style::{DragItem, InsertSide, SessionDropTarget, SessionKey},
+        };
+        let mut state = crate::fixtures::workspace_scene();
+        state.start_play();
+        state.start_play();
+        let review = state.workspace.reviews[1].key;
+        let active = state.play.active.expect("active game");
+        assert_eq!(
+            state
+                .capture_checkpoint(state.workspace_stamp())
+                .sessions
+                .len(),
+            4
+        );
+        assert!(!state.workspace_is_dirty(state.workspace_stamp()));
+
+        // An engine reply belongs to the waiting game even on another page.
+        state.play.sessions[0].request = Some(9);
+        state.capture_checkpoint(state.workspace_stamp());
+        state.receive_play_move(9, Ok("e2e4".into()));
+        let delta = state.capture_checkpoint(state.workspace_stamp());
+        assert!(matches!(
+            delta.sessions.as_slice(),
+            [(SessionKey::Play(1), Some(SavedSession::Play(_)))]
+        ));
+        assert!(delta.globals.is_none() && delta.order.is_none() && delta.pgn.is_none());
+
+        state.open_settings();
+        let delta = state.capture_checkpoint(state.workspace_stamp());
+        assert!(delta.globals.is_some() && delta.sessions.is_empty());
+        state.import.pgn.replace_text("1. d4 *");
+        let delta = state.capture_checkpoint(state.workspace_stamp());
+        assert_eq!(delta.pgn.as_deref(), Some("1. d4 *"));
+        assert!(delta.globals.is_none() && delta.sessions.is_empty());
+
+        state.apply_session_drop(
+            DragItem::Session(SessionKey::Play(active)),
+            SessionDropTarget::Reorder(DragItem::Session(SessionKey::Play(1)), InsertSide::Before),
+        );
+        let delta = state.capture_checkpoint(state.workspace_stamp());
+        assert!(delta.order.is_some() && delta.sessions.is_empty());
+
+        crate::fixtures::file_session(&mut state, review, crate::session_style::SessionColor::Blue);
+        state.close_review(state.workspace.reviews[0].key);
+        let delta = state.capture_checkpoint(state.workspace_stamp());
+        assert!(matches!(delta.sessions.as_slice(), [
+            (SessionKey::Review(changed), Some(SavedSession::Review(_))),
+            (SessionKey::Review(1), None)
+        ] if *changed == review));
+        assert!(delta.order.is_some());
+        assert!(!state.workspace_is_dirty(state.workspace_stamp()));
+    }
+
+    #[test]
+    #[ignore = "benchmark comparativo de persistência do workspace"]
     fn checkpoint_poll_bench() {
-        use std::{hint::black_box, time::Instant};
-        let mut state = State::default();
-        for size in [0, 1_000_000] {
-            state.import.pgn.replace_text(" ".repeat(size));
+        use crate::session_store::{SavedSession, benchmark_writer};
+        use std::{
+            fs,
+            hash::{Hash, Hasher},
+            hint::black_box,
+            io::Write,
+            time::Instant,
+        };
+
+        const POLLS: u32 = 200_000;
+        const CAPTURES: u32 = 200;
+        const COMMITS: u32 = 30;
+
+        for count in [10, 50, 100] {
+            let mut state = State::fixture();
+            let template = state.workspace.reviews[0].clone();
+            for _ in 1..count / 2 {
+                state.workspace.draft = template.data.clone();
+                state.register_review(template.config.clone());
+            }
+            for _ in 0..count / 2 {
+                state.start_play();
+                state.click_square(52);
+                state.click_square(36);
+            }
+            state.capture_checkpoint(state.workspace_stamp());
+            let dir = match std::env::var_os("ENGINE_ROOM_BENCH_DIR") {
+                Some(dir) => tempfile::tempdir_in(dir).unwrap(),
+                None => tempfile::tempdir().unwrap(),
+            };
+            let legacy = dir.path().join("workspace.json");
+            let temporary = legacy.with_extension("tmp");
+            let mut write = benchmark_writer(
+                dir.path().join("workspace.sqlite3"),
+                state.workspace_document(),
+            );
+
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            state.import.pgn.text.hash(&mut hash);
+            let pgn_hash = hash.finish();
             let start = Instant::now();
-            for _ in 0..20_000 {
-                black_box(black_box(&state).workspace_signature());
+            for _ in 0..POLLS {
+                black_box(black_box(&state).legacy_workspace_signature(pgn_hash));
+            }
+            let poll_before = start.elapsed() / POLLS;
+            let start = Instant::now();
+            for _ in 0..POLLS {
+                let state = black_box(&state);
+                black_box(state.workspace_is_dirty(state.workspace_stamp()));
+            }
+            let poll_after = start.elapsed() / POLLS;
+
+            let start = Instant::now();
+            for _ in 0..CAPTURES {
+                black_box(black_box(&state).workspace_document());
+            }
+            let capture_before = start.elapsed() / CAPTURES;
+            let start = Instant::now();
+            for i in 0..CAPTURES {
+                state.workspace.reviews[0].data.ply = i as usize % 2;
+                let stamp = state.workspace_stamp();
+                black_box(state.capture_checkpoint(stamp));
+            }
+            let capture_after = start.elapsed() / CAPTURES;
+
+            let mut before_bytes = 0;
+            let mut after_bytes = 0;
+            let mut before_time = std::time::Duration::ZERO;
+            let mut after_time = std::time::Duration::ZERO;
+            for i in 0..COMMITS {
+                state.workspace.reviews[0].data.ply = i as usize % 2;
+                let mut doc = state.workspace_document();
+                doc.globals.presentation = None;
+                let delta = state.capture_checkpoint(state.workspace_stamp());
+                let Some(SavedSession::Review(review)) = &delta.sessions[0].1 else {
+                    panic!("one changed review");
+                };
+                after_bytes = serde_json::to_vec(review).unwrap().len();
+                let start = Instant::now();
+                let bytes = serde_json::to_vec(&doc).unwrap();
+                let mut file = fs::File::create(&temporary).unwrap();
+                file.write_all(&bytes).unwrap();
+                file.sync_all().unwrap();
+                fs::rename(&temporary, &legacy).unwrap();
+                before_time += start.elapsed();
+                before_bytes = bytes.len();
+                let start = Instant::now();
+                write(&delta);
+                after_time += start.elapsed();
             }
             println!(
-                "{size} draft bytes, {:?} per poll",
-                start.elapsed() / 20_000
+                "{count} sessões | poll {poll_before:?} -> {poll_after:?} | captura {capture_before:?} -> {capture_after:?} | commit {:?} -> {:?} | JSON {before_bytes} -> {after_bytes} bytes",
+                before_time / COMMITS,
+                after_time / COMMITS,
             );
         }
     }

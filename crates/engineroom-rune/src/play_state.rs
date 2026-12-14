@@ -53,7 +53,7 @@ impl State {
             self.play.show_feedback
         };
         self.play.sessions.push(PlaySession::new(key, game));
-        self.sessions.order.push(SessionKey::Play(key));
+        self.sessions.order_mut().push(SessionKey::Play(key));
         self.play.active = Some(key);
         self.review_sidebar.set_open(true);
         self.page = Page::Play;
@@ -134,10 +134,12 @@ impl State {
         self.sync_play_aids();
     }
     fn cancel_play_aids(&mut self) {
-        for entry in &mut self.play.sessions {
-            if let Some(request) = entry.game.aid_request.take()
-                && let Some(bridge) = &self.bridge
-            {
+        for index in 0..self.play.sessions.len() {
+            let Some(request) = self.play.sessions[index].game.aid_request else {
+                continue;
+            };
+            self.play.sessions[index].game.aid_request = None;
+            if let Some(bridge) = &self.bridge {
                 let _ = bridge.send(crate::bridge::Command::CancelPlay(request));
             }
         }
@@ -267,7 +269,9 @@ impl State {
             self.play.active = None;
         }
         self.forget_session_order(SessionKey::Play(key));
-        self.play.sessions.retain(|entry| entry.key != key);
+        if let Some(index) = self.play.session_index(key) {
+            self.play.sessions.remove(index, |entry| entry.key);
+        }
         if visible && let Some(next) = self.play.sessions.last() {
             self.activate_play(next.key);
         }
@@ -541,18 +545,20 @@ mod ownership_tests {
     }
 
     #[test]
-    fn checkpoint_signature_observes_the_selected_match_in_place() {
+    fn checkpoint_captures_the_selected_match_in_place() {
+        use crate::session_store::SavedSession;
+
         let mut s = crate::fixtures::play_scene(2);
-        let before = s.workspace_signature();
+        s.take_workspace_changes();
         s.play_go_to(3);
-        let moved = s.workspace_signature();
-        assert_ne!(before, moved);
         *s.flipped_mut() = !s.flipped();
-        assert_ne!(moved, s.workspace_signature());
-        let doc = s.workspace_document();
-        let active = s.play.active.expect("match");
-        let saved = doc.plays.iter().find(|p| p.key() == active).expect("saved");
-        assert_eq!(saved.cursor(), 3, "capture reads the match directly");
+        let delta = s.take_workspace_changes();
+        let [(SessionKey::Play(key), Some(SavedSession::Play(saved)))] = delta.sessions.as_slice()
+        else {
+            panic!("expected just the selected game");
+        };
+        assert_eq!(Some(*key), s.play.active);
+        assert_eq!(saved.cursor(), 3);
     }
 
     #[test]
