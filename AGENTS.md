@@ -29,6 +29,10 @@ e `bun install --frozen-lockfile && bun run test` em `.github/scripts/`.
   estruturado). Cada ator tem fila própria e limitada (`runtime/queue.rs`):
   filas cheias rejeitam com `Busy` sem bloquear, cancelamentos e fechamentos
   sempre entram, e fechar uma sessão não bloqueia as outras.
+  Cada ator fica em `runtime/actors/`. Adaptadores concretos (SQLite,
+  Stockfish, HTTP) só são expostos por `host::adapters`;
+  `crates/engineroom-backend/tests/architecture.rs` verifica a direção das
+  dependências.
 - `crates/engineroom-sqlite` mantém cache, histórico e migrações idempotentes.
   Preserve consultas de cobertura, tratamento de corrupção e erros de I/O.
 - O aplicativo Rune fica em `crates/engineroom-rune/src`, com manifesto na raiz.

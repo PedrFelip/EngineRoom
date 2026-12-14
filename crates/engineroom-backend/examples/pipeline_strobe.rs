@@ -9,11 +9,12 @@
 //! `strobe:metric` lines so Strobe's `cli()` target can read counters alongside
 //! CPU and time.
 use engineroom_application::db::mode::Mode;
+use engineroom_backend::host::adapters::SqliteRepository;
 use engineroom_backend::review::{
     core,
     engine::{Cancellation, EngineFactory, EnginePort, Task},
     pipeline::Pipeline,
-    repository::{Repository, SqliteRepository},
+    repository::Repository,
     session::{Resources, ReviewSessions, SchedulerMode},
     types::{
         AnalysisKind, EngineTier, Event, LiveRequest, LiveSettings, Result, ReviewConfig,

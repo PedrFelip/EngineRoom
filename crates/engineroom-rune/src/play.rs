@@ -1145,7 +1145,7 @@ mod tests {
     #[test]
     #[ignore = "requires ENGINE_ROOM_STOCKFISH"]
     fn real_stockfish_draw_mode_returns_legal_moves_for_both_sides() {
-        use engineroom_backend::review::native_engine::NativeEngineFactory;
+        use engineroom_backend::host::adapters::NativeEngineFactory;
         let factory = NativeEngineFactory::new(
             std::env::var_os("ENGINE_ROOM_STOCKFISH")
                 .expect("stockfish")
@@ -1462,7 +1462,7 @@ mod tests {
     #[test]
     #[ignore = "requires ENGINE_ROOM_STOCKFISH pointing to a real Stockfish executable"]
     fn real_stockfish_training_aids_evaluate_both_sides() {
-        use engineroom_backend::review::native_engine::NativeEngineFactory;
+        use engineroom_backend::host::adapters::NativeEngineFactory;
         let factory = NativeEngineFactory::new(
             std::env::var_os("ENGINE_ROOM_STOCKFISH")
                 .expect("stockfish path")
@@ -1507,7 +1507,7 @@ mod tests {
     #[test]
     #[ignore = "requires ENGINE_ROOM_STOCKFISH pointing to a real Stockfish executable"]
     fn real_stockfish_returns_a_legal_move_at_rating_limits() {
-        use engineroom_backend::review::native_engine::NativeEngineFactory;
+        use engineroom_backend::host::adapters::NativeEngineFactory;
         let factory = NativeEngineFactory::new(
             std::env::var_os("ENGINE_ROOM_STOCKFISH")
                 .expect("set ENGINE_ROOM_STOCKFISH")

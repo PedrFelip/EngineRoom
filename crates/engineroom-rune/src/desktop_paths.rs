@@ -20,7 +20,7 @@ pub fn migrate_databases(base: &Path) -> Result<(), Box<dyn std::error::Error>> 
     let dirs = directories::BaseDirs::new()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "data directory unavailable"))?;
     let destination = base.join("engineroom.db");
-    engineroom_backend::db::import_legacy(
+    engineroom_backend::host::adapters::sqlite::import_legacy(
         &destination,
         &dirs
             .data_dir()

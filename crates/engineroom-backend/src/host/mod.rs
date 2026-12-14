@@ -1,19 +1,19 @@
 //! Composition of the native backend for desktop hosts.
 
+pub mod adapters;
 pub mod options;
 pub mod resources;
 
 use std::{fmt, path::PathBuf, sync::Arc};
 
 use crate::{
-    imports::ChessComHttp,
     review::{
-        native_engine::NativeEngineFactory,
-        repository::{BypassCacheRepository, CacheMode, Repository, SqliteRepository},
+        repository::{BypassCacheRepository, CacheMode, Repository},
         session::SchedulerMode,
     },
     runtime::{Backend, Config, Library, Wake},
 };
+use adapters::{ChessComHttp, NativeEngineFactory, SqliteRepository};
 
 /// Configuration for the native host.
 #[derive(Debug, Clone)]

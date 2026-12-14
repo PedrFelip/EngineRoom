@@ -1,4 +1,10 @@
-pub use engineroom_sqlite::db;
+//! Native backend of EngineRoom: review domain, actors and host composition.
+//!
+//! Public modules expose application contracts and the typed runtime API.
+//! Infrastructure crates (`engineroom-sqlite`, `engineroom-uci`) and the
+//! HTTP client are reachable only through [`host`], the composition root;
+//! `tests/architecture.rs` enforces that direction.
+pub mod db;
 pub mod export;
 pub mod host;
 pub mod imports;
