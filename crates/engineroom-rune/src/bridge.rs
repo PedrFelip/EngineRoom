@@ -7,8 +7,10 @@
 //! paths and CLI/environment modes, delegating host composition, and adapting play jobs (which use Rune's
 //! match types) to the typed backend job interface. The rest of the crate
 //! talks to the backend through the typed [`Command`]/[`Query`]/
-//! [`BackendEvent`] API re-exported here, never through infrastructure
-//! types (only the test constructors below build concrete adapters); errors stay [`BackendError`] until the UI presents them.
+//! [`BackendEvent`] API re-exported here, not through infrastructure
+//! types: only the test constructors below build concrete adapters, and
+//! `desktop_paths` imports the legacy database at startup. Errors stay
+//! [`BackendError`] until the UI presents them.
 #[cfg(test)]
 use engineroom_backend::{
     host::adapters::{ChessComHttp, NativeEngineFactory, SqliteRepository},

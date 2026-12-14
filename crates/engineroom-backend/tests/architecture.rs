@@ -37,16 +37,26 @@ fn manifest(path: &Path) -> Table {
 
 /// Internal (`engineroom-*`) crates a manifest depends on outside
 /// `[dev-dependencies]`: `[dependencies]`, `[build-dependencies]` and their
-/// target-specific tables, following `package = "…"` renames.
-fn internal_dependencies(table: &Table) -> BTreeSet<String> {
-    fn collect(deps: Option<&Value>, found: &mut BTreeSet<String>) {
+/// target-specific tables, following `package = "…"` renames, including
+/// those inherited with `workspace = true` from `[workspace.dependencies]`.
+fn internal_dependencies(table: &Table, workspace: &Table) -> BTreeSet<String> {
+    let inherited = workspace
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(Value::as_table);
+    let collect = |deps: Option<&Value>, found: &mut BTreeSet<String>| {
         for (name, spec) in deps.and_then(Value::as_table).into_iter().flatten() {
+            let spec = if spec.get("workspace").and_then(Value::as_bool) == Some(true) {
+                inherited.and_then(|deps| deps.get(name)).unwrap_or(spec)
+            } else {
+                spec
+            };
             let package = spec.get("package").and_then(Value::as_str).unwrap_or(name);
             if package.starts_with("engineroom-") {
                 found.insert(package.to_owned());
             }
         }
-    }
+    };
     let mut found = BTreeSet::new();
     for key in ["dependencies", "build-dependencies"] {
         collect(table.get(key), &mut found);
@@ -96,12 +106,24 @@ fn crate_graph_points_inward_outside_dev_dependencies() {
         "membros do workspace sem direção declarada neste teste"
     );
     for (dir, allowed) in expected {
-        let found = internal_dependencies(&manifest(&root.join(dir).join("Cargo.toml")));
+        let found =
+            internal_dependencies(&manifest(&root.join(dir).join("Cargo.toml")), &workspace);
         let allowed: BTreeSet<String> = allowed.iter().map(|&name| name.to_owned()).collect();
         assert_eq!(
             found, allowed,
             "{dir}: dependências internas fora da direção permitida"
         );
+    }
+}
+
+/// Whether the `r` at `i` starts a raw (byte) string rather than ending an
+/// identifier: preceded by nothing, a non-identifier, or a lone `b`.
+fn raw_prefix(chars: &[char], i: usize) -> bool {
+    let ident = |k: usize| k < chars.len() && identifier(chars[k]);
+    match i.checked_sub(1) {
+        None => true,
+        Some(p) if chars[p] == 'b' => p.checked_sub(1).is_none_or(|q| !ident(q)),
+        Some(p) => !ident(p),
     }
 }
 
@@ -136,13 +158,8 @@ fn strip_comments_and_literals(source: &str) -> String {
                     i += 1;
                 }
             }
-        } else if c == 'r'
-            && matches!(next, Some('"' | '#'))
-            && !chars
-                .get(i.wrapping_sub(1))
-                .is_some_and(|p| p.is_alphanumeric() || *p == '_')
-        {
-            // Raw string: r"…", r#"…"#, …
+        } else if c == 'r' && matches!(next, Some('"' | '#')) && raw_prefix(&chars, i) {
+            // Raw string: r"…", r#"…"#, br#"…"#, …
             let mut j = i + 1;
             let mut hashes = 0;
             while chars.get(j) == Some(&'#') {
@@ -239,9 +256,16 @@ fn production_code(source: &str) -> String {
                     }
                 }
                 // Generic parameters at the item's top level (`fn f<A, B>`).
+                // `<<` is a shift, not two generic openings.
+                '<' if depth == 0 && previous == '<' => angle -= 1,
                 '<' if depth == 0 => angle += 1,
                 '>' if depth == 0 && previous != '-' && previous != '=' => angle -= 1,
-                ';' | ',' if depth == 0 && angle <= 0 => {
+                // No `;` fits inside a generic list, so it always ends the item.
+                ';' if depth == 0 => {
+                    end = offset + 1;
+                    break;
+                }
+                ',' if depth == 0 && angle <= 0 => {
                     end = offset + 1;
                     break;
                 }
@@ -353,12 +377,22 @@ fn occurrences<'a>(code: &'a str, name: &'a str) -> impl Iterator<Item = usize> 
     })
 }
 
-/// Collapses whitespace around `::` so `crate :: host` reads as `crate::host`.
+/// Collapses any whitespace around `::`, so `crate :: host` and a path
+/// wrapped across indented lines read as `crate::host`.
 fn normalize_paths(code: &str) -> String {
-    let mut normalized = code.to_owned();
-    for (from, to) in [(" ::", "::"), (":: ", "::"), ("\n::", "::"), ("::\n", "::")] {
-        while normalized.contains(from) {
-            normalized = normalized.replace(from, to);
+    let mut normalized = String::with_capacity(code.len());
+    let mut parts = code.split("::").peekable();
+    while let Some(part) = parts.next() {
+        let part = if normalized.ends_with("::") {
+            part.trim_start()
+        } else {
+            part
+        };
+        if parts.peek().is_some() {
+            normalized.push_str(part.trim_end());
+            normalized.push_str("::");
+        } else {
+            normalized.push_str(part);
         }
     }
     normalized
@@ -468,6 +502,10 @@ mod tests {
     const S: &str = "}";
     fn f() { if true { g(); } }
 }
+#[cfg(test)]
+const SHIFT: u32 = 1 << 4;
+const AFTER_SHIFT: u8 = 0;
+const BYTES: &[u8] = br#"" engineroom_uci"#;
 #[cfg(all(test, unix))]
 fn unix_only<A, B>(a: A, b: B) -> u8 { 0 }
 struct S {
@@ -480,7 +518,15 @@ struct S {
 fn kept<'a>(c: char) -> bool { c == '{' || c == '\'' }
 "##;
     let code = production_code(source);
-    for kept in ["a::Kept", "fn kept", "after_gate", "struct S", "c =="] {
+    for kept in [
+        "a::Kept",
+        "fn kept",
+        "after_gate",
+        "struct S",
+        "c ==",
+        "AFTER_SHIFT",
+        "BYTES",
+    ] {
         assert!(code.contains(kept), "{kept} deveria ficar:\n{code}");
     }
     for removed in [
@@ -493,6 +539,7 @@ fn kept<'a>(c: char) -> bool { c == '{' || c == '\'' }
         "d::Nested",
         "g()",
         "unix_only",
+        "const SHIFT",
         " gate:",
         "last",
     ] {
@@ -517,9 +564,44 @@ fn identifiers_match_whole_words_and_normalized_paths() {
         1
     );
     assert_eq!(
-        normalize_paths("crate :: host ::\nresources"),
+        normalize_paths("crate :: host ::\n        resources"),
         "crate::host::resources"
     );
     assert!(test_modules("#[cfg(test)]\nmod bench;\nmod kept;").contains("bench"));
     assert!(!test_modules("#[cfg(test)]\nmod bench;\nmod kept;").contains("kept"));
+}
+
+#[test]
+fn manifest_dependencies_follow_renames_targets_and_workspace() {
+    let workspace: Table = r#"
+        [workspace.dependencies]
+        infra = { package = "engineroom-sqlite", path = "x" }
+    "#
+    .parse()
+    .expect("workspace manifest");
+    let member: Table = r#"
+        [dependencies]
+        infra = { workspace = true }
+        renamed = { package = "engineroom-uci", path = "y" }
+        [dependencies.engineroom-application]
+        path = "z"
+        [target.'cfg(unix)'.build-dependencies]
+        engineroom-ui = { path = "w" }
+        [dev-dependencies]
+        engineroom-backend = { path = "v" }
+    "#
+    .parse()
+    .expect("member manifest");
+    assert_eq!(
+        internal_dependencies(&member, &workspace),
+        BTreeSet::from(
+            [
+                "engineroom-application",
+                "engineroom-sqlite",
+                "engineroom-uci",
+                "engineroom-ui"
+            ]
+            .map(str::to_owned)
+        )
+    );
 }
