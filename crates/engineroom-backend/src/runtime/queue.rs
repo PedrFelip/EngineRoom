@@ -341,4 +341,6 @@ impl Outbox {
 }
 
 #[cfg(test)]
+mod metrics;
+#[cfg(test)]
 mod tests;

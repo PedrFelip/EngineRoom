@@ -6,46 +6,70 @@ use crate::{
 };
 use rune::{Color, El, LineCap, Phase, Shape, col, el, oklch, row};
 use rune_kit::Kit;
-fn smooth(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
-    if points.len() < 2 {
-        return points.to_vec();
-    }
-    let mut result = vec![points[0]];
-    for pair in points.windows(2) {
-        for step in 1..=8 {
-            let t = step as f32 / 8.0;
-            let eased = t * t * (3.0 - 2.0 * t);
-            result.push([
-                pair[0][0] + (pair[1][0] - pair[0][0]) * t,
-                pair[0][1] + (pair[1][1] - pair[0][1]) * eased,
-            ]);
-        }
-    }
-    result
+/// Smoothstep samples between two evaluations; the curve passes through each one.
+const SMOOTH_STEPS: usize = 8;
+
+/// The evaluation curve, smoothed and split where it crosses the midline so
+/// each filled polygon is simple and can be triangulated by `Shape`.
+///
+/// Built in one pass into one contiguous buffer: `parts` are ranges of
+/// `points`, and a crossing point ends one part and starts the next.
+#[derive(Debug, Default, PartialEq)]
+struct Curve {
+    points: Vec<[f32; 2]>,
+    parts: Vec<(bool, std::ops::Range<usize>)>,
 }
 
-// Split at crossings so each filled polygon is simple and can be triangulated by Shape.
-fn split_midline(points: &[[f32; 2]], mid: f32) -> Vec<(bool, Vec<[f32; 2]>)> {
-    let Some(&first) = points.first() else {
-        return Vec::new();
-    };
-    let mut above = first[1] <= mid;
-    let mut current = vec![first];
-    let mut parts = Vec::new();
-    for pair in points.windows(2) {
-        let next_above = pair[1][1] <= mid;
-        if next_above != above {
-            let t = (mid - pair[0][1]) / (pair[1][1] - pair[0][1]);
-            let crossing = [pair[0][0] + t * (pair[1][0] - pair[0][0]), mid];
-            current.push(crossing);
-            parts.push((above, current));
-            current = vec![crossing];
-            above = next_above;
+impl Curve {
+    fn new(samples: &[[f32; 2]], mid: f32) -> Self {
+        let mut curve = Self {
+            points: Vec::with_capacity(samples.len().saturating_sub(1) * (SMOOTH_STEPS + 1) + 1),
+            parts: Vec::new(),
+        };
+        let Some(&first) = samples.first() else {
+            return curve;
+        };
+        let mut above = first[1] <= mid;
+        let mut start = 0;
+        let mut previous = first;
+        curve.points.push(first);
+        let mut push = |curve: &mut Self, point: [f32; 2]| {
+            let next_above = point[1] <= mid;
+            if next_above != above {
+                let t = (mid - previous[1]) / (point[1] - previous[1]);
+                let crossing = [previous[0] + t * (point[0] - previous[0]), mid];
+                curve.points.push(crossing);
+                curve.parts.push((above, start..curve.points.len()));
+                start = curve.points.len();
+                curve.points.push(crossing);
+                above = next_above;
+            }
+            curve.points.push(point);
+            previous = point;
+        };
+        for pair in samples.windows(2) {
+            for step in 1..=SMOOTH_STEPS {
+                let t = step as f32 / SMOOTH_STEPS as f32;
+                let eased = t * t * (3.0 - 2.0 * t);
+                push(
+                    &mut curve,
+                    [
+                        pair[0][0] + (pair[1][0] - pair[0][0]) * t,
+                        pair[0][1] + (pair[1][1] - pair[0][1]) * eased,
+                    ],
+                );
+            }
         }
-        current.push(pair[1]);
+        let end = curve.points.len();
+        curve.parts.push((above, start..end));
+        curve
     }
-    parts.push((above, current));
-    parts
+
+    fn parts(&self) -> impl Iterator<Item = (bool, &[[f32; 2]])> {
+        self.parts
+            .iter()
+            .map(|(above, range)| (*above, &self.points[range.clone()]))
+    }
 }
 
 fn dashed(mut shape: Shape, a: [f32; 2], b: [f32; 2], color: Color) -> Shape {
@@ -398,20 +422,22 @@ pub fn chart(s: &State, k: &Kit) -> El {
     const W: f32 = 320.0;
     const H: f32 = 124.0;
     let count = s.game().moves.len();
-    let points: Vec<[f32; 2]> = (0..=count)
+    // Resolved once per build; every sample and the marker read this slice.
+    let positions = s
+        .real_result()
+        .as_ref()
+        .map_or(&[][..], |result| result.positions.as_slice());
+    let win_pct = |i: usize| positions.get(i).map_or(50.0, |p| p.win_pct as f32);
+    let samples: Vec<[f32; 2]> = (0..=count)
         .map(|i| {
             [
                 i as f32 / count.max(1) as f32 * W,
-                H * (1.0 - {
-                    s.real_result()
-                        .as_ref()
-                        .and_then(|r| r.positions.get(i))
-                        .map_or(50.0, |p| p.win_pct as f32)
-                } / 100.0),
+                H * (1.0 - win_pct(i) / 100.0),
             ]
         })
         .collect();
-    let parts = split_midline(&smooth(&points), H / 2.0);
+    let curve = Curve::new(&samples, H / 2.0);
+    drop(samples);
     let dark = s.preferences.appearance == Appearance::Dark;
     let white_line = if dark {
         oklch(0.967, 0.001, 286.4)
@@ -430,13 +456,7 @@ pub fn chart(s: &State, k: &Kit) -> El {
         black_line.alpha(0.12)
     };
     let x = s.ply() as f32 / count.max(1) as f32 * W;
-    let pct = {
-        s.real_result()
-            .as_ref()
-            .and_then(|r| r.positions.get(s.ply()))
-            .map_or(50.0, |p| p.win_pct as f32)
-    };
-    let y = H * (1.0 - pct / 100.0);
+    let y = H * (1.0 - win_pct(s.ply()) / 100.0);
     let mut shape = phases(Shape::new(), count, W, H, k.c.text_base);
     for y in [H / 4.0, H * 3.0 / 4.0] {
         shape = dashed(shape, [0.0, y], [W, y], k.c.border_base);
@@ -452,15 +472,16 @@ pub fn chart(s: &State, k: &Kit) -> El {
         let x = boundary as f32 / count.max(1) as f32 * W;
         shape = dashed(shape, [x, 0.0], [x, H], k.c.border_base);
     }
-    for (above, line) in &parts {
+    for (above, line) in curve.parts() {
         if line.len() >= 2 {
-            let mut area = line.clone();
+            let mut area = Vec::with_capacity(line.len() + 2);
+            area.extend_from_slice(line);
             area.push([line[line.len() - 1][0], H / 2.0]);
             area.push([line[0][0], H / 2.0]);
-            shape = shape.fill(area, if *above { white_fill } else { black_fill });
+            shape = shape.fill(area, if above { white_fill } else { black_fill });
         }
     }
-    for (above, line) in parts {
+    for (above, line) in curve.parts() {
         shape = shape.stroke(line, 2.0, if above { white_line } else { black_line });
     }
     let marker_x = x.clamp(9.0, W - 9.0);
@@ -514,12 +535,9 @@ pub fn chart(s: &State, k: &Kit) -> El {
                         .child(legend("Pretas", Color::BLACK)),
                 )
                 .child(ui::mono(
-                    {
-                        s.real_result()
-                            .as_ref()
-                            .and_then(|r| r.positions.get(s.ply()))
-                            .map_or_else(|| "—".into(), |p| score(white_cp(&p.fen, p.cp)))
-                    },
+                    positions
+                        .get(s.ply())
+                        .map_or_else(|| "—".into(), |p| score(white_cp(&p.fen, p.cp))),
                     13.0,
                     k.c.text_base,
                 )),
@@ -567,7 +585,7 @@ pub fn chart(s: &State, k: &Kit) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{Evaluation, score, smooth, white_cp};
+    use super::{Curve, Evaluation, SMOOTH_STEPS, score, white_cp};
 
     #[test]
     fn score_distinguishes_advantage_and_mate() {
@@ -646,12 +664,78 @@ mod tests {
         );
     }
 
+    /// The previous two-pass construction, kept as the reference the
+    /// single-pass curve must reproduce point for point.
+    fn reference(points: &[[f32; 2]], mid: f32) -> Vec<(bool, Vec<[f32; 2]>)> {
+        let mut smooth = vec![points[0]];
+        for pair in points.windows(2) {
+            for step in 1..=SMOOTH_STEPS {
+                let t = step as f32 / SMOOTH_STEPS as f32;
+                let eased = t * t * (3.0 - 2.0 * t);
+                smooth.push([
+                    pair[0][0] + (pair[1][0] - pair[0][0]) * t,
+                    pair[0][1] + (pair[1][1] - pair[0][1]) * eased,
+                ]);
+            }
+        }
+        let mut above = smooth[0][1] <= mid;
+        let mut current = vec![smooth[0]];
+        let mut parts = Vec::new();
+        for pair in smooth.windows(2) {
+            let next_above = pair[1][1] <= mid;
+            if next_above != above {
+                let t = (mid - pair[0][1]) / (pair[1][1] - pair[0][1]);
+                let crossing = [pair[0][0] + t * (pair[1][0] - pair[0][0]), mid];
+                current.push(crossing);
+                parts.push((above, current));
+                current = vec![crossing];
+                above = next_above;
+            }
+            current.push(pair[1]);
+        }
+        parts.push((above, current));
+        parts
+    }
+
     #[test]
     fn smoothed_curve_passes_through_each_evaluation() {
         let points = [[0.0, 50.0], [10.0, 5.0], [20.0, 90.0]];
-        let curve = smooth(&points);
+        let curve = Curve::new(&points, 62.0);
         for point in points {
-            assert!(curve.contains(&point), "missing evaluation {point:?}");
+            assert!(
+                curve.points.contains(&point),
+                "missing evaluation {point:?}"
+            );
         }
+    }
+
+    #[test]
+    fn single_pass_curve_matches_the_two_pass_reference() {
+        let mid = 62.0;
+        for points in [
+            vec![[0.0, 50.0]],
+            vec![
+                [0.0, 50.0],
+                [10.0, 5.0],
+                [20.0, 90.0],
+                [30.0, 62.0],
+                [40.0, 10.0],
+            ],
+            (0..=200)
+                .map(|i| [i as f32 * 1.6, 62.0 + ((i * 37 % 23) as f32 - 11.0) * 5.0])
+                .collect(),
+        ] {
+            let curve = Curve::new(&points, mid);
+            let parts: Vec<(bool, Vec<[f32; 2]>)> = curve
+                .parts()
+                .map(|(above, line)| (above, line.to_vec()))
+                .collect();
+            assert_eq!(parts, reference(&points, mid));
+            assert!(
+                curve.points.capacity() >= curve.points.len(),
+                "one buffer holds every part"
+            );
+        }
+        assert_eq!(Curve::new(&[], mid), Curve::default());
     }
 }

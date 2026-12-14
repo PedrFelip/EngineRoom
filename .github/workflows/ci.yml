@@ -45,6 +45,7 @@ jobs:
     uses: ./.github/workflows/checks.yml
     with:
       ref: ${{ needs.policy.outputs.checks_ref }}
+      base_ref: ${{ github.event.pull_request.base.sha || '' }}
   required:
     name: CI passed
     if: always()

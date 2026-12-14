@@ -46,6 +46,7 @@ como referência versionada neste documento, conforme a versão fixada no lockfi
 | [`fixtures/`](fixtures/) | Fixtures `short.pgn` (8 posições), `long.pgn` (45) e `fen.pgn` (6, com FEN inicial). |
 | [`../scripts/test-strobe-harness.py`](../scripts/test-strobe-harness.py) | Testes que validam os contadores de cada estágio, incluindo os três fixtures de cache. |
 | [`../crates/engineroom-uci/tests/real_process_lifecycle.rs`](../crates/engineroom-uci/tests/real_process_lifecycle.rs) | Teste `#[ignore]` com Stockfish real: verifica PIDs em `/proc` após `shutdown()`/cancelamento e a readquisição do lease. |
+| [`render-metrics.md`](render-metrics.md) | Harnesses de frames (p50/p95/p99, alocações, memória), filas e latência de cancelamento/encerramento, com comparação base × PR na CI. |
 | [`measurement-contract.md`](measurement-contract.md) | Contrato de nomes, unidades e escopos: app, trabalho Stockfish e render headless não são comparáveis. |
 | [`../scripts/check-strobe.sh`](../scripts/check-strobe.sh) | Comando único: build, testes, `--check` dos benches e, com `ENGINE_ROOM_STOCKFISH`, o gate de lifecycle real. |
 

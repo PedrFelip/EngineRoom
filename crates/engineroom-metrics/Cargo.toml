@@ -1,0 +1,9 @@
+[package]
+name = "engineroom-metrics"
+version = "3.3.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Medições reproduzíveis dos harnesses de desempenho (só para testes)."
+
+[dependencies]
