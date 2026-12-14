@@ -664,7 +664,7 @@ pub fn view(
     } else {
         board
     };
-    col()
+    let page = col()
         .key("play-page")
         .grow(1.0)
         .min_h(0.0)
@@ -688,5 +688,8 @@ pub fn view(
             } else {
                 board
             },
-        )
+        );
+    // The caller keys this wrapper `page-body`; keeping `play-page` on the
+    // child preserves the page's own identity next to the other page roots.
+    col().grow(1.0).min_h(0.0).w_full().child(page)
 }
