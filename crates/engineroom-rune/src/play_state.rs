@@ -92,13 +92,17 @@ impl State {
             return None;
         }
         let request = self.play.next_request();
-        let entry = &mut self.play.sessions[index];
-        entry.request = Some(request);
-        Some((
-            request,
-            entry.game.opponent(),
-            entry.game.position_command(),
-        ))
+        self.play.sessions.update(index, |entry| {
+            entry.request = Some(request);
+            (
+                Some((
+                    request,
+                    entry.game.opponent(),
+                    entry.game.position_command(),
+                )),
+                false,
+            )
+        })
     }
     pub(super) fn sync_play(&mut self) {
         if self.bridge.is_none() {
@@ -138,7 +142,10 @@ impl State {
             let Some(request) = self.play.sessions[index].game.aid_request else {
                 continue;
             };
-            self.play.sessions[index].game.aid_request = None;
+            self.play.sessions.update(index, |entry| {
+                entry.game.aid_request = None;
+                ((), false)
+            });
             if let Some(bridge) = &self.bridge {
                 let _ = bridge.send(crate::bridge::Command::CancelPlay(request));
             }
@@ -172,8 +179,15 @@ impl State {
             return;
         };
         let request = self.play.next_request();
-        if let Some(entry) = self.play.current_mut() {
-            entry.game.aid_request = Some(request);
+        if let Some(index) = self
+            .play
+            .active
+            .and_then(|key| self.play.session_index(key))
+        {
+            self.play.sessions.update(index, |entry| {
+                entry.game.aid_request = Some(request);
+                ((), false)
+            });
         }
         bridge.play_aid(request, vec![position]);
     }
@@ -182,10 +196,13 @@ impl State {
         request: u64,
         result: Result<Vec<(usize, i32)>, String>,
     ) {
-        let Some(entry) = self.play.by_aid_request(request) else {
+        let Some(index) = self.play.aid_request_index(request) else {
             return;
         };
-        entry.apply_aid(result);
+        self.play.sessions.update(index, |entry| {
+            entry.apply_aid(result);
+            ((), false)
+        });
         self.sync_play_aids();
     }
     pub fn retry_play_aids(&mut self) {
@@ -231,9 +248,9 @@ impl State {
         self.navigate(Page::Play);
     }
     pub fn activate_play(&mut self, key: u64) {
-        if self.play.session(key).is_none() {
+        let Some(index) = self.play.session_index(key) else {
             return;
-        }
+        };
         self.invalidate_history_load();
         self.import.file.context = None;
         if self.page == Page::Play {
@@ -244,9 +261,10 @@ impl State {
         // Selection by key only: the match already owns its board, cursor,
         // orientation, pending promotion and in-flight request.
         self.play.active = Some(key);
-        if let Some(entry) = self.play.current_mut() {
+        self.play.sessions.update(index, |entry| {
             entry.enter_view();
-        }
+            ((), false)
+        });
         self.review.playing = false;
         self.page = Page::Play;
         self.sync_play();

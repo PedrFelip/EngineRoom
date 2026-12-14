@@ -227,12 +227,10 @@ impl Play {
             .position(|entry| entry.request == Some(request))?;
         self.sessions.get_mut(index)
     }
-    pub fn by_aid_request(&mut self, request: u64) -> Option<&mut PlaySession> {
-        let index = self
-            .sessions
+    pub fn aid_request_index(&self, request: u64) -> Option<usize> {
+        self.sessions
             .iter()
-            .position(|entry| entry.game.aid_request == Some(request))?;
-        self.sessions.get_mut(index)
+            .position(|entry| entry.game.aid_request == Some(request))
     }
 }
 

@@ -668,7 +668,7 @@ fn spec() -> AppSpec<State> {
                 return changed;
             }
             let changed = changed | s.tick(now) | s.poll_bridge() | s.updater.poll(tx);
-            s.checkpoint_workspace(now, tx);
+            let changed = changed | s.checkpoint_workspace(now, tx);
             if s.history.focus_after_delete {
                 s.history.focus_after_delete = false;
                 tx.focus("history-search", true);

@@ -254,27 +254,34 @@ impl State {
         changed
     }
 
-    pub(crate) fn checkpoint_workspace(&mut self, now: f64, tx: &mut rune::Tx) {
+    pub(crate) fn checkpoint_workspace(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
         if !self.startup.writable || self.startup.checkpoint_in_flight {
-            return;
+            return false;
         }
         let stamp = self.workspace_stamp();
-        if !self.workspace_is_dirty(stamp) {
-            return;
+        if self.startup.unsent_checkpoint.is_some() || !self.workspace_is_dirty(stamp) {
+            return false;
         }
         let elapsed = now - self.startup.last_checkpoint;
         if elapsed < 1.0 {
             tx.wake_after(std::time::Duration::from_secs_f64(
                 (1.0 - elapsed).clamp(0.01, 1.0),
             ));
-            return;
+            return false;
         }
         self.startup.last_checkpoint = now;
         let delta = self.capture_checkpoint(stamp);
         if let Some(store) = &self.startup.store {
-            self.startup.checkpoint_in_flight = true;
-            store.save(delta);
+            match store.save(delta) {
+                Ok(()) => self.startup.checkpoint_in_flight = true,
+                Err(unsent) => {
+                    self.startup.unsent_checkpoint = Some(unsent);
+                    self.startup.error = Some("Gravador de sessões indisponível.".into());
+                    return true;
+                }
+            }
         }
+        false
     }
 
     fn workspace_is_dirty(&self, stamp: WorkspaceStamp) -> bool {
@@ -446,7 +453,11 @@ impl State {
         }
         self.poll_bridge();
         let stamp = self.workspace_stamp();
-        let delta = self.capture_checkpoint(stamp);
+        let mut delta = self.capture_checkpoint(stamp);
+        if let Some(mut unsent) = self.startup.unsent_checkpoint.take() {
+            unsent.merge(delta);
+            delta = *unsent;
+        }
         if let Some(store) = &self.startup.store
             && let Err(error) = store.flush(delta)
         {
@@ -528,6 +539,38 @@ mod revision_tests {
         assert!(matches!(delta.sessions.as_slice(), [
             (SessionKey::Review(saved), Some(SavedSession::Review(review)))
         ] if *saved == key && !review.resume && review.config.initial_result.is_some()));
+    }
+
+    #[test]
+    fn selecting_another_match_only_captures_globals_and_closing_emits_a_tombstone() {
+        use crate::session_style::SessionKey;
+
+        let mut state = crate::fixtures::play_scene(2);
+        state.activate_play(1);
+        state.take_workspace_changes();
+        state.activate_play(2);
+        let delta = state.take_workspace_changes();
+        assert_eq!(delta.globals.unwrap().active_play, Some(2));
+        assert!(delta.sessions.is_empty());
+
+        state.close_play(1);
+        let delta = state.take_workspace_changes();
+        assert!(matches!(
+            delta.sessions.as_slice(),
+            [(SessionKey::Play(1), None)]
+        ));
+        assert_eq!(delta.order.unwrap().last(), Some(&SessionKey::Play(2)));
+    }
+
+    #[test]
+    fn ignores_file_drop_while_workspace_is_restoring() {
+        let mut state = State::default();
+        state.startup.wake = Some(std::sync::Arc::new(|| {}));
+        state.drop_pgn_files(&[]);
+        assert!(state.import.error.is_none());
+        state.startup.loaded = true;
+        state.drop_pgn_files(&[]);
+        assert!(state.import.error.is_some());
     }
 
     #[test]

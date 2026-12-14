@@ -385,7 +385,7 @@ impl Delta {
             && self.sessions.is_empty()
     }
 
-    fn merge(&mut self, newer: Self) {
+    pub(crate) fn merge(&mut self, newer: Self) {
         if self.is_empty() {
             *self = newer;
             return;
@@ -547,8 +547,15 @@ impl Store {
         }
     }
 
-    pub fn save(&self, delta: Delta) {
-        let _ = self.sender.send(Intent::Save(Box::new(delta)));
+    pub fn save(&self, delta: Delta) -> Result<(), Box<Delta>> {
+        self.sender
+            .send(Intent::Save(Box::new(delta)))
+            .map_err(|err| {
+                let Intent::Save(delta) = err.0 else {
+                    unreachable!("only a save was sent");
+                };
+                delta
+            })
     }
 
     pub fn flush(&self, delta: Delta) -> Result<(), String> {
@@ -911,6 +918,23 @@ mod tests {
         assert_eq!(restored.play.sessions[0].key, 2);
     }
     #[test]
+    fn failed_submission_returns_the_unwritten_checkpoint() {
+        let (sender, intents) = mpsc::channel();
+        drop(intents);
+        let (_, events) = mpsc::channel();
+        let store = Store {
+            sender,
+            events,
+            worker: None,
+        };
+        let result = store.save(Delta {
+            pgn: Some("1. e4 *".into()),
+            ..Delta::default()
+        });
+        assert_eq!(result.unwrap_err().pgn.as_deref(), Some("1. e4 *"));
+    }
+
+    #[test]
     fn flush_is_a_barrier_and_drop_drains_the_last_queued_checkpoint() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("workspace.json");
@@ -918,7 +942,10 @@ mod tests {
         assert!(matches!(initial(&store), Ok(None)));
         let mut s = State::default();
         s.start_play();
-        store.save(Delta::from_document(s.workspace_document()));
+        store
+            .save(Delta::from_document(s.workspace_document()))
+            .map_err(|_| "save")
+            .unwrap();
         s.click_square(52);
         s.click_square(36);
         store
@@ -933,13 +960,16 @@ mod tests {
         let loaded = load_db(&path);
         assert_eq!(loaded.plays[0].game.game.moves, ["e4"]);
         s.resign_play();
-        store.save(Delta {
-            sessions: vec![(
-                SessionKey::Play(1),
-                Some(SavedSession::Play(SavedPlay::capture(&s.play.sessions[0]))),
-            )],
-            ..Delta::default()
-        });
+        store
+            .save(Delta {
+                sessions: vec![(
+                    SessionKey::Play(1),
+                    Some(SavedSession::Play(SavedPlay::capture(&s.play.sessions[0]))),
+                )],
+                ..Delta::default()
+            })
+            .map_err(|_| "save")
+            .unwrap();
         drop(store);
         assert_eq!(load_db(&path).plays[0].game.reason, Some("Desistência"));
     }
@@ -1176,10 +1206,13 @@ mod tests {
         let lock = database
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
-        store.save(Delta {
-            pgn: Some("1. e4 *".into()),
-            ..Delta::default()
-        });
+        store
+            .save(Delta {
+                pgn: Some("1. e4 *".into()),
+                ..Delta::default()
+            })
+            .map_err(|_| "save")
+            .unwrap();
         assert!(matches!(
             store.events.recv_timeout(Duration::from_secs(3)).unwrap(),
             Event::Saved { result: Err(_), .. }

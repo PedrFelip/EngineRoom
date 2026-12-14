@@ -2,7 +2,7 @@
 use crate::{
     bridge::Bridge,
     play::Side,
-    session_store::Store,
+    session_store::{Delta, Store},
     state::{ImportSource, Page, Profile, SettingsSection},
 };
 use std::sync::mpsc;
@@ -18,6 +18,7 @@ pub(crate) struct Startup {
     pub last_checkpoint: f64,
     pub submitted: Option<WorkspaceStamp>,
     pub checkpoint_in_flight: bool,
+    pub unsent_checkpoint: Option<Box<Delta>>,
     pub writable: bool,
     pub ready_reported: bool,
     pub avatar_key: Option<String>,
