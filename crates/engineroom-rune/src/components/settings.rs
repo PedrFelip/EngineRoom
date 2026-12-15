@@ -470,8 +470,7 @@ fn about(s: &State, k: &Kit) -> El {
                 k.c.text_muted,
             )),
         k,
-    )
-    .key("settings-about");
+    );
     col()
         .w_full()
         .gap(ui::PAGE_GAP)
@@ -590,10 +589,10 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
     .build(k)
     .key("settings-tabs");
     let content = match s.section {
-        SettingsSection::Preferences => preferences(s, k),
-        SettingsSection::Analysis => analysis(s, k, layers),
-        SettingsSection::Storage => storage(s, k),
-        SettingsSection::About => about(s, k),
+        SettingsSection::Preferences => preferences(s, k).key("settings-preferences"),
+        SettingsSection::Analysis => analysis(s, k, layers).key("settings-analysis"),
+        SettingsSection::Storage => storage(s, k).key("settings-storage"),
+        SettingsSection::About => about(s, k).key("settings-about"),
     };
     let header = ui::page_header(
         "Configurações",
@@ -605,6 +604,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
         k,
     );
     ui::page(
+        "settings-page",
         col()
             .gap(ui::PAGE_GAP)
             .child(header)
@@ -613,7 +613,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
                 s.preference_sync
                     .error
                     .as_ref()
-                    .map(|error| ui::error_callout(error, k).w_full()),
+                    .map(|error| ui::error_callout(error, k).w_full().key("preference-error")),
             )
             .child(content),
         layout.padding(),

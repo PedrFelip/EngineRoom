@@ -113,11 +113,7 @@ impl State {
         }
         let flipped = self.flipped();
         self.clear_active_review();
-        self.workspace.draft = super::ReviewData {
-            game,
-            flipped,
-            ..Default::default()
-        };
+        self.workspace.draft = super::ReviewData::draft(game, flipped);
         self.bridge_error = None;
         self.register_review(*config);
         self.open_active_session(request);

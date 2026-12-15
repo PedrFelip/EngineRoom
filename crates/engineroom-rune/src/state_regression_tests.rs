@@ -8,16 +8,19 @@ use std::{
 #[test]
 fn activating_missing_workspace_keeps_current_session_and_history_request() {
     let mut state = State::fixture();
-    state.session_mut().open("active".into());
-    *state.real_progress_mut() = Some((2, 10));
+    state.data_mut().session.open("active".into());
+    state.data_mut().real_progress = Some((2, 10));
     let history_load_id = state.history.load_id;
     let active = state.workspace.active;
 
     state.activate_review(u64::MAX);
 
     assert_eq!(state.workspace.active, active);
-    assert_eq!(state.session().id(), Some("active"));
-    assert_eq!(state.session().phase, crate::review_session::Phase::Opening);
+    assert_eq!(state.data().session.id(), Some("active"));
+    assert_eq!(
+        state.data().session.phase,
+        crate::review_session::Phase::Opening
+    );
     assert_eq!(state.real_progress(), Some((2, 10)));
     assert_eq!(state.history.load_id, history_load_id);
 }
@@ -44,9 +47,9 @@ fn playback_intent_restarts_finished_variation_and_clears_selection() {
     let index = state.active_variation().expect("fixture has a candidate");
     state.review.playing = false;
     let len = state.variations()[index].len();
-    state.variations_mut()[index].cursor = len;
-    *state.selected_square_mut() = Some(1);
-    *state.selected_candidate_mut() = 1;
+    state.data_mut().variations[index].cursor = len;
+    state.board_mut().selected_square = Some(1);
+    state.data_mut().selected_candidate = 1;
     state.review.clock = 4.0;
     state.toggle_playback();
     assert!(state.review.playing);
@@ -118,8 +121,10 @@ fn recoverable_live_error_keeps_session_banner_and_results() {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             state.poll_bridge();
-            if matches!(state.session().phase, crate::review_session::Phase::Running)
-                && state.real_result().is_some()
+            if matches!(
+                state.data().session.phase,
+                crate::review_session::Phase::Running
+            ) && state.real_result().is_some()
             {
                 return;
             }
@@ -128,7 +133,7 @@ fn recoverable_live_error_keeps_session_banner_and_results() {
     };
     settle(&mut state);
     assert_eq!(
-        state.session().phase,
+        state.data().session.phase,
         crate::review_session::Phase::Running,
         "fixture session should be running"
     );
@@ -151,7 +156,7 @@ fn recoverable_live_error_keeps_session_banner_and_results() {
         "a recoverable live error must not show the fatal banner"
     );
     assert_eq!(
-        state.session().phase,
+        state.data().session.phase,
         crate::review_session::Phase::Running,
         "a recoverable live error must not close the session"
     );
@@ -166,7 +171,7 @@ fn recoverable_live_error_keeps_session_banner_and_results() {
     // fresh request. With the failing engine it produces a live error; the point
     // is that the request is accepted at all (a Closed phase would skip it).
     state.preferences.lines = 3;
-    *state.live_error_mut() = None;
+    state.data_mut().live_error = None;
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline && state.live_error().is_none() {
         state.poll_bridge();
@@ -192,10 +197,10 @@ fn fatal_and_session_closed_lifecycle_errors_still_close_the_session() {
         (LifecycleOrigin::Open, ReviewErrorCode::EngineSpawn),
     ] {
         let mut state = State::fixture();
-        state.session_mut().open("live".into());
-        state.session_mut().acquired("live");
-        *state.real_progress_mut() = Some((1, 9));
-        *state.live_key_mut() = Some("fen:None:1:true".into());
+        state.data_mut().session.open("live".into());
+        state.data_mut().session.acquired("live");
+        state.data_mut().real_progress = Some((1, 9));
+        state.data_mut().live_key = Some("fen:None:1:true".into());
         let error = ReviewError::new(code, "analyze", "fatal");
         assert!(
             state.apply_lifecycle(crate::bridge::BridgeLifecycle::Error {
@@ -205,7 +210,7 @@ fn fatal_and_session_closed_lifecycle_errors_still_close_the_session() {
             })
         );
         assert_eq!(
-            state.session().phase,
+            state.data().session.phase,
             crate::review_session::Phase::Closed,
             "{origin:?}/{code:?} must close the session"
         );
@@ -378,7 +383,7 @@ fn starting_a_prepared_review_moves_the_imported_game_and_keeps_its_avatar() {
     state.navigate(crate::state::Page::Home);
     state.import.pgn.replace_text("1. d4 d5 2. c4 e6 *");
     state.prepare();
-    state.game_mut().avatar_key = Some("imported".into());
+    state.data_mut().game.avatar_key = Some("imported".into());
     let moves = state.game().moves.as_ptr();
     state.start_review();
     let current = state.workspace.active.unwrap();
@@ -393,19 +398,378 @@ fn starting_a_prepared_review_moves_the_imported_game_and_keeps_its_avatar() {
 fn closing_last_review_keeps_analysis_settings_for_checkpoint_and_next_game() {
     let mut state = State::fixture();
     state.page = crate::state::Page::Review;
-    *state.profile_mut() = super::Profile::Manual;
-    *state.depth_mut() = 27;
-    *state.manual_time_mut() = true;
+    state.set_profile(super::Profile::Manual);
+    state.set_depth(27);
+    state.set_manual_time(true);
     state.close_review(state.workspace.active.unwrap());
     let saved = state.workspace_document();
-    assert_eq!(saved.active_review, None);
-    assert_eq!(saved.profile, super::Profile::Manual);
-    assert_eq!(saved.depth, 27);
-    assert!(saved.manual_time);
+    assert_eq!(saved.globals.active_review, None);
+    assert_eq!(saved.globals.profile, super::Profile::Manual);
+    assert_eq!(saved.globals.depth, 27);
+    assert!(saved.globals.manual_time);
     state.import.pgn.replace_text("1. d4 d5 *");
     state.prepare();
     state.start_review();
     assert_eq!(state.profile(), super::Profile::Manual);
     assert_eq!(state.depth(), 27);
     assert!(state.manual_time());
+}
+
+// ---------------------------------------------------------------------------
+// Exportação de PGN ponta a ponta: `State` → Bridge/Backend → `poll_bridge`.
+// Fica neste módulo (descendente de `crate::state`) porque `apply_export_pick`
+// só é visível para a subárvore de `state` que contém `review_actions`.
+// ---------------------------------------------------------------------------
+
+fn export_fixture_state() -> (State, mpsc::Receiver<()>) {
+    let (bridge, wake) = crate::bridge::tests::bridge(
+        Arc::new(crate::bridge::tests::NoEngine),
+        Arc::new(crate::bridge::tests::MemoryRepo::default()),
+    );
+    let mut state = State::fixture();
+    state.bridge = Some(bridge);
+    (state, wake)
+}
+
+fn export_temp_dir(label: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "engineroom-export-qa-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+/// Arms the fixture review as the export's `Picking` snapshot, mirroring what
+/// `export_pgn` captures once the dialog closes.
+fn begin_fixture_export(state: &mut State) -> u64 {
+    let key = state.workspace.active.expect("fixture review is active");
+    assert!(state.can_export_pgn(), "fixture review must be exportable");
+    let pgn = state
+        .workspace
+        .reviews
+        .iter()
+        .find(|entry| entry.key == key)
+        .expect("fixture entry")
+        .config
+        .pgn
+        .clone();
+    let review = state.real_result().clone().expect("fixture review result");
+    assert!(
+        state.export.begin(
+            key,
+            crate::features::export::Snapshot {
+                pgn,
+                review: Box::new(review),
+            },
+        ),
+        "fixture export must start"
+    );
+    key
+}
+
+fn await_export_outcome(
+    state: &mut State,
+    wake: &mpsc::Receiver<()>,
+) -> std::result::Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        state.poll_bridge();
+        if let Some(outcome) = state.export_outcome() {
+            return outcome.clone();
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "export outcome timeout");
+        wake.recv_timeout(remaining)
+            .expect("export wake before deadline");
+    }
+}
+
+/// Um PGN longo e coerente (cavalos indo e voltando) cuja exportação ocupa a
+/// fila do backend por tempo bastante para a revisão ser fechada com a
+/// exportação real ainda apenas enfileirada.
+fn long_knight_shuffle_export() -> (String, Box<engineroom_backend::review::types::ReviewResult>) {
+    use engineroom_backend::review::core;
+    const CYCLES: usize = 20_000;
+    let sans = ["Nf3", "Nf6", "Ng1", "Ng8"];
+    let mut pgn = String::with_capacity(CYCLES * 4 * 8);
+    for ply in 0..CYCLES * 4 {
+        if ply % 2 == 0 {
+            pgn.push_str(&format!("{}. ", ply / 2 + 1));
+        }
+        pgn.push_str(sans[ply % sans.len()]);
+        pgn.push(' ');
+    }
+    pgn.push('*');
+    let game = core::extract(&pgn).expect("legal long PGN");
+    let raw: Vec<_> = game
+        .fens
+        .iter()
+        .map(|fen| core::terminal_raw(fen, 0))
+        .collect();
+    let review = core::build(&game, &raw).expect("long review");
+    (pgn, Box::new(review))
+}
+
+#[test]
+fn export_pick_writes_annotated_pgn_and_poll_bridge_reports_ok() {
+    let dir = export_temp_dir("ok");
+    let path = dir.join("revisao.pgn");
+    let (mut state, wake) = export_fixture_state();
+    begin_fixture_export(&mut state);
+
+    state.apply_export_pick(Ok(Some(path.clone())));
+    assert!(state.export_busy(), "submitted export must be pending");
+
+    let outcome = await_export_outcome(&mut state, &wake);
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(state.export_outcome(), Some(&Ok(())));
+    assert!(!state.export_busy(), "finished export frees the slot");
+
+    let written = std::fs::read_to_string(&path).expect("backend wrote the export");
+    assert!(
+        written.contains("[Event \"Estudo de abertura\"]"),
+        "fixture tags preserved: {written}"
+    );
+    assert!(
+        written.contains("1. e4\n") && written.contains("1... e5"),
+        "movetext annotated: {written}"
+    );
+    assert!(written.trim_end().ends_with('*'));
+
+    drop(state);
+    std::fs::remove_dir_all(dir).expect("remove temp dir");
+}
+
+#[test]
+fn export_pick_io_failure_is_reported_as_displayable_error() {
+    let dir = export_temp_dir("io-fail");
+    let path = dir.join("missing").join("revisao.pgn");
+    let (mut state, wake) = export_fixture_state();
+    begin_fixture_export(&mut state);
+
+    state.apply_export_pick(Ok(Some(path.clone())));
+    let outcome = await_export_outcome(&mut state, &wake);
+
+    let Err(message) = outcome else {
+        panic!("missing directory must fail the export");
+    };
+    assert!(!message.is_empty(), "I/O failure must be displayable");
+    assert!(
+        matches!(state.export_outcome(), Some(Err(_))),
+        "poll_bridge must surface the exported error"
+    );
+    assert!(!state.export_busy(), "failed export frees the slot");
+    assert!(!path.exists(), "failed export leaves no file behind");
+
+    drop(state);
+    std::fs::remove_dir_all(dir).expect("remove temp dir");
+}
+
+#[test]
+fn closing_review_cancels_queued_export_without_showing_outcome() {
+    use crate::bridge::{BackendError, BackendEvent, Command, DataEvent};
+
+    let dir = export_temp_dir("close");
+    let blocker_path = dir.join("blocker.pgn");
+    let path = dir.join("cancelled.pgn");
+    let (mut state, wake) = export_fixture_state();
+
+    // A long export ahead occupies the single export actor, so the fixture
+    // export below stays queued (not yet writing) when the review closes.
+    let (long_pgn, long_review) = long_knight_shuffle_export();
+    state
+        .bridge
+        .as_ref()
+        .expect("bridge")
+        .send(Command::ExportPgn {
+            request_id: 9001,
+            path: blocker_path.clone(),
+            pgn: long_pgn,
+            review: long_review,
+        })
+        .expect("blocker export queued");
+
+    let key = begin_fixture_export(&mut state);
+    state.apply_export_pick(Ok(Some(path.clone())));
+    assert!(state.export_busy(), "fixture export submitted");
+
+    state.close_review(key);
+    assert!(!state.export_busy(), "closing forgets the pending export");
+    assert_eq!(
+        state.export_outcome(),
+        None,
+        "closed review shows no outcome"
+    );
+
+    // Observe the backend acknowledgement directly: `poll_bridge` would
+    // consume the `Cancelled` event without exposing it in `State`.
+    let mut cancelled = false;
+    let mut blocker_done = false;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    // The urgent cancel may be acknowledged before the blocker finishes,
+    // so wait for both events instead of assuming their order.
+    while !cancelled || !blocker_done {
+        let events: Vec<DataEvent> = state
+            .bridge
+            .as_ref()
+            .expect("bridge")
+            .drain()
+            .into_iter()
+            .filter_map(|event| match event {
+                BackendEvent::Data(event) => Some(event),
+                _ => None,
+            })
+            .collect();
+        for event in events {
+            if let DataEvent::PgnExport { request_id, result } = event {
+                match (request_id, result) {
+                    (9001, Ok(_)) => blocker_done = true,
+                    (9001, Err(error)) => panic!("blocker export failed: {error}"),
+                    (_, Err(BackendError::Cancelled)) => cancelled = true,
+                    (_, Ok(_)) => {
+                        panic!("fixture export finished instead of being cancelled")
+                    }
+                    (_, Err(error)) => panic!("fixture export failed instead: {error}"),
+                }
+            }
+        }
+        if !cancelled || !blocker_done {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "cancelled export acknowledgement timeout"
+            );
+            wake.recv_timeout(remaining)
+                .expect("export wake before deadline");
+        }
+    }
+    assert!(blocker_done, "blocker export must finish");
+    assert!(blocker_path.exists(), "blocker export wrote its file");
+    assert!(!path.exists(), "cancelled export writes no file");
+
+    state.poll_bridge();
+    assert_eq!(
+        state.export_outcome(),
+        None,
+        "a cancelled export must never surface as a result"
+    );
+
+    drop(state);
+    std::fs::remove_dir_all(dir).expect("remove temp dir");
+}
+
+/// Semântica nova (`Pending::Abandoned`): fechar a revisão com o diálogo de
+/// export ainda aberto mantém o slot ocupado até a resposta chegar; a
+/// resposta tardia só libera o slot, sem submeter nada ao backend.
+#[test]
+fn closing_review_while_export_dialog_open_keeps_slot_until_answer_arrives() {
+    let dir = export_temp_dir("abandoned");
+    let path = dir.join("abandoned.pgn");
+    let (mut state, _wake) = export_fixture_state();
+
+    let key = begin_fixture_export(&mut state);
+    assert!(state.export_busy(), "picking export owns the slot");
+
+    state.close_review(key);
+    assert!(
+        state.export_busy(),
+        "abandoned dialog still owns the slot until its answer arrives"
+    );
+    assert_eq!(
+        state.export.pending_key(),
+        None,
+        "abandoned export no longer belongs to the closed review"
+    );
+    assert!(
+        !state.export.begin(
+            999,
+            crate::features::export::Snapshot {
+                pgn: "1. e4 *".into(),
+                review: Box::new(crate::fixtures::result()),
+            },
+        ),
+        "a stale dialog answer must not be reusable by a new export"
+    );
+
+    state.apply_export_pick(Ok(Some(path.clone())));
+    assert!(!state.export_busy(), "late answer only frees the slot");
+    assert_eq!(
+        state.export_outcome(),
+        None,
+        "abandoned answer shows no outcome"
+    );
+    assert!(
+        !path.exists(),
+        "abandoned answer submits nothing to the backend"
+    );
+
+    assert!(
+        state.export.begin(
+            999,
+            crate::features::export::Snapshot {
+                pgn: "1. e4 *".into(),
+                review: Box::new(crate::fixtures::result()),
+            },
+        ),
+        "slot is free once the abandoned dialog answered"
+    );
+    assert!(state.export.picked(Ok(None)).is_none());
+    assert!(!state.export_busy());
+
+    drop(state);
+    std::fs::remove_dir_all(dir).expect("remove temp dir");
+}
+
+#[test]
+fn review_and_play_selection_share_the_page_transition_rules() {
+    use super::{ImportSource, Page};
+    let mut state = crate::fixtures::workspace_scene();
+    state.start_play();
+    let review = state.workspace.reviews[0].key;
+    let play = state.play.active.expect("new match is selected");
+    let context = || Some((Page::Home, ImportSource::File, "a.pgn".to_string()));
+
+    for select_review in [true, false] {
+        state.navigate(Page::History);
+        state.history_open(9, false);
+        let pending = state.history.load_id;
+        state.import.file.context = context();
+        state.review.playing = true;
+        if select_review {
+            state.activate_review(review);
+            assert_eq!(state.page, Page::Review);
+            assert_eq!(state.workspace.active, Some(review));
+        } else {
+            state.activate_play(play);
+            assert_eq!(state.page, Page::Play);
+            assert!(
+                state.workspace.active.is_none(),
+                "Play never shows a review"
+            );
+        }
+        assert!(
+            state.import.file.context.is_none(),
+            "file context left its page"
+        );
+        assert_ne!(
+            state.history.load_id, pending,
+            "history load not invalidated"
+        );
+        assert!(!state.review.playing);
+    }
+
+    // Starting a match follows the same rules as selecting one.
+    state.activate_review(review);
+    state.navigate(Page::History);
+    state.history_open(10, false);
+    let pending = state.history.load_id;
+    state.start_play();
+    assert_eq!(state.page, Page::Play);
+    assert!(state.workspace.active.is_none());
+    assert_ne!(state.history.load_id, pending);
 }

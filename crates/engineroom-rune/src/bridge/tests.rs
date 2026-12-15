@@ -341,11 +341,12 @@ fn list_games_paginates_through_real_sqlite() {
     let dir = temp_dir("pages");
     let db = dir.join("engineroom.db");
     {
-        let conn = engineroom_backend::db::open_file(&db).expect("open temp db");
-        let store = engineroom_backend::db::games::Store::new(&conn);
+        let conn =
+            engineroom_backend::host::adapters::sqlite::open_file(&db).expect("open temp db");
+        let store = engineroom_backend::host::adapters::sqlite::Store::new(&conn);
         for i in 0..101 {
             store
-                .save(&engineroom_backend::db::games::NewGame {
+                .save(&engineroom_backend::host::adapters::sqlite::NewGame {
                     pgn: format!("1. e4 e5 {i} *"),
                     white: format!("White {i}"),
                     black: format!("Black {i}"),
@@ -578,8 +579,8 @@ fn close_during_stalled_initial_review_is_not_blocked_by_live_cancel() {
     state.bridge = Some(bridge);
     state.import.pgn.replace_text("1. e4 e5 *");
     state.prepare();
-    *state.profile_mut() = crate::state::Profile::Manual;
-    *state.depth_mut() = 3;
+    state.set_profile(crate::state::Profile::Manual);
+    state.set_depth(3);
     state.start_review();
 
     // Wait until the initial review has acquired the stalled engine, so no
@@ -644,8 +645,8 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     state.bridge = Some(bridge);
     state.import.pgn.replace_text("1. e4 e5 *");
     state.prepare();
-    *state.profile_mut() = crate::state::Profile::Manual;
-    *state.depth_mut() = 3;
+    state.set_profile(crate::state::Profile::Manual);
+    state.set_depth(3);
     state.preferences.search_seconds = 1;
     state.preferences.lines = 2;
     state.preferences.threads_auto = false;
@@ -670,7 +671,7 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     state.click_square(52); // e2
     state.click_square(36); // e4
     assert!(state.active_variation().is_some());
-    while state.displayed_classification().is_none() || state.live_positions().is_empty() {
+    while state.displayed_classification().is_none() || state.data().live_positions.is_empty() {
         state.poll_bridge();
         assert!(
             state.review_error().is_none(),
@@ -702,7 +703,7 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     state.go_to(2);
     state.poll_bridge();
     let latest_fen = core::fen(state.position());
-    while !state.live_positions().contains_key(&latest_fen) {
+    while !state.data().live_positions.contains_key(&latest_fen) {
         state.poll_bridge();
         assert!(
             state.live_error().is_none(),
@@ -1112,8 +1113,8 @@ fn real_stockfish_workspace_switch_during_analysis_preserves_completed_review() 
     let (b, wake) = bridge(Arc::new(NativeEngineFactory::new(engine)), repo);
     let mut state = State::default();
     state.bridge = Some(b);
-    *state.profile_mut() = Profile::Manual;
-    *state.depth_mut() = 3;
+    state.set_profile(Profile::Manual);
+    state.set_depth(3);
     state.import.pgn.replace_text("1. e4 e5 *");
     state.prepare();
     state.start_review();
@@ -1133,11 +1134,11 @@ fn real_stockfish_workspace_switch_during_analysis_preserves_completed_review() 
     }
     let first = state.workspace.active.unwrap();
     state.go_to(2);
-    *state.flipped_mut() = true;
+    state.board_mut().flipped = true;
     state.navigate(Page::Home);
     state.import.pgn.replace_text("1. d4 d5 2. c4 e6 *");
     state.prepare();
-    *state.depth_mut() = 30;
+    state.set_depth(30);
     state.start_review();
     let second = state.workspace.active.unwrap();
     assert_ne!(first, second);
@@ -1198,10 +1199,11 @@ fn real_stockfish_bridge_resumes_interrupted_review_from_cache() {
             .iter()
             .any(|e| matches!(e,BridgeLifecycle::Opened{id} if id=="other"))
     });
-    let cached: usize = engineroom_backend::db::open_file(&dir.join("review.db"))
-        .unwrap()
-        .query_row("SELECT COUNT(*) FROM evidence_cache", [], |row| row.get(0))
-        .unwrap();
+    let cached: usize =
+        engineroom_backend::host::adapters::sqlite::open_file(&dir.join("review.db"))
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM evidence_cache", [], |row| row.get(0))
+            .unwrap();
     assert!(
         cached >= 8 && cached < game.fens.len(),
         "expected partial persisted contextual cache, got {cached}"
@@ -1445,198 +1447,6 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
     std::fs::remove_dir_all(dir).expect("remove temporary database");
 }
 
-#[test]
-fn scheduler_selection_defaults_to_native_and_honors_pipeline_overrides() {
-    assert_eq!(
-        parse_scheduler_mode([], None).unwrap(),
-        SchedulerMode::Native
-    );
-    assert_eq!(
-        parse_scheduler_mode(["--scheduler=native"], None).unwrap(),
-        SchedulerMode::Native
-    );
-    assert_eq!(
-        parse_scheduler_mode([], Some("native")).unwrap(),
-        SchedulerMode::Native
-    );
-    assert_eq!(
-        parse_scheduler_mode(["--scheduler", "pipeline"], Some("native")).unwrap(),
-        SchedulerMode::Pipeline
-    );
-    assert_eq!(
-        parse_scheduler_mode(["--scheduler=pipeline"], None).unwrap(),
-        SchedulerMode::Pipeline
-    );
-    assert_eq!(
-        parse_scheduler_mode(["--pipeline-scheduler"], Some("native")).unwrap(),
-        SchedulerMode::Pipeline
-    );
-    assert_eq!(
-        parse_scheduler_mode([], Some("pipeline")).unwrap(),
-        SchedulerMode::Pipeline
-    );
-    assert!(parse_scheduler_mode(["--scheduler"], None).is_err());
-    assert!(parse_scheduler_mode(["--scheduler=invalid"], None).is_err());
-}
-
-#[test]
-fn cache_mode_defaults_to_enabled_and_cli_overrides_environment() {
-    assert_eq!(parse_cache_mode([], None).unwrap(), CacheMode::Enabled);
-    assert_eq!(
-        parse_cache_mode([], Some("off")).unwrap(),
-        CacheMode::Bypass
-    );
-    assert_eq!(
-        parse_cache_mode(["--scheduler=native", "--cache=off"], Some("on")).unwrap(),
-        CacheMode::Bypass
-    );
-    assert_eq!(
-        parse_cache_mode(["--no-cache"], None).unwrap(),
-        CacheMode::Bypass
-    );
-    assert_eq!(
-        parse_cache_mode(["--no-cache"], Some("on")).unwrap(),
-        CacheMode::Bypass
-    );
-    assert_eq!(
-        parse_cache_mode(["--no-cache", "--cache=on"], Some("off")).unwrap(),
-        CacheMode::Enabled
-    );
-    assert_eq!(
-        parse_cache_mode(["--cache=on", "--no-cache"], Some("on")).unwrap(),
-        CacheMode::Bypass
-    );
-    assert_eq!(
-        parse_cache_mode(["--cache", "on"], Some("off")).unwrap(),
-        CacheMode::Enabled
-    );
-    assert!(parse_cache_mode(["--cache"], None).is_err());
-    assert!(parse_cache_mode([], Some("invalid")).is_err());
-}
-
-#[test]
-fn cpuinfo_physical_cores_deduplicates_smt_and_handles_socket_fallbacks() {
-    let smt_dual_socket = "\
-processor\t: 0
-physical id\t: 0
-core id\t\t: 0
-cpu cores\t: 2
-
-processor\t: 1
-physical id\t: 0
-core id\t\t: 4
-cpu cores\t: 2
-
-processor\t: 2
-physical id\t: 0
-core id\t\t: 0
-cpu cores\t: 2
-
-processor\t: 3
-physical id\t: 0
-core id\t\t: 4
-cpu cores\t: 2
-
-processor\t: 4
-physical id\t: 1
-core id\t\t: 0
-cpu cores\t: 2
-
-processor\t: 5
-physical id\t: 1
-core id\t\t: 8
-cpu cores\t: 2
-";
-    assert_eq!(parse_cpuinfo_physical_cores(smt_dual_socket), Some(4));
-
-    let without_core_id = "\
-processor\t: 0
-physical id\t: 0
-cpu cores\t: 4
-
-processor\t: 1
-physical id\t: 0
-cpu cores\t: 4
-
-processor\t: 2
-physical id\t: 1
-cpu cores\t: 2
-";
-    assert_eq!(parse_cpuinfo_physical_cores(without_core_id), Some(6));
-
-    let single_socket_cpu_cores_only = "\
-processor\t: 0
-cpu cores\t: 6
-
-processor\t: 1
-cpu cores\t: 6
-";
-    assert_eq!(
-        parse_cpuinfo_physical_cores(single_socket_cpu_cores_only),
-        Some(6)
-    );
-
-    let hybrid_sockets = "\
-processor\t: 0
-physical id\t: 0
-core id\t\t: 0
-
-processor\t: 1
-physical id\t: 0
-core id\t\t: 1
-
-processor\t: 2
-physical id\t: 1
-cpu cores\t: 4
-";
-    assert_eq!(parse_cpuinfo_physical_cores(hybrid_sockets), Some(6));
-
-    let no_topology = "\
-processor\t: 0
-BogoMIPS\t: 108.00
-
-processor\t: 1
-BogoMIPS\t: 108.00
-";
-    assert_eq!(parse_cpuinfo_physical_cores(no_topology), None);
-    assert_eq!(parse_cpuinfo_physical_cores(""), None);
-}
-
-#[test]
-fn meminfo_mb_converts_kilobytes_and_saturates_overflow() {
-    let meminfo = "\
-MemFree:          512000 kB
-MemTotal:       16777216 kB
-MemAvailable:   12000000 kB
-";
-    assert_eq!(parse_meminfo_mb(meminfo), Some(16384));
-    assert_eq!(parse_meminfo_mb("MemTotal: 2097152\n"), Some(2048));
-    assert_eq!(parse_meminfo_mb("MemTotal: 8192 kB\n"), Some(8));
-    assert_eq!(
-        parse_meminfo_mb(&format!("MemTotal: {} kB\n", u64::MAX)),
-        Some(u32::MAX)
-    );
-    assert_eq!(parse_meminfo_mb(""), None);
-    assert_eq!(parse_meminfo_mb("MemFree: 1024 kB\n"), None);
-    assert_eq!(parse_meminfo_mb("MemTotal: invalid kB\n"), None);
-    assert_eq!(parse_meminfo_mb("MemTotal: 16 MB\n"), None);
-}
-
-#[test]
-fn detect_resources_returns_bounded_threads_and_memory() {
-    let resources = detect_resources().expect("host resources should be detected");
-    assert!(
-        (1..=256).contains(&resources.threads),
-        "threads out of bounds: {}",
-        resources.threads
-    );
-    assert!(
-        resources.memory_mb >= 16,
-        "memory_mb below minimum: {}",
-        resources.memory_mb
-    );
-}
-
 #[tokio::test]
 async fn bypass_skips_cache_and_delegates_history_and_cleanup() {
     let inner = Arc::new(MemoryRepo::default());
@@ -1869,4 +1679,174 @@ fn real_stockfish_default_scheduler_uses_contextual_evidence_in_both_profiles() 
             })
         });
     }
+}
+
+/// Sob carga (três revisões com buscas longas em andamento e um lance de
+/// partida submetido), dropar a `Bridge` deve terminar em menos de 15s e
+/// não deixar nenhum Stockfish filho do processo de teste: nem vivo, nem
+/// zumbi ainda não colhido em `/proc` (este último também é processo filho
+/// que sobrou). Padrão de `/proc` espelhado de
+/// `engineroom-uci/tests/real_process_lifecycle.rs`.
+#[test]
+#[ignore = "requires ENGINE_ROOM_STOCKFISH on Linux; drop sob carga sem filhos vivos em /proc"]
+#[cfg(target_os = "linux")]
+fn real_stockfish_drop_bridge_under_load_leaves_no_live_stockfish_children() {
+    use std::collections::BTreeSet;
+
+    /// argv[0] de uma entrada de `/proc` (vazio em zumbis/mortos).
+    fn proc_argv0(pid: u32) -> Option<String> {
+        let bytes = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let argv0 = bytes.split(|byte| *byte == 0).next()?;
+        Some(String::from_utf8_lossy(argv0).into_owned())
+    }
+
+    /// `(estado, ppid)` de `/proc/<pid>/stat`; o `comm` pode conter
+    /// espaços/parênteses, então os campos vêm após o último `)`.
+    fn proc_state_and_ppid(pid: u32) -> Option<(u8, u32)> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = stat.get(stat.rfind(')')? + 2..)?;
+        let mut fields = rest.split_whitespace();
+        let state = fields.next()?.as_bytes().first().copied()?;
+        let ppid = fields.next()?.parse().ok()?;
+        Some((state, ppid))
+    }
+
+    /// PID → estado de cada Stockfish filho do processo de teste.
+    fn stockfish_children(identity: &str) -> std::collections::BTreeMap<u32, u8> {
+        let self_pid = std::process::id();
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Default::default();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+                let (state, ppid) = proc_state_and_ppid(pid)?;
+                (ppid == self_pid && proc_argv0(pid).as_deref() == Some(identity))
+                    .then_some((pid, state))
+            })
+            .collect()
+    }
+
+    let engine = PathBuf::from(
+        std::env::var_os("ENGINE_ROOM_STOCKFISH").expect("set ENGINE_ROOM_STOCKFISH"),
+    );
+    assert!(
+        engine.is_file(),
+        "Stockfish não encontrado: {}",
+        engine.display()
+    );
+    let identity = engine.to_string_lossy().into_owned();
+    let self_pid = std::process::id();
+    let baseline: BTreeSet<u32> = stockfish_children(&identity).into_keys().collect();
+
+    let (bridge, wake) = bridge(
+        Arc::new(NativeEngineFactory::with_concurrency(engine, 2)),
+        Arc::new(MemoryRepo::default()),
+    );
+
+    // Buscas de 30s por posição: as revisões estarão sob carga quando o
+    // drop acontecer, não concluídas.
+    let mut review = config(false);
+    review.pgn = crate::game::DEMO_PGN.into();
+    review.meta = core::extract(&review.pgn).expect("demo PGN legal").meta;
+    review.mode = Mode::Time;
+    review.movetime_ms = Some(30_000);
+    review.analysis_kind = AnalysisKind::Manual;
+    review.lines = 1;
+    for id in ["drop-a", "drop-b", "drop-c"] {
+        bridge
+            .send(Command::OpenReview {
+                id: id.into(),
+                config: review.clone(),
+            })
+            .expect("open review sob carga");
+    }
+    bridge.play_move(77, 1500, "position startpos".into());
+
+    // Evidência em /proc de ao menos um Stockfish novo antes do drop:
+    // sem ela, um drop rápido poderia nem ter tido carga alguma.
+    let mut observed: BTreeSet<u32> = BTreeSet::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let mut seen = Seen::default();
+        seen.pull(&bridge);
+        assert!(
+            !seen
+                .lifecycle
+                .iter()
+                .any(|event| matches!(event, BridgeLifecycle::Error { .. })),
+            "bridge falhou antes do drop: {:?}",
+            seen.lifecycle
+        );
+        observed.extend(
+            stockfish_children(&identity)
+                .into_keys()
+                .filter(|pid| !baseline.contains(pid)),
+        );
+        if observed.len() >= 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "nenhum Stockfish filho observado em /proc antes do drop"
+        );
+        let _ = wake.recv_timeout(Duration::from_millis(20));
+    }
+
+    let started = Instant::now();
+    drop(bridge);
+    let elapsed = started.elapsed();
+    eprintln!("real_stockfish drop sob carga: filhos observados={observed:?} drop={elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "drop da Bridge demorou {elapsed:?} sob carga (limite de 15s)"
+    );
+
+    // Polling limitado (padrão do teste de lifecycle do UCI): processos
+    // mortos mas ainda não colhidos permanecem como zumbis; vivos, não.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (mut alive, mut zombies): (Vec<(u32, u8)>, Vec<u32>) = (Vec::new(), Vec::new());
+    loop {
+        alive.clear();
+        zombies.clear();
+        for pid in &observed {
+            if let Some((state, ppid)) = proc_state_and_ppid(*pid)
+                && ppid == self_pid
+            {
+                if state == b'Z' {
+                    zombies.push(*pid);
+                } else {
+                    alive.push((*pid, state));
+                }
+            }
+        }
+        for (pid, state) in stockfish_children(&identity) {
+            if baseline.contains(&pid) || observed.contains(&pid) {
+                continue;
+            }
+            if state == b'Z' {
+                zombies.push(pid);
+            } else {
+                alive.push((pid, state));
+            }
+        }
+        if alive.is_empty() || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !zombies.is_empty() {
+        eprintln!(
+            "REPORT: Stockfish zumbis (mortos, não colhidos) filhos do teste após o drop: {zombies:?}"
+        );
+    }
+    assert!(
+        alive.is_empty(),
+        "Stockfish vivos após o drop da Bridge sob carga: {alive:?} (zumbis: {zombies:?})"
+    );
+    assert!(
+        zombies.is_empty(),
+        "Stockfish zumbis (filhos não colhidos) após o drop da Bridge sob carga: {zombies:?}"
+    );
 }

@@ -5,6 +5,7 @@ members = [
     "crates/engineroom-ui",
     "crates/engineroom-sqlite",
     "crates/engineroom-uci",
+    "crates/engineroom-metrics",
 ]
 default-members = ["."]
 resolver = "2"
@@ -40,6 +41,7 @@ directories = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+rusqlite = { version = "0.32", features = ["bundled"] }
 engineroom-backend = { path = "crates/engineroom-backend" }
 engineroom-ui = { path = "crates/engineroom-ui" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
@@ -49,13 +51,20 @@ rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "ec8729
 pgn-reader = "0.29"
 shakmaty = "0.30"
 
+[dev-dependencies]
+engineroom-metrics = { path = "crates/engineroom-metrics" }
+# Reads the manifests in `rune_pin_and_patches_stay_consistent_and_used`.
+toml = "1"
+
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 
 # Required by Rune at this rev: Cargo does not inherit patches from a dependency.
+# Upstream also patches `sctk-adwaita`, which only Rune's `wayland-csd-frame`
+# feature pulls in. EngineRoom builds Rune without it, so that patch would be
+# unused; add it back (same `rev`) if that feature is ever enabled.
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }
 naga = { git = "https://github.com/anomalyco/rune", rev = "ec8729ef2605a4ad771a85b986cc357e63b79d62" }

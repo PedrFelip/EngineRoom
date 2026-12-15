@@ -166,6 +166,10 @@ def main():
                     result["errors"] = [str(error)]
                 except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
                     result["errors"] = [str(error)]
+                log = prefix.with_suffix(".log")
+                # Debug builds report unkeyed sibling shifts on stderr, kept in the log.
+                if log.is_file() and "unkeyed sibling shift" in log.read_text(errors="replace"):
+                    result.setdefault("errors", []).append(f"Unkeyed sibling shift; see {name}.log")
                 result["seconds"] = round(time.monotonic() - started, 3)
                 results.append(result)
                 prefix.with_suffix(".result.json").write_text(json.dumps(result, indent=2) + "\n")

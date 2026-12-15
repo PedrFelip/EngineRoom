@@ -7,8 +7,14 @@ use engineroom_backend::review::{
 };
 use shakmaty::{CastlingMode, Chess, Move, Position, san::SanPlus};
 
+#[cfg(test)]
 pub fn result() -> ReviewResult {
-    let game = core::extract(game::DEMO_PGN).expect("fixture PGN is legal");
+    result_for(game::DEMO_PGN)
+}
+
+/// Production review record for any legal PGN, with the fixture's deterministic scores.
+pub fn result_for(pgn: &str) -> ReviewResult {
+    let game = core::extract(pgn).expect("fixture PGN is legal");
     let raw = game
         .positions
         .iter()
@@ -54,14 +60,62 @@ pub fn result() -> ReviewResult {
     }
     result
 }
+/// A legal game of `plies` half-moves, chosen deterministically so every run
+/// and machine measures the same moves.
+#[cfg(test)]
+pub fn long_pgn(plies: usize) -> String {
+    let mut position = Chess::default();
+    let mut moves = String::with_capacity(plies * 8);
+    let mut played = 0;
+    while played < plies {
+        let mut legal: Vec<Move> = position.legal_moves().into_iter().collect();
+        if legal.is_empty() {
+            break;
+        }
+        legal.sort_by_key(|m| m.to_uci(CastlingMode::Standard).to_string());
+        // Quiet moves that leave the opponent a reply keep the game going for
+        // any length: no material leaves the board, so it never ends by itself.
+        let first = (played * 7 + 3) % legal.len();
+        let keeps_going = |m: &Move| {
+            let mut next = position.clone();
+            next.play_unchecked(*m);
+            !next.legal_moves().is_empty()
+        };
+        let Some(choice) = (0..legal.len())
+            .map(|offset| legal[(first + offset) % legal.len()])
+            .find(|m| !m.is_capture() && keeps_going(m))
+            .or_else(|| {
+                (0..legal.len())
+                    .map(|offset| legal[(first + offset) % legal.len()])
+                    .find(|m| keeps_going(m))
+            })
+        else {
+            break;
+        };
+        if played % 2 == 0 {
+            moves.push_str(&format!("{}. ", played / 2 + 1));
+        }
+        moves.push_str(&SanPlus::from_move_and_play_unchecked(&mut position, choice).to_string());
+        moves.push(' ');
+        played += 1;
+    }
+    format!(
+        "[Event \"Partida longa\"]\n[White \"Brancas longas\"]\n[Black \"Pretas longas\"]\n[Result \"*\"]\n\n{moves}*"
+    )
+}
+
 impl State {
     pub fn fixture() -> Self {
+        Self::fixture_with(game::DEMO_PGN)
+    }
+    /// A registered review of `pgn` with a complete deterministic result.
+    pub fn fixture_with(pgn: &str) -> Self {
         let mut state = Self::default();
-        *state.game_mut() = game::parse(game::DEMO_PGN).expect("fixture PGN");
-        *state.real_result_mut() = Some(result());
+        state.data_mut().game = game::parse(pgn).expect("fixture PGN");
+        state.data_mut().real_result = Some(result_for(pgn));
         state.register_review(engineroom_backend::review::types::ReviewConfig {
-            pgn: game::DEMO_PGN.into(),
-            meta: core::extract(game::DEMO_PGN).unwrap().meta,
+            pgn: pgn.into(),
+            meta: core::extract(pgn).unwrap().meta,
             engine: engineroom_backend::review::types::EngineTier {
                 id: "fixture".into(),
                 depth: 12,
@@ -156,7 +210,7 @@ pub fn workspace_scene() -> State {
     state.prepare();
     state.start_review();
     state.clear_review_error();
-    *state.real_progress_mut() = Some((5, 17));
+    state.data_mut().real_progress = Some((5, 17));
     state.activate_review(first);
     state
 }

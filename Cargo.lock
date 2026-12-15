@@ -1015,14 +1015,21 @@ name = "engineroom-backend"
 version = "3.3.0"
 dependencies = [
  "engineroom-application",
+ "engineroom-metrics",
  "engineroom-sqlite",
  "engineroom-uci",
+ "pgn-reader",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "shakmaty",
+ "tempfile",
  "tokio",
 ]
+
+[[package]]
+name = "engineroom-metrics"
+version = "3.3.0"
 
 [[package]]
 name = "engineroom-rune"
@@ -1032,6 +1039,7 @@ dependencies = [
  "directories",
  "embed-resource",
  "engineroom-backend",
+ "engineroom-metrics",
  "engineroom-ui",
  "hex",
  "pgn-reader",
@@ -1042,12 +1050,14 @@ dependencies = [
  "rune",
  "rune-kit",
  "rune-theme-opencode",
+ "rusqlite",
  "semver",
  "serde",
  "serde_json",
  "shakmaty",
  "tempfile",
  "tokio",
+ "toml",
  "unicode-normalization",
 ]
 
@@ -1070,6 +1080,7 @@ version = "3.3.0"
 dependencies = [
  "blake3",
  "engineroom-application",
+ "engineroom-metrics",
  "shakmaty",
  "tokio",
 ]
@@ -6149,8 +6160,3 @@ dependencies = [
  "syn 3.0.10",
  "winnow",
 ]
-
-[[patch.unused]]
-name = "sctk-adwaita"
-version = "0.10.1"
-source = "git+https://github.com/anomalyco/rune?rev=ec8729ef2605a4ad771a85b986cc357e63b79d62#ec8729ef2605a4ad771a85b986cc357e63b79d62"

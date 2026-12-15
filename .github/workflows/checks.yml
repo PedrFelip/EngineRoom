@@ -6,6 +6,11 @@ on:
       ref:
         type: string
         required: true
+      base_ref:
+        description: Commit base para a comparação de métricas (vazio fora de PRs)
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -49,6 +54,79 @@ jobs:
         run: |
           ./scripts/check-headless.sh
           ./scripts/check-responsive.sh
+
+  perf:
+    name: Performance metrics
+    # Only pull_request events pass a base; push, manual dispatch and release
+    # runs skip this job.
+    if: inputs.base_ref != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Rune build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libx11-dev libasound2-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          key: perf-release
+          cache-on-failure: true
+      - name: Prepare base checkout
+        id: base
+        if: inputs.base_ref != ''
+        env:
+          BASE: ${{ inputs.base_ref }}
+        # Preparing the base never fails the job: without it only the PR is measured.
+        run: |
+          if ! [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning::base_ref não é um SHA completo; só o PR será medido."
+          elif ! git worktree add --detach "$RUNNER_TEMP/base" "$BASE"; then
+            echo "::warning::Não foi possível preparar a base $BASE; só o PR será medido."
+          elif [ -x "$RUNNER_TEMP/base/scripts/perf-metrics.sh" ]; then
+            echo "harness=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::notice::A base $BASE não tem o harness de métricas; só o PR será medido."
+          fi
+      # Base and PR builds share one target directory (dependencies compile
+      # once) and their runs alternate, so runner drift hits both sides alike.
+      - name: Measure base and PR
+        env:
+          BASE_HARNESS: ${{ steps.base.outputs.harness }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          for round in 1 2 3; do
+            ./scripts/perf-metrics.sh "$RUNNER_TEMP/head.jsonl" 1
+            if [ "$BASE_HARNESS" = true ]; then
+              "$RUNNER_TEMP/base/scripts/perf-metrics.sh" "$RUNNER_TEMP/base.jsonl" 1 \
+                || echo "::warning::O harness da base falhou na rodada $round; a comparação usa as rodadas restantes."
+            fi
+          done
+      - name: Compare without thresholds
+        env:
+          BASE: ${{ inputs.base_ref }}
+          HEAD: ${{ inputs.ref }}
+        run: |
+          python3 .github/scripts/perf_compare.py \
+            --base "$RUNNER_TEMP/base.jsonl" --head "$RUNNER_TEMP/head.jsonl" \
+            --base-label "${BASE:-sem base}" --head-label "$HEAD" \
+            --output "$RUNNER_TEMP/perf.md"
+          cat "$RUNNER_TEMP/perf.md" >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-metrics
+          path: |
+            ${{ runner.temp }}/head.jsonl
+            ${{ runner.temp }}/base.jsonl
+            ${{ runner.temp }}/perf.md
+          if-no-files-found: ignore
 
   automation:
     name: Release automation

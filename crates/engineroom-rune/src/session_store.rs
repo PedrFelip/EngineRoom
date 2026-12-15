@@ -2,6 +2,7 @@
 use crate::{
     game::Game,
     play::{Match, PlaySession},
+    session_style::SessionKey,
     state::{ImportSource, Page, Profile, ReviewTab, SettingsSection, WorkspaceReview},
     variation::Variations,
 };
@@ -10,11 +11,15 @@ use serde::{Deserialize, Serialize};
 use shakmaty::{CastlingMode, Chess, Color, Position, fen::Fen, uci::UciMove};
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
+    time::Duration,
 };
+
+#[path = "session_database.rs"]
+mod database;
+use database::Database;
 
 const VERSION: u32 = 1;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -146,10 +151,6 @@ pub(crate) struct SavedPlay {
 }
 impl SavedPlay {
     #[cfg(test)]
-    pub fn key(&self) -> u64 {
-        self.key
-    }
-    #[cfg(test)]
     pub fn cursor(&self) -> usize {
         self.cursor
     }
@@ -170,8 +171,8 @@ impl SavedPlay {
                 .collect(),
             resigned: s.game.reason == Some("Desistência"),
             cursor: s.cursor,
-            flipped: s.flipped,
-            promotion: s.promotion,
+            flipped: s.board.flipped,
+            promotion: s.board.promotion,
         }
     }
     fn restore(self) -> Result<PlaySession, String> {
@@ -216,11 +217,12 @@ impl SavedPlay {
                 .filter(|id| !id.is_empty() && !id.contains('/')),
             game,
             cursor,
-            flipped: self.flipped,
             error: None,
-            promotion,
-            selected_square: None,
-            compact_panel: false,
+            board: crate::features::board::BoardView {
+                flipped: self.flipped,
+                promotion,
+                ..Default::default()
+            },
         })
     }
 }
@@ -254,15 +256,20 @@ pub(crate) struct Document {
     pub version: u32,
     pub reviews: Vec<SavedReview>,
     pub plays: Vec<SavedPlay>,
+    /// Global sidebar order of reviews and games; older documents rebuild it.
+    #[serde(default)]
+    pub session_order: Vec<SessionKey>,
+    pub pgn: String,
+    #[serde(flatten)]
+    pub globals: Globals,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Globals {
     pub active_review: Option<u64>,
     pub active_play: Option<u64>,
     pub page: Page,
     pub previous_page: Page,
     pub section: SettingsSection,
-    /// Global sidebar order of reviews and games; older documents rebuild it.
-    #[serde(default)]
-    pub session_order: Vec<crate::session_style::SessionKey>,
-    pub pgn: String,
     pub import_source: ImportSource,
     pub profile: Profile,
     pub depth: usize,
@@ -275,6 +282,9 @@ pub(crate) struct Document {
     pub play_rating: u32,
     #[serde(default)]
     pub play_side: crate::play::Side,
+    /// Absent in legacy workspaces, where preferences supplied folder definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<crate::session_style::SessionPresentation>,
 }
 pub(crate) struct Restored {
     pub document: Document,
@@ -289,8 +299,8 @@ impl Document {
         }
         if self.reviews.len() + self.plays.len() > 256
             || self.pgn.len() > 1_000_000
-            || !self.sidebar.1.is_finite()
-            || !self.inspector.1.is_finite()
+            || !self.globals.sidebar.1.is_finite()
+            || !self.globals.inspector.1.is_finite()
         {
             return Err("Workspace fora dos limites.".into());
         }
@@ -308,8 +318,9 @@ impl Document {
             }
             plays.push(saved.clone().restore()?);
         }
-        let draft = if self.page == Page::Configure
-            || (self.page == Page::Settings && self.previous_page == Page::Configure)
+        let draft = if self.globals.page == Page::Configure
+            || (self.globals.page == Page::Settings
+                && self.globals.previous_page == Page::Configure)
         {
             Some(crate::game::parse(&self.pgn)?)
         } else {
@@ -352,94 +363,216 @@ impl Document {
     }
 }
 
+/// A checkpoint contains replacement records and tombstones for the touched
+/// sessions, plus independent records for changed workspace metadata.
+#[derive(Default)]
+pub(crate) struct Delta {
+    pub globals: Option<Globals>,
+    pub order: Option<Vec<SessionKey>>,
+    pub pgn: Option<String>,
+    pub sessions: Vec<(SessionKey, Option<SavedSession>)>,
+}
+
+pub(crate) enum SavedSession {
+    Review(Box<SavedReview>),
+    Play(SavedPlay),
+}
+
+impl Delta {
+    pub fn is_empty(&self) -> bool {
+        self.globals.is_none()
+            && self.order.is_none()
+            && self.pgn.is_none()
+            && self.sessions.is_empty()
+    }
+
+    pub(crate) fn merge(&mut self, newer: Self) {
+        if self.is_empty() {
+            *self = newer;
+            return;
+        }
+        if let Some(globals) = newer.globals {
+            self.globals = Some(globals);
+        }
+        if let Some(order) = newer.order {
+            self.order = Some(order);
+        }
+        if let Some(pgn) = newer.pgn {
+            self.pgn = Some(pgn);
+        }
+        // Keep the original registration order, including imported workspaces
+        // whose rows are not sorted by key. Only pending changes are searched.
+        for change in newer.sessions {
+            if let Some(older) = self.sessions.iter_mut().find(|older| older.0 == change.0) {
+                *older = change;
+            } else {
+                self.sessions.push(change);
+            }
+        }
+    }
+
+    fn from_document(doc: Document) -> Self {
+        Self {
+            globals: Some(doc.globals),
+            order: Some(doc.session_order),
+            pgn: Some(doc.pgn),
+            sessions: doc
+                .reviews
+                .into_iter()
+                .map(|entry| {
+                    (
+                        SessionKey::Review(entry.key),
+                        Some(SavedSession::Review(Box::new(entry))),
+                    )
+                })
+                .chain(
+                    doc.plays.into_iter().map(|entry| {
+                        (SessionKey::Play(entry.key), Some(SavedSession::Play(entry)))
+                    }),
+                )
+                .collect(),
+        }
+    }
+}
+
 enum Intent {
-    Save(Box<Document>),
-    Flush(Box<Document>, mpsc::Sender<Result<(), String>>),
+    Save(Box<Delta>),
+    Flush(Box<Delta>, mpsc::Sender<Result<(), String>>),
     Stop,
 }
+
 pub(crate) enum Event {
-    Saved(Result<(), String>),
+    Loaded(Result<Option<Box<Restored>>, String>),
+    Saved {
+        result: Result<(), String>,
+        requested: bool,
+    },
 }
+
 pub(crate) struct Store {
     sender: mpsc::Sender<Intent>,
     events: mpsc::Receiver<Event>,
     worker: Option<thread::JoinHandle<()>>,
 }
+
 impl Store {
-    /// Reads the current workspace before starting the save worker.
-    ///
-    /// The initial read is synchronous so setup can restore the workspace
-    /// without racing the first UI frame; saves stay on the worker thread.
-    pub fn open(
-        path: PathBuf,
-        wake: impl Fn() + Send + 'static,
-    ) -> (Self, Result<Option<Box<Restored>>, String>) {
-        let initial = read(&path);
-        let writable = initial.is_ok();
+    pub fn open(path: PathBuf, wake: impl Fn() + Send + 'static) -> Self {
         let (sender, intents) = mpsc::channel();
         let (tx, events) = mpsc::channel();
         let worker = thread::spawn(move || {
-            let mut previous = None;
-            while let Ok(intent) = intents.recv() {
-                let (mut doc, mut ack) = match intent {
-                    Intent::Save(d) => (d, None),
-                    Intent::Flush(d, ack) => (d, Some(ack)),
-                    Intent::Stop => break,
+            let sqlite_path = path.with_extension("sqlite3");
+            let loaded = Database::load(&sqlite_path, &path);
+            let mut seed = Delta::default();
+            let (mut database, initial) = match loaded {
+                Ok((db, mut restored)) => {
+                    if db.generation == 0
+                        && let Some(restored) = &mut restored
+                    {
+                        seed = Delta::from_document(restored.document.clone());
+                    }
+                    (Some(db), Ok(restored))
+                }
+                Err(error) => (None, Err(error)),
+            };
+            let _ = tx.send(Event::Loaded(initial));
+            wake();
+
+            // Failed writes retain the exact pending delta. Later intents
+            // merge into it before retry, including the shutdown barrier.
+            let mut pending = Delta::default();
+            let mut retry_delay = None;
+            loop {
+                let received = if let Some(delay) = retry_delay {
+                    intents.recv_timeout(delay)
+                } else {
+                    intents
+                        .recv()
+                        .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
                 };
+                let mut next = match received {
+                    Ok(intent) => Some(intent),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                let requested = next.is_some();
                 let mut stop = false;
-                while ack.is_none() {
-                    match intents.try_recv() {
-                        Ok(Intent::Save(new)) => doc = new,
-                        Ok(Intent::Flush(new, reply)) => {
-                            doc = new;
+                let mut ack = None;
+                while let Some(intent) = next {
+                    match intent {
+                        Intent::Save(delta) => pending.merge(*delta),
+                        Intent::Flush(delta, reply) => {
+                            pending.merge(*delta);
                             ack = Some(reply);
+                            break;
                         }
-                        Ok(Intent::Stop) => {
+                        Intent::Stop => {
                             stop = true;
                             break;
                         }
-                        Err(_) => break,
                     }
+                    next = intents.try_recv().ok();
                 }
-                let result = if writable {
-                    write(&path, *doc, &mut previous)
-                } else {
-                    Err("O arquivo original de sessões foi preservado após erro de leitura.".into())
+                if !pending.is_empty() && !seed.is_empty() {
+                    seed.merge(pending);
+                    pending = std::mem::take(&mut seed);
+                }
+                let result = match &mut database {
+                    Some(db) if !pending.is_empty() => db.commit(&pending),
+                    Some(_) => Ok(()),
+                    None => Err("O workspace original foi preservado após erro de leitura.".into()),
                 };
-                if let Some(ack) = ack {
-                    let _ = ack.send(result.clone());
+                if let Some(reply) = ack {
+                    let _ = reply.send(result.clone());
                 }
-                let _ = tx.send(Event::Saved(result));
+                retry_delay = if result.is_err() && database.is_some() {
+                    Some(retry_delay.map_or(Duration::from_secs(2), |delay| {
+                        (delay * 2).min(Duration::from_secs(30))
+                    }))
+                } else {
+                    None
+                };
+                if result.is_ok() {
+                    pending = Delta::default();
+                }
+                let _ = tx.send(Event::Saved { result, requested });
                 wake();
                 if stop {
                     break;
                 }
             }
         });
-        (
-            Self {
-                sender,
-                events,
-                worker: Some(worker),
-            },
-            initial,
-        )
+        Self {
+            sender,
+            events,
+            worker: Some(worker),
+        }
     }
-    pub fn save(&self, doc: Document) {
-        let _ = self.sender.send(Intent::Save(Box::new(doc)));
+
+    pub fn save(&self, delta: Delta) -> Result<(), Box<Delta>> {
+        self.sender
+            .send(Intent::Save(Box::new(delta)))
+            .map_err(|err| {
+                let Intent::Save(delta) = err.0 else {
+                    unreachable!("only a save was sent");
+                };
+                delta
+            })
     }
-    pub fn flush(&self, doc: Document) -> Result<(), String> {
+
+    pub fn flush(&self, delta: Delta) -> Result<(), String> {
         let (ack, rx) = mpsc::channel();
         self.sender
-            .send(Intent::Flush(Box::new(doc), ack))
+            .send(Intent::Flush(Box::new(delta), ack))
             .map_err(|_| "Gravador de sessões indisponível.".to_string())?;
         rx.recv()
             .map_err(|_| "Gravação de sessões interrompida.".to_string())?
     }
+
     pub fn drain(&self) -> Vec<Event> {
         self.events.try_iter().collect()
     }
 }
+
 impl Drop for Store {
     fn drop(&mut self) {
         let _ = self.sender.send(Intent::Stop);
@@ -448,6 +581,20 @@ impl Drop for Store {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) fn benchmark_writer(path: PathBuf, initial: Document) -> impl FnMut(&Delta) {
+    let mut database = Database::new(path);
+    database
+        .commit(&Delta::from_document(initial))
+        .expect("benchmark seed commit");
+    move |delta| {
+        database
+            .commit(delta)
+            .expect("benchmark incremental commit")
+    }
+}
+
 fn read(path: &Path) -> Result<Option<Box<Restored>>, String> {
     match fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -460,27 +607,6 @@ fn read(path: &Path) -> Result<Option<Box<Restored>>, String> {
         serde_json::from_slice(&bytes).map_err(|e| format!("Sessões inválidas: {e}"))?;
     doc.hydrate().map(|r| Some(Box::new(r)))
 }
-fn write(path: &Path, doc: Document, previous: &mut Option<Vec<u8>>) -> Result<(), String> {
-    let bytes = serde_json::to_vec(&doc).map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("Workspace excede 64 MiB.".into());
-    }
-    if previous.as_ref() == Some(&bytes) {
-        return Ok(());
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = fs::File::create(&temporary).map_err(|e| e.to_string())?;
-    file.write_all(&bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| e.to_string())?;
-    fs::rename(&temporary, path).map_err(|e| e.to_string())?;
-    *previous = Some(bytes);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,16 +615,24 @@ mod tests {
         state::{ReviewTab, State},
     };
 
-    fn path() -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "engineroom-workspace-{}-{}.json",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ))
+    fn initial(store: &Store) -> Result<Option<Box<Restored>>, String> {
+        match store
+            .events
+            .recv_timeout(Duration::from_secs(3))
+            .expect("initial load")
+        {
+            Event::Loaded(result) => result,
+            Event::Saved { .. } => panic!("loaded event must arrive first"),
+        }
     }
+
+    fn load_db(path: &Path) -> Box<Restored> {
+        Database::load(&path.with_extension("sqlite3"), path)
+            .expect("read database")
+            .1
+            .expect("workspace exists")
+    }
+
     #[test]
     fn draw_mode_survives_workspace_roundtrip_without_rating_metadata() {
         let mut state = State::default();
@@ -584,8 +718,10 @@ mod tests {
             ),
         );
         let order = state.sessions.order.clone();
+        state.toggle_folder("viagem".into());
         let restored = roundtrip(&mut state);
         assert_eq!(restored.sessions.order, order);
+        assert_eq!(restored.preferences.sessions, state.preferences.sessions);
         let filed = |key: u64| {
             restored
                 .play
@@ -660,7 +796,7 @@ mod tests {
         let variation = s
             .variations()
             .san(s.active_variation().expect("candidate variation"));
-        *s.review_tab_mut() = ReviewTab::Analysis;
+        s.data_mut().review_tab = ReviewTab::Analysis;
         for i in 0..15 {
             s.open_play_setup();
             s.play.rating = 1400 + i * 50;
@@ -748,8 +884,8 @@ mod tests {
     fn restores_incomplete_analysis_as_resumable_not_completed() {
         let mut s = State::fixture();
         s.activate_review(s.workspace.active.expect("review"));
-        *s.real_result_mut() = None;
-        *s.real_progress_mut() = Some((4, 17));
+        s.data_mut().real_result = None;
+        s.data_mut().real_progress = Some((4, 17));
         s.bridge_error = None;
         let restored = roundtrip(&mut s);
         assert!(restored.real_result().is_none());
@@ -783,44 +919,313 @@ mod tests {
         assert_eq!(restored.play.sessions[0].key, 2);
     }
     #[test]
+    fn failed_submission_returns_the_unwritten_checkpoint() {
+        let (sender, intents) = mpsc::channel();
+        drop(intents);
+        let (_, events) = mpsc::channel();
+        let store = Store {
+            sender,
+            events,
+            worker: None,
+        };
+        let result = store.save(Delta {
+            pgn: Some("1. e4 *".into()),
+            ..Delta::default()
+        });
+        assert_eq!(result.unwrap_err().pgn.as_deref(), Some("1. e4 *"));
+    }
+
+    #[test]
     fn flush_is_a_barrier_and_drop_drains_the_last_queued_checkpoint() {
-        let path = path();
-        let (store, initial) = Store::open(path.clone(), || {});
-        assert!(matches!(initial, Ok(None)));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let store = Store::open(path.clone(), || {});
+        assert!(matches!(initial(&store), Ok(None)));
         let mut s = State::default();
         s.start_play();
-        store.save(s.workspace_document());
+        store
+            .save(Delta::from_document(s.workspace_document()))
+            .map_err(|_| "save")
+            .unwrap();
         s.click_square(52);
         s.click_square(36);
         store
-            .flush(s.workspace_document())
+            .flush(Delta {
+                sessions: vec![(
+                    SessionKey::Play(1),
+                    Some(SavedSession::Play(SavedPlay::capture(&s.play.sessions[0]))),
+                )],
+                ..Delta::default()
+            })
             .expect("durable final checkpoint");
-        let loaded = read(&path).expect("read").expect("document");
+        let loaded = load_db(&path);
         assert_eq!(loaded.plays[0].game.game.moves, ["e4"]);
         s.resign_play();
-        store.save(s.workspace_document());
+        store
+            .save(Delta {
+                sessions: vec![(
+                    SessionKey::Play(1),
+                    Some(SavedSession::Play(SavedPlay::capture(&s.play.sessions[0]))),
+                )],
+                ..Delta::default()
+            })
+            .map_err(|_| "save")
+            .unwrap();
         drop(store);
-        assert_eq!(
-            read(&path).expect("read").expect("document").plays[0]
-                .game
-                .reason,
-            Some("Desistência")
-        );
-        fs::remove_file(path).expect("cleanup");
+        assert_eq!(load_db(&path).plays[0].game.reason, Some("Desistência"));
     }
+
     #[test]
     fn unsupported_or_corrupt_workspaces_are_preserved() {
-        let path = path();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
         for bytes in [b"{broken".as_slice(), b"{\"version\":999}".as_slice()] {
             fs::write(&path, bytes).expect("seed invalid file");
-            let (store, initial) = Store::open(path.clone(), || {});
-            assert!(initial.is_err());
-            assert!(store.flush(State::default().workspace_document()).is_err());
+            let store = Store::open(path.clone(), || {});
+            assert!(initial(&store).is_err());
+            assert!(
+                store
+                    .flush(Delta::from_document(State::default().workspace_document()))
+                    .is_err()
+            );
             drop(store);
             assert_eq!(fs::read(&path).expect("preserved file"), bytes);
+            assert!(!path.with_extension("sqlite3").exists());
         }
-        fs::remove_file(path).expect("cleanup");
+        let db = path.with_extension("sqlite3");
+        fs::write(&db, b"broken sqlite").unwrap();
+        let store = Store::open(path, || {});
+        assert!(initial(&store).is_err());
+        assert!(store.flush(Delta::default()).is_err());
+        assert_eq!(fs::read(db).unwrap(), b"broken sqlite");
     }
+
+    #[test]
+    fn migrates_legacy_order_and_keeps_original_after_incremental_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let state = crate::fixtures::play_scene(3);
+        let mut doc = state.workspace_document();
+        doc.plays.reverse();
+        doc.globals.presentation = None;
+        let original = serde_json::to_vec(&doc).unwrap();
+        fs::write(&path, &original).unwrap();
+        let store = Store::open(path.clone(), || {});
+        assert_eq!(initial(&store).unwrap().unwrap().plays[0].key, 3);
+        let order = vec![
+            SessionKey::Play(3),
+            SessionKey::Play(2),
+            SessionKey::Review(1),
+        ];
+        store
+            .flush(Delta {
+                order: Some(order.clone()),
+                sessions: vec![(SessionKey::Play(1), None)],
+                ..Delta::default()
+            })
+            .unwrap();
+        let restored = load_db(&path);
+        assert_eq!(restored.document.session_order, order);
+        assert_eq!(
+            restored
+                .plays
+                .iter()
+                .map(|entry| entry.key)
+                .collect::<Vec<_>>(),
+            [3, 2]
+        );
+        assert_eq!(fs::read(path).unwrap(), original);
+    }
+
+    #[test]
+    fn failed_transaction_rolls_back_and_flush_retries_pending_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let store = Store::open(path.clone(), || {});
+        let mut state = crate::fixtures::play_scene(2);
+        store
+            .flush(Delta::from_document(state.workspace_document()))
+            .unwrap();
+        let mut database = rusqlite::Connection::open(path.with_extension("sqlite3")).unwrap();
+        let lock = database
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        state.play.sessions[0].cursor = 0;
+        state.play.sessions[0].board.flipped = true;
+        let first = SavedPlay::capture(&state.play.sessions[0]);
+        assert!(
+            store
+                .flush(Delta {
+                    sessions: vec![(SessionKey::Play(1), Some(SavedSession::Play(first)))],
+                    ..Delta::default()
+                })
+                .is_err()
+        );
+        assert!(!load_db(&path).plays[0].board.flipped);
+        lock.rollback().unwrap();
+        store
+            .flush(Delta {
+                pgn: Some("1. e4 *".into()),
+                ..Delta::default()
+            })
+            .unwrap();
+        let restored = load_db(&path);
+        assert!(restored.plays[0].board.flipped);
+        assert_eq!(restored.document.pgn, "1. e4 *");
+        // The move record is already staged when PGN validation fails.
+        assert!(
+            store
+                .flush(Delta {
+                    pgn: Some("x".repeat(1_000_001)),
+                    sessions: vec![(SessionKey::Play(1), None)],
+                    ..Delta::default()
+                })
+                .is_err()
+        );
+        assert_eq!(load_db(&path).plays.len(), 2);
+        store
+            .flush(Delta {
+                pgn: Some("1. d4 *".into()),
+                ..Delta::default()
+            })
+            .unwrap();
+        assert_eq!(load_db(&path).plays.len(), 1);
+    }
+
+    #[test]
+    fn reopens_previous_checkpoint_after_writer_process_is_killed() {
+        use std::process::{Command, Stdio};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let store = Store::open(path.clone(), || {});
+        let mut state = crate::fixtures::play_scene(2);
+        state.import.pgn.replace_text("1. e4 *");
+        store
+            .flush(Delta::from_document(state.workspace_document()))
+            .unwrap();
+        drop(store);
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session_store::tests::interrupted_write_child",
+                "--ignored",
+            ])
+            .env(
+                "ENGINE_ROOM_INTERRUPT_TEST_PATH",
+                path.with_extension("sqlite3"),
+            )
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let ready = path.with_extension("ready");
+        while !ready.exists()
+            && std::time::Instant::now() < deadline
+            && child.try_wait().unwrap().is_none()
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let staged = ready.exists();
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert!(
+            staged,
+            "child must stage uncommitted writes before being killed"
+        );
+
+        let restored = load_db(&path);
+        assert_eq!(restored.document.pgn, "1. e4 *");
+        assert_eq!(restored.plays.len(), 2);
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture for checkpoint interruption"]
+    fn interrupted_write_child() {
+        let path = PathBuf::from(std::env::var_os("ENGINE_ROOM_INTERRUPT_TEST_PATH").unwrap());
+        let mut db = rusqlite::Connection::open(&path).unwrap();
+        db.pragma_update(None, "cache_size", 1).unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch("DELETE FROM records WHERE kind = 4")
+            .unwrap();
+        tx.execute(
+            "UPDATE records SET payload = ?1 WHERE kind = 2",
+            [serde_json::to_vec(&"x".repeat(500_000)).unwrap()],
+        )
+        .unwrap();
+        assert!(
+            path.with_file_name("workspace.sqlite3-journal")
+                .metadata()
+                .unwrap()
+                .len()
+                > 512
+        );
+        fs::write(path.with_extension("ready"), b"pending").unwrap();
+        thread::park_timeout(Duration::from_secs(30));
+        drop(tx);
+    }
+
+    #[test]
+    fn stale_writer_cannot_replace_a_newer_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let first = Store::open(path.clone(), || {});
+        first
+            .flush(Delta::from_document(State::default().workspace_document()))
+            .unwrap();
+        let stale = Store::open(path.clone(), || {});
+        assert!(initial(&stale).unwrap().is_some());
+        first
+            .flush(Delta {
+                pgn: Some("1. e4 *".into()),
+                ..Delta::default()
+            })
+            .unwrap();
+        let rejected = stale.flush(Delta {
+            pgn: Some("1. d4 *".into()),
+            ..Delta::default()
+        });
+        assert!(rejected.unwrap_err().contains("outra instância"));
+        assert_eq!(load_db(&path).document.pgn, "1. e4 *");
+    }
+
+    #[test]
+    fn retries_without_another_edit_or_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let store = Store::open(path.clone(), || {});
+        assert!(initial(&store).unwrap().is_none());
+        store
+            .flush(Delta::from_document(State::default().workspace_document()))
+            .unwrap();
+        assert!(matches!(
+            store.events.recv().unwrap(),
+            Event::Saved { result: Ok(()), .. }
+        ));
+        let mut database = rusqlite::Connection::open(path.with_extension("sqlite3")).unwrap();
+        let lock = database
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        store
+            .save(Delta {
+                pgn: Some("1. e4 *".into()),
+                ..Delta::default()
+            })
+            .map_err(|_| "save")
+            .unwrap();
+        assert!(matches!(
+            store.events.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Event::Saved { result: Err(_), .. }
+        ));
+        lock.rollback().unwrap();
+        assert!(matches!(
+            store.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Saved { result: Ok(()), .. }
+        ));
+        assert_eq!(load_db(&path).document.pgn, "1. e4 *");
+    }
+
     #[test]
     fn corrupt_moves_and_duplicate_keys_are_rejected_before_hydration() {
         let mut s = State::default();
@@ -855,9 +1260,9 @@ mod perf_fixture {
         let path = std::env::var_os("ENGINE_ROOM_PERF_REVIEW").expect("set fixture output path");
         let mut state = crate::state::State::fixture();
         let pgn = format!("{} *", "Nf3 Nf6 Ng1 Ng8 ".repeat(50));
-        *state.game_mut() = crate::game::parse(&pgn).expect("long headless game is legal");
-        *state.real_result_mut() = None;
-        *state.real_progress_mut() = None;
+        state.data_mut().game = crate::game::parse(&pgn).expect("long headless game is legal");
+        state.data_mut().real_result = None;
+        state.data_mut().real_progress = None;
         state.import.pgn.replace_text(pgn);
         state.prepare();
         state.start_review();

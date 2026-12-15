@@ -7,7 +7,12 @@ use crate::{
     layout::Layout,
     state::{Page, State},
 };
-use rune::{El, col, el, row};
+use engineroom_backend::db::games::GameSummary;
+use rune::{El, GrowthSpec, col, el, row};
+use std::rc::Rc;
+
+/// Estimated height of an unvisited entry; measured rows keep their own.
+const ENTRY_HEIGHT: f32 = 214.0;
 use rune_kit::{Badge, Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
@@ -41,12 +46,14 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 .key("history-search"),
         );
     }
-    let search = history_search::HistorySearch::new(&s.history.filter.text);
-    let filtered: Vec<_> = s
+    let mut search = history_search::HistorySearch::new(&s.history.filter.text);
+    let filtered: Vec<usize> = s
         .history
         .items
         .iter()
-        .filter(|game| search.matches(&game.white, &game.black))
+        .enumerate()
+        .filter(|(_, game)| search.matches(&game.white, &game.black))
+        .map(|(index, _)| index)
         .collect();
     if let Some(game) = s
         .history
@@ -95,7 +102,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                         .key("history-delete-cancel")
                         .autofocus()
                         .disabled(s.history.delete_pending)
-                        .on_press(State::cancel_history_delete),
+                        .on_press(cancel_delete),
                 )
                 .child(
                     ui::danger_button(
@@ -173,113 +180,38 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
             .key("history-count"),
         );
     }
-    for game in filtered {
-        let id = game.id;
-        let analysis = match game.analysis_kind.as_str() {
-            "auto-fast" => "Automático · Rápido".to_string(),
-            "auto-deep" => "Automático · Profundo".to_string(),
-            _ if game.mode == engineroom_backend::db::mode::Mode::Time => {
-                format!("Tempo · {:.1} s/lance", game.depth as f64 / 1000.0)
-            }
-            _ => format!("Profundidade · {}", game.depth),
-        };
-        let entry = col()
-            .w_full()
-            .gap(14.0)
-            .child(
-                row()
-                    .w_full()
-                    .flex_wrap()
-                    .center_y()
-                    .gap(10.0)
-                    .child(
-                        ui::label(
-                            format!("{} × {}", game.white, game.black),
-                            18.0,
-                            k.c.text_base,
-                        )
-                        .wrap()
-                        .grow(1.0)
-                        .min_w(180.0),
-                    )
-                    .child(Badge::new(&game.result).mono().build(k)),
-            )
-            .child(
-                ui::label(
-                    format!("{} meios-lances · {} (UTC)", game.plies, game.created_at),
-                    12.0,
-                    k.c.text_muted,
-                )
-                .wrap()
-                .w_full(),
-            )
-            .child(ui::rule(k))
-            .child(
-                row()
-                    .w_full()
-                    .flex_wrap()
-                    .gap(20.0)
-                    .child(
-                        col()
-                            .gap(4.0)
-                            .child(ui::label("Acurácia", 12.0, k.c.text_muted))
-                            .child(
-                                row()
-                                    .flex_wrap()
-                                    .center_y()
-                                    .gap(14.0)
-                                    .child(accuracy("Brancas", game.accuracy_white, true, k))
-                                    .child(accuracy("Pretas", game.accuracy_black, false, k)),
-                            ),
-                    )
-                    .child(
-                        col()
-                            .gap(4.0)
-                            .child(ui::label("Análise", 12.0, k.c.text_muted))
-                            .child(
-                                ui::label(
-                                    format!("{} · {} linhas", analysis, game.multipv),
-                                    14.0,
-                                    k.c.text_base,
-                                )
-                                .wrap(),
-                            ),
-                    ),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .flex_wrap()
-                    .gap(8.0)
-                    .child(
-                        Button::new("Abrir revisão")
-                            .control_size(ControlSize::ExtraLarge)
-                            .variant(ButtonVariant::Contrast)
-                            .build(k)
-                            .key(format!("open-{id}"))
-                            .on_press(move |s: &mut State| s.history_open(id, false)),
-                    )
-                    .child(
-                        Button::new("Reanalisar")
-                            .control_size(ControlSize::ExtraLarge)
-                            .build(k)
-                            .key(format!("reanalyze-{id}"))
-                            .on_press(move |s: &mut State| s.history_open(id, true)),
-                    )
-                    .child(
-                        Button::new("Excluir")
-                            .control_size(ControlSize::ExtraLarge)
-                            .variant(ButtonVariant::Ghost)
-                            .build(k)
-                            .key(format!("delete-{id}"))
-                            .disabled(s.history.delete_pending)
-                            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                                s.request_history_delete(id);
-                                tx.scroll_into_view("history-delete-confirm");
-                            }),
-                    ),
-            );
-        content = content.child(ui::group(entry, k));
+    if !filtered.is_empty() {
+        // Only the rows near the viewport are built and laid out: a loaded
+        // history grows by pages of 100, and every entry is ~28 elements.
+        let filtered: Rc<[usize]> = filtered.into();
+        let kit = Rc::new(k.clone());
+        let keys = filtered.clone();
+        content = content.child(
+            col()
+                .key("history-list")
+                .w_full()
+                .gap(ui::PAGE_GAP)
+                .growth(GrowthSpec::default())
+                .virtual_rows(
+                    filtered.len(),
+                    ENTRY_HEIGHT,
+                    move |s: &State, i| {
+                        keys.get(i)
+                            .and_then(|&index| s.history.items.get(index))
+                            .map_or_else(
+                                || format!("history-entry-stale-{i}"),
+                                |game| format!("history-entry-{}", game.id),
+                            )
+                            .into()
+                    },
+                    move |s: &State, i| {
+                        filtered
+                            .get(i)
+                            .and_then(|&index| s.history.items.get(index))
+                            .map_or_else(el, |game| entry(s, game, &kit))
+                    },
+                ),
+        );
     }
     if s.history.cursor.is_some() {
         content = content.child(
@@ -288,7 +220,130 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 .on_press(State::next_history),
         );
     }
-    ui::page(content, layout.padding(), 800.0)
+    ui::page("history-page", content, layout.padding(), 800.0)
+}
+
+/// One saved review. Built only while its row is in the virtual window.
+fn entry(s: &State, game: &GameSummary, k: &Kit) -> El {
+    let id = game.id;
+    let analysis = match game.analysis_kind.as_str() {
+        "auto-fast" => "Automático · Rápido".to_string(),
+        "auto-deep" => "Automático · Profundo".to_string(),
+        _ if game.mode == engineroom_backend::db::mode::Mode::Time => {
+            format!("Tempo · {:.1} s/lance", game.depth as f64 / 1000.0)
+        }
+        _ => format!("Profundidade · {}", game.depth),
+    };
+    let entry = col()
+        .w_full()
+        .gap(14.0)
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .center_y()
+                .gap(10.0)
+                .child(
+                    ui::label(
+                        format!("{} × {}", game.white, game.black),
+                        18.0,
+                        k.c.text_base,
+                    )
+                    .wrap()
+                    .grow(1.0)
+                    .min_w(180.0),
+                )
+                .child(Badge::new(&game.result).mono().build(k)),
+        )
+        .child(
+            ui::label(
+                format!("{} meios-lances · {} (UTC)", game.plies, game.created_at),
+                12.0,
+                k.c.text_muted,
+            )
+            .wrap()
+            .w_full(),
+        )
+        .child(ui::rule(k))
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(20.0)
+                .child(
+                    col()
+                        .gap(4.0)
+                        .child(ui::label("Acurácia", 12.0, k.c.text_muted))
+                        .child(
+                            row()
+                                .flex_wrap()
+                                .center_y()
+                                .gap(14.0)
+                                .child(accuracy("Brancas", game.accuracy_white, true, k))
+                                .child(accuracy("Pretas", game.accuracy_black, false, k)),
+                        ),
+                )
+                .child(
+                    col()
+                        .gap(4.0)
+                        .child(ui::label("Análise", 12.0, k.c.text_muted))
+                        .child(
+                            ui::label(
+                                format!("{} · {} linhas", analysis, game.multipv),
+                                14.0,
+                                k.c.text_base,
+                            )
+                            .wrap(),
+                        ),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(8.0)
+                .child(
+                    Button::new("Abrir revisão")
+                        .control_size(ControlSize::ExtraLarge)
+                        .variant(ButtonVariant::Contrast)
+                        .build(k)
+                        .key(format!("open-{id}"))
+                        .on_press(move |s: &mut State| s.history_open(id, false)),
+                )
+                .child(
+                    Button::new("Reanalisar")
+                        .control_size(ControlSize::ExtraLarge)
+                        .build(k)
+                        .key(format!("reanalyze-{id}"))
+                        .on_press(move |s: &mut State| s.history_open(id, true)),
+                )
+                .child(
+                    Button::new("Excluir")
+                        .control_size(ControlSize::ExtraLarge)
+                        .variant(ButtonVariant::Ghost)
+                        .build(k)
+                        .key(format!("delete-{id}"))
+                        .disabled(s.history.delete_pending)
+                        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                            s.request_history_delete(id);
+                            tx.scroll_into_view("history-delete-confirm");
+                        }),
+                ),
+        );
+    ui::group(entry, k)
+}
+
+/// Cancels the pending delete confirmation and returns focus to its entry's
+/// delete button. The virtual list may have released the entry while the page
+/// showed the confirmation, so it is scrolled back and focused once it mounts
+/// again. Nothing moves while a deletion is in flight (cancel is refused).
+pub(crate) fn cancel_delete(s: &mut State, tx: &mut rune::Tx) {
+    let target = s.history.confirm_delete;
+    s.cancel_history_delete();
+    if let Some(id) = target.filter(|_| s.history.confirm_delete.is_none()) {
+        tx.scroll_into_view(format!("history-entry-{id}"));
+        tx.focus_when_shown(format!("delete-{id}"), true);
+    }
 }
 
 fn accuracy(label: &str, value: f64, white: bool, k: &Kit) -> El {
@@ -434,6 +489,145 @@ mod tests {
                 "escape cancels after failure"
             );
         }
+    }
+
+    #[test]
+    fn long_history_builds_a_window_and_scrolls_to_every_entry() {
+        use crate::{spec, state::Page};
+        use rune::{Env, Key, KeyEvent};
+
+        let mut rt = rune::App::new(spec()).headless_runtime(
+            (1220.0, 900.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.state.page = Page::History;
+        for id in 1..=300 {
+            rt.state
+                .history
+                .items
+                .push(engineroom_backend::db::games::GameSummary {
+                    id,
+                    white: format!("Branco {id}"),
+                    black: "Preta".into(),
+                    result: "1-0".into(),
+                    plies: 40,
+                    engine_tier: "custom".into(),
+                    mode: engineroom_backend::db::mode::Mode::Depth,
+                    analysis_kind: "manual".into(),
+                    depth: 20,
+                    multipv: 2,
+                    accuracy_white: 80.0,
+                    accuracy_black: 70.0,
+                    created_at: "2026-11-10".into(),
+                });
+        }
+        rt.state.history.total = 400;
+        rt.state.history.cursor = Some(engineroom_backend::db::games::GameCursor {
+            created_at: "2026-11-10".into(),
+            id: 300,
+        });
+        rt.invalidate();
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let built = |rt: &rune::Runtime<crate::state::State>| {
+            rt.elements()
+                .iter()
+                .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("open-")))
+                .count()
+        };
+        assert!(rt.find("open-1").is_some(), "the first entry is built");
+        assert!(
+            built(&rt) < 40,
+            "only the window around the viewport is built, not 300 entries: {}",
+            built(&rt)
+        );
+        // Scrolling reaches the last loaded entry and the next-page button.
+        for _ in 0..400 {
+            if rt.find("history-more").is_some() && rt.find("open-300").is_some() {
+                break;
+            }
+            rt.wheel(600.0, 500.0, -2000.0);
+            for _ in 0..4 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        assert!(rt.find("open-300").is_some(), "the last entry is reachable");
+        assert!(
+            rt.find("history-more").is_some(),
+            "loading more stays reachable"
+        );
+        assert!(
+            rt.find("open-1").is_none(),
+            "scrolled-out entries are released"
+        );
+        assert!(built(&rt) < 40);
+        // The last entry is on screen, not only built in the overscan.
+        let visible = |rt: &rune::Runtime<crate::state::State>, key: &str| {
+            rt.presented(key)
+                .is_some_and(|(r, ..)| r[1] >= 0.0 && r[1] + r[3] <= 900.0)
+        };
+        for _ in 0..40 {
+            if visible(&rt, "delete-300") {
+                break;
+            }
+            rt.wheel(600.0, 500.0, -400.0);
+            for _ in 0..4 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        assert!(
+            visible(&rt, "delete-300"),
+            "the last entry scrolls into view"
+        );
+        // Cancelling a delete returns focus to its entry, even though the
+        // confirmation scrolled the page away from the virtual window.
+        let tap = |rt: &mut rune::Runtime<crate::state::State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is built"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        tap(&mut rt, "delete-300");
+        assert_eq!(rt.state.history.confirm_delete, Some(300));
+        tap(&mut rt, "history-delete-cancel");
+        assert_eq!(rt.state.history.confirm_delete, None);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("delete-300")),
+            "focus returns to the entry's delete button"
+        );
+        assert!(visible(&rt, "delete-300"), "the focused entry is on screen");
+        tap(&mut rt, "delete-300");
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Default::default(),
+        });
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.history.confirm_delete, None);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("delete-300")),
+            "escape also returns focus to the entry"
+        );
+        assert!(visible(&rt, "delete-300"));
+        // Filtering keeps the window over the matching entries only.
+        rt.state.history.filter.replace_text("branco 150");
+        rt.invalidate();
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find("open-150").is_some(), "the only match is built");
+        assert_eq!(built(&rt), 1);
     }
 
     #[test]

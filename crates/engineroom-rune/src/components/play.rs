@@ -127,6 +127,7 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
         .build(k)
         .key("play-level");
     ui::page(
+        "play-setup-page",
         col()
             .w_full()
             .gap(if compact { 12.0 } else { ui::PAGE_GAP })
@@ -274,6 +275,7 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
 }
 fn special_modes(k: &Kit, layout: Layout) -> El {
     ui::page(
+        "special-modes-page",
         col()
             .w_full()
             .gap(ui::PAGE_GAP)
@@ -662,7 +664,7 @@ pub fn view(
     } else {
         board
     };
-    col()
+    let page = col()
         .key("play-page")
         .grow(1.0)
         .min_h(0.0)
@@ -675,7 +677,7 @@ pub fn view(
             )
             .label("Painéis da partida")
             .width(None)
-            .on_pick(|s: &mut State, i, _| *s.compact_panel_mut() = i == 1)
+            .on_pick(|s: &mut State, i, _| s.set_compact_panel(i == 1))
             .build(k)
             .key("play-panels")
         }))
@@ -686,5 +688,8 @@ pub fn view(
             } else {
                 board
             },
-        )
+        );
+    // The caller keys this wrapper `page-body`; keeping `play-page` on the
+    // child preserves the page's own identity next to the other page roots.
+    col().grow(1.0).min_h(0.0).w_full().child(page)
 }

@@ -289,9 +289,23 @@ mod linux {
                 "the engine must perform real work, not a stub reply"
             );
         }
+        // Shutdown latency of a real process: `shutdown()` normally returns
+        // after the child exited and was reaped (past its internal timeout it
+        // returns and a detached reaper finishes). Reported, never asserted.
+        let report = engineroom_metrics::Report::from_env("stockfish");
+        let mut shutdowns = engineroom_metrics::Samples::with_capacity(ports.len());
         for port in &mut ports {
+            let start = std::time::Instant::now();
             within("shutdown (pool)", SHUTDOWN_WAIT, port.shutdown()).await;
+            shutdowns.push(start.elapsed().as_micros() as u64);
         }
+        report.summary(
+            "real-shutdown-idle",
+            "latency",
+            "us",
+            engineroom_metrics::Kind::Timing,
+            &shutdowns.summary(),
+        );
         assert_reaped(&identity, &spawned, &baseline, "graceful shutdown").await;
         drop(pool_sender);
 
@@ -335,8 +349,9 @@ mod linux {
         let watcher = tokio::spawn(async move {
             match tokio::time::timeout(EVIDENCE_WAIT, wait_for_evidence(progress)).await {
                 Ok(Some(state)) => {
+                    let cancelled_at = std::time::Instant::now();
                     sender.send_replace(true);
-                    state
+                    (state, cancelled_at)
                 }
                 Ok(None) => panic!("progress observer dropped before go movetime evidence"),
                 Err(_) => panic!(
@@ -357,10 +372,29 @@ mod linux {
             ),
         )
         .await;
+        let returned_at = std::time::Instant::now();
         let evidence = within("evidence watcher", EVALUATE_WAIT, watcher).await;
+        let shutdown_start = std::time::Instant::now();
         within("shutdown (live)", SHUTDOWN_WAIT, observer.shutdown()).await;
+        let shutdown_live = shutdown_start.elapsed();
         // Propagates a panic (and fails the test) if proof never arrived.
-        let evidence = evidence.expect("evidence watcher task");
+        let (evidence, cancelled_at) = evidence.expect("evidence watcher task");
+        report.value(
+            "real-cancel-search",
+            "latency",
+            "us",
+            engineroom_metrics::Kind::Timing,
+            returned_at
+                .saturating_duration_since(cancelled_at)
+                .as_micros() as u64,
+        );
+        report.value(
+            "real-shutdown-after-cancel",
+            "latency",
+            "us",
+            engineroom_metrics::Kind::Timing,
+            shutdown_live.as_micros() as u64,
+        );
         assert!(
             evidence.go_sent && evidence.info_seen,
             "cancellation must be gated by observed go movetime evidence"

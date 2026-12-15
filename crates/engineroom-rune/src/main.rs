@@ -2,6 +2,7 @@
 mod audio;
 mod avatar;
 mod bridge;
+mod checkpoint_entries;
 mod components;
 mod desktop_paths;
 mod engine_probe;
@@ -10,7 +11,6 @@ mod file_dialog;
 mod fixtures;
 mod game;
 mod layout;
-mod pgn_export;
 mod play;
 mod preference_migration;
 mod preferences;
@@ -29,6 +29,9 @@ use state::{Appearance, FrameAnalysis, ImportSource, Page, Profile, SettingsSect
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.reduced_motion(s.preferences.reduced_motion);
     let k = &theme::kit(s.preferences.appearance);
+    if s.startup.enabled() && !s.startup.loaded {
+        return components::ui::label("Restaurando sessões…", 14.0, k.c.text_muted).padding(16.0);
+    }
     let mut layers = Vec::new();
     let shell_size = cx.layout_size("shell").unwrap_or([1220.0, 900.0]);
     let review_size = [
@@ -131,7 +134,7 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
         rune::Key::End if !key.mods.shift => s.last(),
         rune::Key::Text(text) if !key.mods.shift && text.eq_ignore_ascii_case("f") => {
             if !tx.key_repeat() {
-                *s.flipped_mut() = !s.flipped();
+                s.flip_board();
             }
         }
         _ => return false,
@@ -140,25 +143,30 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
     true
 }
 
+/// Reveals the current move in the virtual move list: by the key of the row
+/// that holds it, which also mounts a row that is not built yet.
 fn reveal_move(s: &State, tx: &mut rune::Tx) {
+    let row = |ply| components::review::move_row_key(s, ply).unwrap_or_else(|| "move-list".into());
     if s.page == Page::Play {
         tx.scroll_into_view(if s.play.cursor() > 0 {
-            format!("move-{}", s.play.cursor())
+            row(s.play.cursor())
         } else {
             "move-list".into()
         });
         return;
     }
     let data = s.data();
-    let key = match data.visible_variation_cursor() {
-        Some((i, cursor)) if cursor > 0 => {
-            format!("variation-{i}-move-{cursor}")
+    match data.visible_variation_cursor() {
+        Some((i, cursor)) => {
+            // Mount the variation block first, then reveal the move inside it.
+            tx.scroll_into_view(format!("branches-{}", data.variations[i].root_ply));
+            if cursor > 0 {
+                tx.scroll_into_view(format!("variation-{i}-move-{cursor}"));
+            }
         }
-        Some((i, _)) => format!("branches-{}", data.variations[i].root_ply),
-        None if data.ply > 0 => format!("move-{}", data.ply),
-        None => "move-list".to_string(),
-    };
-    tx.scroll_into_view(key);
+        None if data.ply > 0 => tx.scroll_into_view(row(data.ply)),
+        None => tx.scroll_into_view("move-list"),
+    }
 }
 
 fn initial_state() -> State {
@@ -357,7 +365,7 @@ fn spec() -> AppSpec<State> {
             ("configure-deep", |s| {
                 s.load_fixture();
                 s.prepare();
-                *s.profile_mut() = Profile::Deep;
+                s.set_profile(Profile::Deep);
             }),
             ("review", |s| {
                 *s = State::fixture();
@@ -381,7 +389,7 @@ fn spec() -> AppSpec<State> {
             ("review-flipped", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.data_mut().flipped = true;
+                s.data_mut().board.flipped = true;
             }),
             ("review-preliminary", |s| {
                 *s = State::fixture();
@@ -419,7 +427,7 @@ fn spec() -> AppSpec<State> {
             ("review-avatars", |s| {
                 *s = State::fixture();
                 s.fixture_avatars();
-                s.game_mut().white = "Jogador de brancas com nome muito longo".into();
+                s.data_mut().game.white = "Jogador de brancas com nome muito longo".into();
                 s.page = Page::Review;
             }),
             ("review-light", |s| {
@@ -475,14 +483,14 @@ fn spec() -> AppSpec<State> {
             }),
             ("demo-analysis", |s| {
                 *s = State::fixture();
-                s.data_mut().compact_panel = true;
+                s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
                 s.go_to(8);
                 s.data_mut().review_tab = state::ReviewTab::Analysis;
             }),
             ("demo-summary", |s| {
                 *s = State::fixture();
-                s.data_mut().compact_panel = true;
+                s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
                 s.go_to(11);
                 s.data_mut().review_tab = state::ReviewTab::Summary;
@@ -502,14 +510,14 @@ fn spec() -> AppSpec<State> {
             }),
             ("demo-progress", |s| {
                 *s = State::fixture();
-                s.data_mut().compact_panel = true;
+                s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
                 s.data_mut().real_result = None;
                 s.data_mut().real_progress = Some((10, 17));
             }),
             ("demo-error", |s| {
                 *s = State::fixture();
-                s.data_mut().compact_panel = true;
+                s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
                 s.data_mut().real_result = None;
                 s.set_review_error(Some("É necessário tentar novamente.".into()));
@@ -608,7 +616,7 @@ fn spec() -> AppSpec<State> {
             ("manual", |s| {
                 s.load_fixture();
                 s.prepare();
-                *s.profile_mut() = state::Profile::Manual;
+                s.set_profile(state::Profile::Manual);
             }),
             ("settings", |s| s.open_settings()),
             ("settings-update", |s| {
@@ -660,8 +668,12 @@ fn spec() -> AppSpec<State> {
                     .map(|i| (i, data.variations[i].cursor))
             };
             let before = cursor(s);
-            let changed =
-                s.poll_startup(now, tx) | s.tick(now) | s.poll_bridge() | s.updater.poll(tx);
+            let changed = s.poll_startup();
+            if s.startup.enabled() && !s.startup.loaded {
+                return changed;
+            }
+            let changed = changed | s.tick(now) | s.poll_bridge() | s.updater.poll(tx);
+            let changed = changed | s.checkpoint_workspace(now, |delay| tx.wake_after(delay));
             if s.history.focus_after_delete {
                 s.history.focus_after_delete = false;
                 tx.focus("history-search", true);
@@ -680,11 +692,14 @@ fn spec() -> AppSpec<State> {
             changed
         }),
         on_key: Some(|s, key, tx| {
+            if s.startup.enabled() && !s.startup.loaded {
+                return false;
+            }
             if s.page == Page::History
                 && s.history.confirm_delete.is_some()
                 && matches!(key.key, rune::Key::Escape)
             {
-                s.cancel_history_delete();
+                components::history::cancel_delete(s, tx);
                 return true;
             }
             // Control is literal on every platform; cmd is also set with it on Linux/Windows.
@@ -756,6 +771,12 @@ fn main() {
 mod analysis_lookup_bench;
 #[cfg(test)]
 mod perf_headless;
+#[cfg(test)]
+mod render_metrics;
+// Test binaries count allocations per thread for the opt-in metrics harnesses.
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: engineroom_metrics::alloc::CountingAlloc = engineroom_metrics::alloc::CountingAlloc;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

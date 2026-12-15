@@ -16,11 +16,12 @@
 //! lines for Strobe's `cli()` target.
 
 use engineroom_application::db::mode::Mode;
+use engineroom_backend::host::adapters::SqliteRepository;
 use engineroom_backend::review::{
     core,
     engine::{Cancellation, EngineFactory, EnginePort, Task},
     pipeline::Pipeline,
-    repository::{Repository, SqliteRepository},
+    repository::Repository,
     types::{
         AnalysisKind, EngineTier, Event, PgnMeta, Result, ReviewConfig, ReviewError,
         ReviewErrorCode, ReviewResult,

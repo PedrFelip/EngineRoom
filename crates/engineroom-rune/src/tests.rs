@@ -39,7 +39,7 @@ fn imports_configures_reviews_and_returns_to_the_draft() {
     tap(&mut rt, "profile/segment2");
     assert_eq!(rt.state.profile(), state::Profile::Manual);
     tap(&mut rt, "start-review");
-    *rt.state.real_result_mut() = Some(fixtures::result());
+    rt.state.data_mut().real_result = Some(fixtures::result());
     rt.state.bridge_error = None;
     rt.invalidate();
     rt.frame(0.0);
@@ -253,11 +253,16 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
             let mut first_board = None;
             let mut first_score_y = None;
             for case in cases {
-                *rt.state.flipped_mut() = flipped;
-                *rt.state.real_progress_mut() = None;
-                *rt.state.live_running_mut() = false;
+                rt.state.board_mut().flipped = flipped;
+                rt.state.data_mut().real_progress = None;
+                rt.state.data_mut().live_running = false;
                 {
-                    let result = rt.state.real_result_mut().as_mut().expect("fixture result");
+                    let result = rt
+                        .state
+                        .data_mut()
+                        .real_result
+                        .as_mut()
+                        .expect("fixture result");
                     match case {
                         Case::Scored { cp, preliminary } => {
                             let mut position = original.clone();
@@ -272,7 +277,7 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
                         }
                         Case::Loading => {
                             result.positions.remove(0);
-                            *rt.state.real_progress_mut() = Some((1, 17));
+                            rt.state.data_mut().real_progress = Some((1, 17));
                         }
                         Case::Unavailable => {
                             result.positions.remove(0);
@@ -381,12 +386,13 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
                     Case::Unavailable => assert_eq!(visible_status, "indisponível"),
                 }
                 rt.state
-                    .real_result_mut()
+                    .data_mut()
+                    .real_result
                     .as_mut()
                     .expect("fixture result")
                     .positions = original_positions.clone();
-                *rt.state.real_progress_mut() = None;
-                *rt.state.live_running_mut() = false;
+                rt.state.data_mut().real_progress = None;
+                rt.state.data_mut().live_running = false;
             }
         }
     }
@@ -399,7 +405,7 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
     ] {
         rt.state.go_to(ply);
         for flipped in [false, true] {
-            *rt.state.flipped_mut() = flipped;
+            rt.state.board_mut().flipped = flipped;
             rt.invalidate();
             rt.frame(0.0);
             let tree = rt.accessibility_json();
@@ -415,7 +421,7 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
 fn board_lines_follow_toggle_and_variation_feedback_is_visible() {
     let mut rt = runtime();
     rt.state.page = Page::Review;
-    *rt.state.review_tab_mut() = state::ReviewTab::Moves;
+    rt.state.data_mut().review_tab = state::ReviewTab::Moves;
     rt.invalidate();
     rt.frame(0.0);
     assert!(
@@ -432,7 +438,7 @@ fn board_lines_follow_toggle_and_variation_feedback_is_visible() {
     rt.state.click_square(52);
     rt.state.click_square(36);
     let i = rt.state.active_variation().unwrap();
-    rt.state.variations_mut().set_class(
+    rt.state.data_mut().variations.set_class(
         i,
         1,
         Some(engineroom_backend::review::types::Classification::Bom),
@@ -477,7 +483,7 @@ fn analyzed_feedback_graph_and_critical_navigation_are_interactive() {
         11,
         "Shift+Right finds the next critical analyzed move"
     );
-    *rt.state.real_result_mut() = None;
+    rt.state.data_mut().real_result = None;
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.presented("move-feedback").is_none());
@@ -563,12 +569,12 @@ fn branching_from_variation_preserves_the_original_continuation() {
     assert_eq!(state.variations().san(1), ["e4", "c5"]);
     assert_eq!(state.variations()[1].branch_from, Some((0, 1)));
     assert_eq!(state.active_variation(), Some(1));
-    *state.selected_square_mut() = Some(0);
+    state.board_mut().selected_square = Some(0);
     state.first();
     assert_eq!(state.selected_square(), None);
     assert_eq!(state.variations()[1].cursor, 1);
     assert_eq!(state.visible_variation_cursor(), Some((0, 1)));
-    state.variations_mut().set_class(
+    state.data_mut().variations.set_class(
         0,
         1,
         Some(engineroom_backend::review::types::Classification::Bom),
@@ -581,7 +587,7 @@ fn branching_from_variation_preserves_the_original_continuation() {
     assert_eq!(state.active_variation(), Some(0));
     assert_eq!(state.variations()[0].cursor, 0);
     state.go_to_variation(1, 0);
-    *state.selected_square_mut() = Some(0);
+    state.board_mut().selected_square = Some(0);
     state.last();
     assert_eq!(state.selected_square(), None);
 }
@@ -594,7 +600,7 @@ fn playback_waits_for_feedback_but_manual_navigation_remains_available() {
     state.first();
     state.review.playing = true;
     state.review.next_step = 0.0;
-    *state.live_running_mut() = true;
+    state.data_mut().live_running = true;
     state.preferences.live_engine = true;
     assert!(!state.tick(1.0));
     assert_eq!(state.variations()[i].cursor, 0);
@@ -654,11 +660,11 @@ fn promotion_choice_preserves_all_legal_options_and_cancel_is_safe() {
         (shakmaty::Role::Knight, "a8=N"),
     ] {
         let mut state = State::fixture();
-        *state.game_mut() =
+        state.data_mut().game =
             game::parse("[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *")
                 .unwrap();
         state.go_to(0);
-        state.variations_mut().clear();
+        state.data_mut().variations.clear();
         state.click_square(8);
         state.click_square(0);
         assert_eq!(state.promotion_pending(), Some((8, 0)));
@@ -668,7 +674,7 @@ fn promotion_choice_preserves_all_legal_options_and_cancel_is_safe() {
         assert_eq!(state.promotion_pending(), None);
     }
     let mut state = State::fixture();
-    *state.promotion_pending_mut() = Some((8, 0));
+    state.board_mut().promotion = Some((8, 0));
     state.go_to(0);
     assert_eq!(state.promotion_pending(), None);
 }
@@ -676,11 +682,11 @@ fn promotion_choice_preserves_all_legal_options_and_cancel_is_safe() {
 fn promotion_dialog_applies_selected_piece() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
-    *rt.state.game_mut() =
+    rt.state.data_mut().game =
         game::parse("[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *")
             .unwrap();
     rt.state.go_to(0);
-    rt.state.variations_mut().clear();
+    rt.state.data_mut().variations.clear();
     rt.state.click_square(8);
     rt.state.click_square(0);
     rt.invalidate();
@@ -699,8 +705,8 @@ fn review_settings_and_analysis_states_work() {
     tap(&mut rt, "dialog-lines/segment2");
     assert_eq!(rt.state.preferences.lines, 3);
     tap(&mut rt, "close");
-    *rt.state.real_result_mut() = None;
-    *rt.state.real_progress_mut() = Some((2, 17));
+    rt.state.data_mut().real_result = None;
+    rt.state.data_mut().real_progress = Some((2, 17));
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.presented("analysis-progress").is_some());
@@ -1110,7 +1116,7 @@ fn workspace_switch_restores_board_variations_and_result_without_losing_other_re
     let second = state.workspace.active.unwrap();
     assert_ne!(first, second);
     state.go_to(3);
-    *state.flipped_mut() = true;
+    state.board_mut().flipped = true;
     state.activate_review(first);
     assert_eq!(state.ply(), 8);
     assert_eq!(state.variations().len(), variations);
@@ -1377,8 +1383,8 @@ fn text_file_drop_accepts_extension_and_rejects_other_formats() {
 fn analysis_glare_only_animates_while_running_and_motion_is_enabled() {
     let mut rt = runtime();
     rt.state.page = Page::Review;
-    *rt.state.real_result_mut() = None;
-    *rt.state.real_progress_mut() = Some((3, 17));
+    rt.state.data_mut().real_result = None;
+    rt.state.data_mut().real_progress = Some((3, 17));
     rt.invalidate();
     rt.frame(0.0);
     assert!(
@@ -1395,7 +1401,7 @@ fn analysis_glare_only_animates_while_running_and_motion_is_enabled() {
     );
 
     rt.state.preferences.reduced_motion = false;
-    *rt.state.real_progress_mut() = None;
+    rt.state.data_mut().real_progress = None;
     rt.invalidate();
     rt.frame(0.0);
     assert!(
@@ -1741,7 +1747,7 @@ fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
     let mut state = State::fixture();
     state.go_to(0);
     state.preferences.lines = 2;
-    let lines = &mut state.real_result_mut().as_mut().unwrap().positions[0].lines;
+    let lines = &mut state.data_mut().real_result.as_mut().unwrap().positions[0].lines;
     lines[0].pv = ["e2e4", "e7e5", "g1f3"]
         .map(|s| s.parse().unwrap())
         .to_vec();
@@ -1749,7 +1755,7 @@ fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
         .map(|s| s.parse().unwrap())
         .to_vec();
     for selected in 0..2 {
-        *state.selected_candidate_mut() = selected;
+        state.data_mut().selected_candidate = selected;
         let preview = state.candidate_previews();
         assert_eq!(preview.len(), 2);
         assert_eq!(preview[1 - selected].moves.len(), 1);
@@ -1762,4 +1768,386 @@ fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
     state.explore_candidate();
     assert_eq!(state.variations().san(0), ["d4", "d5"]);
     assert_eq!(state.variations()[0].cursor, 0);
+}
+
+#[test]
+fn pages_and_switchable_panels_have_stable_identities() {
+    // Pages share one scroll container and panels share one slot, so each
+    // root is keyed: switching never reuses another page's unkeyed children.
+    let mut rt = runtime();
+    let present = |rt: &Runtime<State>, key: &str| {
+        rt.presented(key)
+            .unwrap_or_else(|| panic!("{key} must be keyed and presented"))
+            .0
+    };
+    let contains = |outer: [f32; 4], inner: [f32; 4]| {
+        outer[0] <= inner[0] + 0.5
+            && outer[1] <= inner[1] + 0.5
+            && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+            && inner[1] + inner[3] <= outer[1] + outer[3] + 0.5
+    };
+    present(&rt, "import-page");
+    rt.state.load_fixture();
+    rt.invalidate();
+    rt.frame(0.0);
+    tap(&mut rt, "continue");
+    present(&rt, "configure-page");
+    assert!(rt.presented("import-page").is_none());
+    tap(&mut rt, "history-nav");
+    present(&rt, "history-page");
+    assert!(rt.presented("configure-page").is_none());
+    tap(&mut rt, "settings-nav");
+    present(&rt, "settings-page");
+    present(&rt, "settings-preferences");
+    for (tab, key) in [
+        ("settings-tabs/segment1", "settings-analysis"),
+        ("settings-tabs/segment2", "settings-storage"),
+        ("settings-tabs/segment3", "settings-about"),
+    ] {
+        tap(&mut rt, tab);
+        present(&rt, key);
+    }
+    // The About key is on the tab's root, around the update controls too.
+    let about = present(&rt, "settings-about");
+    let update = present(&rt, "update-check");
+    assert!(contains(about, update), "settings-about keys the whole tab");
+    tap(&mut rt, "play-nav");
+    present(&rt, "play-setup-page");
+    tap(&mut rt, "play-special-modes");
+    present(&rt, "special-modes-page");
+    assert!(rt.presented("play-setup-page").is_none());
+    tap(&mut rt, "play-normal-back");
+    present(&rt, "play-setup-page");
+    tap(&mut rt, "history-nav");
+    tap(&mut rt, "session-1");
+    present(&rt, "review-page");
+    present(&rt, "review-inspector-header");
+    present(&rt, "review-moves");
+    tap(&mut rt, "review-tabs/segment1");
+    present(&rt, "review-analysis");
+    assert!(rt.presented("review-moves").is_none());
+    tap(&mut rt, "review-tabs/segment2");
+    present(&rt, "review-summary");
+    // The empty summary shares the same keyed root.
+    rt.state.data_mut().real_result = None;
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    present(&rt, "review-page");
+    present(&rt, "review-summary");
+}
+
+#[test]
+fn play_page_keeps_its_identity_inside_page_body() {
+    // `page-body` is keyed by the shell on whatever the page returns; the
+    // match page must stay its own keyed child, like `review-page`.
+    let mut rt = runtime();
+    rt.state = fixtures::play_scene(2);
+    rt.state.page = Page::Play;
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let rect = |rt: &Runtime<State>, key: &str| {
+        rt.presented(key)
+            .unwrap_or_else(|| panic!("{key} must be keyed and presented"))
+            .0
+    };
+    let body = rect(&rt, "page-body");
+    let page = rect(&rt, "play-page");
+    assert!(
+        body[0] <= page[0] + 0.5
+            && body[1] <= page[1] + 0.5
+            && page[0] + page[2] <= body[0] + body[2] + 0.5
+            && page[1] + page[3] <= body[1] + body[3] + 0.5,
+        "play-page sits inside page-body: {body:?} / {page:?}"
+    );
+    let path = |rt: &Runtime<State>, key: &str| {
+        rt.elements()
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .map(|e| e.path.clone())
+            .unwrap_or_else(|| panic!("{key} in the element tree"))
+    };
+    let play_path = path(&rt, "play-page");
+    assert!(
+        play_path.contains("page-body/") && play_path.ends_with("play-page"),
+        "play-page is a keyed descendant of page-body: {play_path}"
+    );
+    // Switching matches and pages keeps the same keyed root.
+    let second = rt.state.play.sessions[1].key;
+    rt.state.activate_play(second);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(path(&rt, "play-page"), play_path);
+    tap(&mut rt, "history-nav");
+    assert!(rt.presented("play-page").is_none());
+    present_after_play_nav(&mut rt);
+    assert_eq!(path(&rt, "play-page"), play_path);
+}
+
+fn present_after_play_nav(rt: &mut Runtime<State>) {
+    let key = rt.state.play.sessions[0].key;
+    rt.state.activate_play(key);
+    rt.state.page = Page::Play;
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn rune_pin_and_patches_stay_consistent_and_used() {
+    // Patches Rune applies upstream at this rev that enter EngineRoom's graph.
+    // Moving the pin means checking upstream's `[patch.crates-io]` again.
+    const PIN: &str = "ec8729ef2605a4ad771a85b986cc357e63b79d62";
+    const PATCHES: [&str; 8] = [
+        "accesskit_atspi_common",
+        "accesskit_macos",
+        "accesskit_unix",
+        "accesskit_windows",
+        "naga",
+        "parley_engine",
+        "wgpu-hal",
+        "winit",
+    ];
+    const RUNE: &str = "https://github.com/anomalyco/rune";
+    use std::collections::BTreeSet;
+    use toml::{Table, Value};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |path: &std::path::Path| -> Table {
+        std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+            .parse()
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    };
+    // Every Rune dependency of one table: name -> rev (None when missing).
+    fn rune_deps(table: Option<&Value>) -> Vec<(String, Option<String>)> {
+        table
+            .and_then(Value::as_table)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, spec)| {
+                let spec = spec.as_table()?;
+                (spec.get("git")?.as_str()?.trim_end_matches(".git") == RUNE).then(|| {
+                    let rev = spec.get("rev").and_then(Value::as_str).map(str::to_owned);
+                    (name.clone(), rev)
+                })
+            })
+            .collect()
+    }
+    fn dependency_tables(manifest: &Table) -> Vec<&Value> {
+        const KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+        let targets = manifest
+            .get("target")
+            .and_then(Value::as_table)
+            .into_iter()
+            .flat_map(|targets| targets.values().filter_map(Value::as_table));
+        KINDS
+            .iter()
+            .filter_map(|kind| manifest.get(*kind))
+            .chain(targets.flat_map(|target| KINDS.iter().filter_map(|kind| target.get(*kind))))
+            .collect()
+    }
+    let mut manifests = vec![root.join("Cargo.toml")];
+    for entry in std::fs::read_dir(root.join("crates")).expect("crates directory") {
+        let path = entry.expect("crate entry").path().join("Cargo.toml");
+        if path.is_file() {
+            manifests.push(path);
+        }
+    }
+    let mut users = BTreeSet::new();
+    for path in &manifests {
+        let manifest = read(path);
+        let deps: Vec<_> = dependency_tables(&manifest)
+            .into_iter()
+            .flat_map(|table| rune_deps(Some(table)))
+            .collect();
+        for (name, rev) in &deps {
+            assert_eq!(
+                rev.as_deref(),
+                Some(PIN),
+                "{} pins {name} to the shared Rune rev",
+                path.display()
+            );
+        }
+        let names: BTreeSet<_> = deps.iter().map(|(name, _)| name.as_str()).collect();
+        if !names.is_empty() {
+            assert_eq!(
+                names,
+                BTreeSet::from(["rune", "rune-kit", "rune-theme-opencode"]),
+                "{} uses Rune, rune-kit and rune-theme-opencode together",
+                path.display()
+            );
+            users.insert(path.strip_prefix(root).unwrap().to_owned());
+        }
+    }
+    assert!(
+        users.contains(std::path::Path::new("Cargo.toml"))
+            && users.contains(std::path::Path::new("crates/engineroom-ui/Cargo.toml")),
+        "the app and engineroom-ui depend on Rune: {users:?}"
+    );
+    let manifest = read(&root.join("Cargo.toml"));
+    let patches = rune_deps(
+        manifest
+            .get("patch")
+            .and_then(|patch| patch.get("crates-io")),
+    );
+    for (name, rev) in &patches {
+        assert_eq!(
+            rev.as_deref(),
+            Some(PIN),
+            "patch {name} uses the shared rev"
+        );
+    }
+    let names: BTreeSet<_> = patches.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        BTreeSet::from(PATCHES),
+        "active Rune patches at {PIN}"
+    );
+    let lock = read(&root.join("Cargo.lock"));
+    assert!(
+        lock.get("patch")
+            .and_then(|patch| patch.get("unused"))
+            .is_none(),
+        "a [patch.crates-io] entry is not in the crate graph; drop it or enable its feature"
+    );
+    let source = format!("git+{RUNE}?rev={PIN}#{PIN}");
+    let locked: BTreeSet<_> = lock["package"]
+        .as_array()
+        .expect("locked packages")
+        .iter()
+        .filter(|package| package.get("source").and_then(Value::as_str) == Some(&source))
+        .filter_map(|package| package.get("name")?.as_str())
+        .collect();
+    for name in PATCHES
+        .iter()
+        .chain(&["rune", "rune-kit", "rune-theme-opencode"])
+    {
+        assert!(locked.contains(name), "{name} resolves to Rune at {PIN}");
+    }
+}
+
+#[test]
+fn long_move_list_builds_a_window_and_reveals_the_current_move() {
+    let mut rt = runtime();
+    rt.state = State::fixture_with(&fixtures::long_pgn(480));
+    rt.state.page = Page::Review;
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let cells = |rt: &Runtime<State>| {
+        rt.elements()
+            .iter()
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .and_then(|k| k.strip_prefix("move-"))
+                    .is_some_and(|n| n.parse::<usize>().is_ok())
+            })
+            .count()
+    };
+    assert!(rt.find("move-1").is_some());
+    assert!(cells(&rt) < 200, "480 moves, {} built", cells(&rt));
+    // The keyboard reaches the last move and reveals its row.
+    rt.key(rune::KeyEvent {
+        key: rune::Key::End,
+        mods: Default::default(),
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.ply(), 480);
+    let last = rt.find("move-480").expect("the current move is built");
+    assert!(rt.presented("move-480").is_some(), "{last:?} is on screen");
+    assert!(
+        rt.find("move-1").is_none(),
+        "the start scrolled out of the window"
+    );
+    assert!(cells(&rt) < 200);
+    // Back home: the first move is revealed again.
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Home,
+        mods: Default::default(),
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.ply(), 0);
+    assert!(rt.find("move-1").is_some());
+}
+
+#[test]
+fn move_rows_cover_every_ply_once_around_branches() {
+    let end = State::fixture().game().moves.len();
+    // A branch at the start, after a white move (splitting its row), after a
+    // black move and at the last move.
+    for roots in [vec![0], vec![3], vec![4], vec![end], vec![0, 3, 4, end]] {
+        let mut state = State::fixture();
+        for &root in &roots {
+            state.go_to(root);
+            state.explore_candidate();
+        }
+        let rows = crate::components::review::move_rows(&state);
+        let mut covered = Vec::new();
+        for row in &rows {
+            if let crate::components::review::MoveRow::Line { start, len, .. } = *row {
+                covered.extend(start + 1..=start + len);
+            }
+        }
+        assert_eq!(covered, (1..=end).collect::<Vec<_>>(), "{roots:?}");
+        let mut keys: Vec<_> = rows.iter().map(|row| row.key()).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), rows.len(), "unique row keys for {roots:?}");
+        for i in 0..state.variations().len() {
+            let branch =
+                crate::components::review::MoveRow::Branches(state.variations()[i].root_ply);
+            assert!(rows.contains(&branch), "{roots:?}");
+        }
+        for ply in 1..=end {
+            let key = crate::components::review::move_row_key(&state, ply).expect("row");
+            assert!(key.starts_with("move-row-"));
+        }
+    }
+}
+
+#[test]
+fn entering_a_variation_late_in_a_long_game_reveals_its_move() {
+    let mut rt = runtime();
+    rt.state = State::fixture_with(&fixtures::long_pgn(480));
+    rt.state.page = Page::Review;
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.state.go_to(400);
+    rt.state.explore_candidate();
+    rt.invalidate();
+    // A keyboard step inside the variation runs the reveal from the top of the list.
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Right,
+        mods: Default::default(),
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (i, cursor) = rt
+        .state
+        .data()
+        .visible_variation_cursor()
+        .expect("still inside the variation");
+    let key = format!("variation-{i}-move-{cursor}");
+    let viewport = rt.presented("move-list").expect("move list").0;
+    let cell = rt
+        .presented(&key)
+        .unwrap_or_else(|| panic!("{key} is built"))
+        .0;
+    assert!(
+        cell[1] >= viewport[1] - 1.0 && cell[1] + cell[3] <= viewport[1] + viewport[3] + 1.0,
+        "{key} {cell:?} lies within the move list {viewport:?}"
+    );
 }

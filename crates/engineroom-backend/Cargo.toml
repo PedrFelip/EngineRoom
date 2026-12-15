@@ -13,7 +13,11 @@ tokio = { version = "1", features = ["sync", "macros", "time", "rt", "rt-multi-t
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip"] }
+pgn-reader = "0.29"
+shakmaty = "0.30"
+tempfile = "3"
+
+# shakmaty also lets examples generate a chess-legal PV from the FEN.
 
 [dev-dependencies]
-# Examples generate a chess-legal PV from the FEN instead of echoing a fixed move.
-shakmaty = "0.30"
+engineroom-metrics = { path = "../engineroom-metrics" }

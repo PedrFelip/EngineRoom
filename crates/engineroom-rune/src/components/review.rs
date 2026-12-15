@@ -4,12 +4,13 @@ use crate::{
     layout::Layout,
     state::{FrameAnalysis, LearningSide, Page, ReviewTab, State},
 };
-use rune::{Color, Cursor, Drag, El, Icon, Phase, ScrollSpec, col, el, row};
+use rune::{Color, Cursor, Drag, El, GrowthSpec, Icon, Phase, ScrollSpec, col, el, row};
 use rune_kit::{
     Button, ButtonVariant, Callout, ControlSize, Dialog, IconButton, IconButtonVariant, Kit,
     Progress, SegmentedControl, Switch,
 };
 use shakmaty::Position;
+use std::{borrow::Cow, rc::Rc};
 
 // Primer Octicons, MIT; attribution is bundled in assets/OCTICONS-LICENSE.txt.
 static SIDEBAR_EXPAND: Icon = Icon {
@@ -259,7 +260,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                     .label("Girar tabuleiro")
                     .help("Girar tabuleiro")
                     .shortcut("F")
-                    .on_press(|s: &mut State| *s.flipped_mut() = !s.flipped())
+                    .on_press(|s: &mut State| s.flip_board())
                     .build(k),
                 k,
             )
@@ -275,7 +276,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                     .label("Voltar à partida")
                     .help("Voltar à partida")
                     .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                        *s.selected_square_mut() = None;
+                        s.clear_square_selection();
                         s.go_to(s.ply());
                         crate::reveal_move(s, tx);
                     })
@@ -555,120 +556,260 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
     }
     Some(branches)
 }
-pub(super) fn move_list(s: &State, k: &Kit) -> El {
-    let game = s.displayed_game();
-    let playing = s.page == Page::Play;
-    let cursor = if playing { s.play.cursor() } else { s.ply() };
-    // Transient render data: group once rather than scan every branch for every ply.
-    let mut branches = vec![Vec::new(); game.moves.len() + 1];
-    for (index, variation) in s.variations().iter().enumerate().filter(|_| !playing) {
-        if let Some(group) = branches.get_mut(variation.root_ply) {
-            group.push(index);
+/// Variation indices ordered by root ply in one contiguous buffer, read by a
+/// forward cursor while the move list walks the plies in order. Transient
+/// render data: a game without variations allocates nothing.
+struct Branches {
+    roots: Vec<usize>,
+    indices: Vec<usize>,
+    cursor: usize,
+}
+
+impl Branches {
+    fn new(s: &State, playing: bool) -> Self {
+        let mut pairs: Vec<(usize, usize)> = if playing {
+            Vec::new()
+        } else {
+            s.variations()
+                .iter()
+                .enumerate()
+                .map(|(index, variation)| (variation.root_ply, index))
+                .collect()
+        };
+        pairs.sort_unstable();
+        Self {
+            roots: pairs.iter().map(|&(root, _)| root).collect(),
+            indices: pairs.into_iter().map(|(_, index)| index).collect(),
+            cursor: 0,
         }
     }
-    let mut list = col().key("move-list").w_full().gap(4.0);
-    if let Some(branches) = branches_at(s, k, 0, &branches[0]) {
-        list = list.child(branches);
+
+    fn skip_before(&mut self, ply: usize) {
+        while self.roots.get(self.cursor).is_some_and(|&root| root < ply) {
+            self.cursor += 1;
+        }
+    }
+
+    /// Whether any variation branches at `ply` (plies are visited in order).
+    fn any_at(&mut self, ply: usize) -> bool {
+        self.skip_before(ply);
+        self.roots.get(self.cursor) == Some(&ply)
+    }
+
+    /// The variations rooted at `ply`, consumed.
+    fn take_at(&mut self, ply: usize) -> &[usize] {
+        self.skip_before(ply);
+        let start = self.cursor;
+        while self.roots.get(self.cursor) == Some(&ply) {
+            self.cursor += 1;
+        }
+        &self.indices[start..self.cursor]
+    }
+}
+
+/// One row of the move list: a line of up to two moves, or the variations
+/// branching at a ply. Rows are derived in one pass into one contiguous
+/// buffer; only the rows near the viewport are built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MoveRow {
+    /// The variations rooted at this ply.
+    Branches(usize),
+    /// Moves `start + 1 ..= start + len`; `split` when a branch cut a white
+    /// line after its first move (a spacer keeps the columns aligned).
+    Line {
+        start: usize,
+        len: usize,
+        split: bool,
+    },
+}
+
+impl MoveRow {
+    pub(crate) fn key(self) -> String {
+        match self {
+            Self::Branches(root) => format!("branches-{root}"),
+            Self::Line { start, .. } => format!("move-row-{}", start + 1),
+        }
+    }
+}
+
+/// The move list's rows for the displayed game.
+pub(crate) fn move_rows(s: &State) -> Vec<MoveRow> {
+    let game = s.displayed_game();
+    let playing = s.page == Page::Play;
+    let mut branches = Branches::new(s, playing);
+    let mut rows = Vec::with_capacity(game.moves.len() / 2 + 2);
+    if branches.any_at(0) {
+        branches.take_at(0);
+        rows.push(MoveRow::Branches(0));
     }
     let mut index = 0;
     while index < game.moves.len() {
-        let position = &game.positions()[index];
-        let mut line = row().gap(6.0).center_y().child(
-            ui::mono(
-                format!(
-                    "{}{}",
-                    position.fullmoves(),
-                    if position.turn().is_black() {
-                        "…"
-                    } else {
-                        "."
-                    }
-                ),
-                12.0,
-                k.c.text_muted,
-            )
-            .w(32.0),
-        );
-        if position.turn().is_black() {
-            line = line.child(el().grow(1.0));
-        }
-        for _ in 0..if position.turn().is_black() { 1 } else { 2 } {
+        let start = index;
+        let black = game.positions()[index].turn().is_black();
+        let mut split = false;
+        for _ in 0..if black { 1 } else { 2 } {
             if index >= game.moves.len() {
                 break;
             }
-            let ply = index + 1;
-            let notation = &game.moves[index];
-            let selected = cursor == ply
-                && s.active_variation()
-                    .is_none_or(|i| s.variations()[i].cursor == 0);
-            let mut cell = k
-                .interactive(row())
-                .key(format!("move-{ply}"))
-                .role("button")
-                .focusable(true)
-                .label(format!(
-                    "{}{} {}{}",
-                    position.fullmoves(),
-                    if game.positions()[index].turn().is_black() {
-                        "…"
-                    } else {
-                        "."
-                    },
-                    notation,
-                    if selected { ", lance atual" } else { "" }
-                ))
-                .grow(1.0)
-                .min_w(0.0)
-                .h(36.0)
-                .px(8.0)
-                .gap(5.0)
-                .center_y()
-                .radius(k.radius.md)
-                .fill(if selected {
-                    k.c.bg_accent.alpha(0.25)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .child(
-                    rune::text(notation)
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_base)
-                        .grow(1.0)
-                        .center()
-                        .a11y_hidden(),
-                )
-                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                    s.go_to(ply);
-                    crate::reveal_move(s, tx);
-                });
-            let class = if playing {
-                s.play
-                    .game()
-                    .filter(|g| g.show_feedback)
-                    .and_then(|g| g.training_classification(ply))
-            } else if s.preferences.feedback {
-                s.classification(ply)
-            } else {
-                None
-            };
-            if let Some(class) = class {
-                cell = cell.child(review_feedback::badge(class));
-            }
-            line = line.child(cell);
             index += 1;
-            if !branches[index].is_empty() {
-                if game.positions()[index - 1].turn().is_white() {
-                    line = line.child(el().grow(1.0));
-                }
+            if branches.any_at(index) {
+                split = game.positions()[index - 1].turn().is_white();
                 break;
             }
         }
-        list = list.child(line);
-        if let Some(branches) = branches_at(s, k, index, &branches[index]) {
-            list = list.child(branches);
+        rows.push(MoveRow::Line {
+            start,
+            len: index - start,
+            split,
+        });
+        if branches.any_at(index) {
+            branches.take_at(index);
+            rows.push(MoveRow::Branches(index));
         }
     }
-    list
+    rows
+}
+
+/// Key of the move-list row that shows `ply` on the main line.
+pub(crate) fn move_row_key(s: &State, ply: usize) -> Option<String> {
+    move_rows(s)
+        .into_iter()
+        .find(|row| matches!(*row, MoveRow::Line { start, len, .. } if start < ply && ply <= start + len))
+        .map(MoveRow::key)
+}
+
+/// Estimated height of an unvisited row; measured rows keep their own.
+const MOVE_ROW_HEIGHT: f32 = 40.0;
+
+pub(super) fn move_list(s: &State, k: &Kit) -> El {
+    let rows: Rc<[MoveRow]> = move_rows(s).into();
+    let keys = rows.clone();
+    let kit = Rc::new(k.clone());
+    col()
+        .key("move-list")
+        .w_full()
+        .gap(4.0)
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            rows.len(),
+            MOVE_ROW_HEIGHT,
+            move |_: &State, i| {
+                Cow::Owned(
+                    keys.get(i)
+                        .map_or_else(|| format!("move-row-stale-{i}"), |row| row.key()),
+                )
+            },
+            move |s: &State, i| match rows.get(i) {
+                Some(&MoveRow::Branches(root)) => branch_row(s, &kit, root),
+                Some(&MoveRow::Line { start, len, split }) => move_line(s, &kit, start, len, split),
+                None => el(),
+            },
+        )
+}
+
+fn branch_row(s: &State, k: &Kit, root: usize) -> El {
+    let indices: Vec<usize> = s
+        .variations()
+        .iter()
+        .enumerate()
+        .filter(|(_, variation)| variation.root_ply == root)
+        .map(|(index, _)| index)
+        .collect();
+    branches_at(s, k, root, &indices).unwrap_or_else(el)
+}
+
+fn move_line(s: &State, k: &Kit, start: usize, len: usize, split: bool) -> El {
+    let game = s.displayed_game();
+    let playing = s.page == Page::Play;
+    let cursor = if playing { s.play.cursor() } else { s.ply() };
+    let Some(position) = game.positions().get(start) else {
+        return el();
+    };
+    let mut line = row().gap(6.0).center_y().child(
+        ui::mono(
+            format!(
+                "{}{}",
+                position.fullmoves(),
+                if position.turn().is_black() {
+                    "…"
+                } else {
+                    "."
+                }
+            ),
+            12.0,
+            k.c.text_muted,
+        )
+        .w(32.0),
+    );
+    if position.turn().is_black() {
+        line = line.child(el().grow(1.0));
+    }
+    for index in start..(start + len).min(game.moves.len()) {
+        let position = &game.positions()[index];
+        let ply = index + 1;
+        let notation = &game.moves[index];
+        let selected = cursor == ply
+            && s.active_variation()
+                .is_none_or(|i| s.variations()[i].cursor == 0);
+        let mut cell = k
+            .interactive(row())
+            .key(format!("move-{ply}"))
+            .role("button")
+            .focusable(true)
+            .label(format!(
+                "{}{} {}{}",
+                position.fullmoves(),
+                if game.positions()[index].turn().is_black() {
+                    "…"
+                } else {
+                    "."
+                },
+                notation,
+                if selected { ", lance atual" } else { "" }
+            ))
+            .grow(1.0)
+            .min_w(0.0)
+            .h(36.0)
+            .px(8.0)
+            .gap(5.0)
+            .center_y()
+            .radius(k.radius.md)
+            .fill(if selected {
+                k.c.bg_accent.alpha(0.25)
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(
+                rune::text(notation)
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .center()
+                    .a11y_hidden(),
+            )
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                s.go_to(ply);
+                crate::reveal_move(s, tx);
+            });
+        let class = if playing {
+            s.play
+                .game()
+                .filter(|g| g.show_feedback)
+                .and_then(|g| g.training_classification(ply))
+        } else if s.preferences.feedback {
+            s.classification(ply)
+        } else {
+            None
+        };
+        if let Some(class) = class {
+            cell = cell.child(review_feedback::badge(class));
+        }
+        line = line.child(cell);
+    }
+    if split {
+        line = line.child(el().grow(1.0));
+    }
+    line
 }
 fn moves_panel(s: &State, k: &Kit) -> El {
     let mut content = col().gap(16.0);
@@ -753,11 +894,11 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
         .label("Painéis da revisão")
         .width(None)
         .on_pick(|s: &mut State, i, tx| {
-            *s.review_tab_mut() = match i {
+            s.set_review_tab(match i {
                 0 => ReviewTab::Moves,
                 1 => ReviewTab::Analysis,
                 _ => ReviewTab::Summary,
-            };
+            });
             s.review.playing = false;
             if i == 0 {
                 crate::reveal_move(s, tx);
@@ -766,9 +907,9 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
         .build(k)
         .key("review-tabs");
     let content = match s.review_tab() {
-        ReviewTab::Moves => moves_panel(s, k),
-        ReviewTab::Analysis => review_analysis::view(s, k, frame),
-        ReviewTab::Summary => review_summary::view(s, k),
+        ReviewTab::Moves => moves_panel(s, k).key("review-moves"),
+        ReviewTab::Analysis => review_analysis::view(s, k, frame).key("review-analysis"),
+        ReviewTab::Summary => review_summary::view(s, k).key("review-summary"),
     };
     col()
         .key("review-inspector")
@@ -781,6 +922,7 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
         .fill(k.c.bg_deep)
         .children((!stacked).then(|| {
             row()
+                .key("review-inspector-header")
                 .center_y()
                 .gap(8.0)
                 .min_h(36.0)
@@ -839,13 +981,13 @@ fn toolbar(s: &State, k: &Kit, compact: bool) -> El {
     .label("Área da revisão")
     .width(None)
     .on_pick(|s: &mut State, i, tx| {
-        *s.compact_panel_mut() = i != 0;
+        s.set_compact_panel(i != 0);
         if i != 0 {
-            *s.review_tab_mut() = match i {
+            s.set_review_tab(match i {
                 1 => ReviewTab::Moves,
                 2 => ReviewTab::Analysis,
                 _ => ReviewTab::Summary,
-            };
+            });
         }
         s.review.playing = false;
         if i == 1 {
@@ -923,7 +1065,7 @@ pub(super) fn promotion_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
         .open(s.promotion_pending().is_some())
         .width(440.0)
         .fit()
-        .on_close(|s: &mut State| *s.promotion_pending_mut() = None)
+        .on_close(|s: &mut State| s.cancel_promotion())
         .child(choices.padding(16.0))
         .build(k, layers);
 }
@@ -1029,7 +1171,8 @@ pub fn view(
             })
             .child(board)
     };
-    col()
+    let page = col()
+        .key("review-page")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
@@ -1047,5 +1190,8 @@ pub fn view(
                 .then(|| toolbar(s, k, layout.stacked_review() && s.review_sidebar.is_open())),
         )
         .child(ui::rule(k))
-        .child(body)
+        .child(body);
+    // The caller keys this wrapper `page-body`; the keyed child is the page
+    // root, so switching from another page never reuses its unkeyed children.
+    col().grow(1.0).min_h(0.0).w_full().child(page)
 }

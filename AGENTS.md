@@ -29,6 +29,10 @@ e `bun install --frozen-lockfile && bun run test` em `.github/scripts/`.
   estruturado). Cada ator tem fila própria e limitada (`runtime/queue.rs`):
   filas cheias rejeitam com `Busy` sem bloquear, cancelamentos e fechamentos
   sempre entram, e fechar uma sessão não bloqueia as outras.
+  Cada ator fica em `runtime/actors/`. Adaptadores concretos (SQLite,
+  Stockfish, HTTP) só são expostos por `host::adapters`;
+  `crates/engineroom-backend/tests/architecture.rs` verifica a direção das
+  dependências.
 - `crates/engineroom-sqlite` mantém cache, histórico e migrações idempotentes.
   Preserve consultas de cobertura, tratamento de corrupção e erros de I/O.
 - O aplicativo Rune fica em `crates/engineroom-rune/src`, com manifesto na raiz.
@@ -40,7 +44,10 @@ e `bun install --frozen-lockfile && bun run test` em `.github/scripts/`.
   Chess.com usa HTTP nativo com limites e cancelamento no backend.
 - Rune, rune-kit e rune-theme-opencode usam o mesmo `rev` do `dev` em todos os
   manifestos, mais o bloco `[patch.crates-io]` do manifesto raiz com o mesmo `rev`.
-  Ao atualizar o pin, confira a lista atual de patches no `Cargo.toml` do upstream.
+  Ao atualizar o pin, confira a lista atual de patches no `Cargo.toml` do upstream
+  e inclua só os que entram no grafo: `sctk-adwaita` fica de fora enquanto a
+  feature `wayland-csd-frame` do Rune estiver desligada (o `Cargo.lock` não deve
+  ter `[[patch.unused]]`).
 - O sidecar baixado fica em `binaries/stockfish-<triple>`. Os pacotes o
   colocam ao lado do executável. Não inclua binários baixados no Git.
 - Preserve `LICENSE`, `RUNE-LICENSE.txt` e avisos de terceiros nos pacotes.

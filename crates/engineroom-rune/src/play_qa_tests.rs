@@ -38,7 +38,7 @@ fn closing_parked_play_does_not_clear_review_promotion() {
     state.start_play();
     let key = state.play.active.expect("match");
     state.activate_review(review);
-    *state.game_mut() =
+    state.data_mut().game =
         game::parse("[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *")
             .expect("valid promotion fixture");
     state.go_to(0);
@@ -111,8 +111,8 @@ fn fifteen_background_moves_route_to_their_sessions_without_touching_review_stat
     }
     state.activate_review(review);
     let selected = Some(12);
-    *state.selected_square_mut() = selected;
-    *state.promotion_pending_mut() = Some((8, 0));
+    state.board_mut().selected_square = selected;
+    state.board_mut().promotion = Some((8, 0));
     let review_moves = state.game().moves.clone();
     for (_, request) in requests.iter().rev() {
         state.receive_play_move(*request, Ok("e7e5".into()));

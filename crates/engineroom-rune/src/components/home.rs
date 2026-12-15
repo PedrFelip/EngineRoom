@@ -589,7 +589,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         },
         ImportSource::File => content,
     };
-    ui::page(content, layout.padding(), 800.0)
+    ui::page("import-page", content, layout.padding(), 800.0)
 }
 
 pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
@@ -602,11 +602,11 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
         .width(None)
         .label("Perfil de análise")
         .on_pick(|s: &mut State, index, _| {
-            *s.profile_mut() = match index {
+            s.set_profile(match index {
                 0 => Profile::Fast,
                 1 => Profile::Deep,
                 _ => Profile::Manual,
-            }
+            })
         })
         .build(k)
         .key("profile");
@@ -638,7 +638,7 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
             )
             .width(None)
             .label("Limite por posição")
-            .on_pick(|s: &mut State, index, _| *s.manual_time_mut() = index == 1)
+            .on_pick(|s: &mut State, index, _| s.set_manual_time(index == 1))
             .build(k)
             .key("manual-limit"),
         );
@@ -667,7 +667,7 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
                     s.depth(),
                     (12, 30, "níveis"),
                     |s| (s.depth() as f32 - 12.0) / 18.0,
-                    |s, v| *s.depth_mut() = (12.0 + v * 18.0).round() as usize,
+                    |s, v| s.set_depth((12.0 + v * 18.0).round() as usize),
                     k,
                 ),
                 k,
@@ -689,6 +689,7 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
         ));
     }
     ui::page(
+        "configure-page",
         col()
             .gap(ui::PAGE_GAP)
             .child(steps(true, k))

@@ -68,11 +68,7 @@ impl State {
                     return;
                 }
             };
-            self.workspace.draft = ReviewData {
-                game: parsed,
-                flipped: inherited_flipped,
-                ..ReviewData::default()
-            };
+            self.workspace.draft = ReviewData::draft(parsed, inherited_flipped);
         }
         self.bridge_error = None;
         self.register_review(config.clone());
@@ -101,22 +97,20 @@ impl State {
         self.data().real_result.is_some() && self.workspace.active.is_some()
     }
     pub fn export_busy(&self) -> bool {
-        self.export_pending.is_some()
+        self.export.busy()
     }
     pub fn export_in_progress(&self) -> bool {
-        self.export_busy() && self.export_pending == self.workspace.active
+        self.export_busy() && self.export.pending_key() == self.workspace.active
     }
     pub fn export_outcome(&self) -> Option<&Result<(), String>> {
-        let (key, outcome) = self.export_outcome.as_ref()?;
-        (Some(*key) == self.workspace.active).then_some(outcome)
+        self.export.outcome_for(self.workspace.active)
     }
+    /// Asks where to save the active review's annotated PGN. The native
+    /// dialog stays here; generation and writing run as a backend task.
     pub fn export_pgn(&mut self) {
-        if self.export_busy() {
+        if self.export_busy() || self.bridge.is_none() {
             return;
         }
-        let Some(bridge) = self.bridge.as_ref() else {
-            return;
-        };
         let Some(review) = self.data().real_result.clone() else {
             return;
         };
@@ -128,9 +122,72 @@ impl State {
         else {
             return;
         };
-        self.export_pending = Some(entry.key);
-        self.export_outcome = None;
-        bridge.export_pgn(entry.config.pgn.clone(), review);
+        let key = entry.key;
+        let snapshot = crate::features::export::Snapshot {
+            pgn: entry.config.pgn.clone(),
+            review: Box::new(review),
+        };
+        if self.export.dialog.is_none()
+            && let Some(wake) = &self.startup.wake
+        {
+            let wake = wake.clone();
+            match crate::file_dialog::FileDialog::save_pgn(move || wake()) {
+                Ok(dialog) => self.export.dialog = Some(dialog),
+                Err(error) => {
+                    self.export.begin(key, snapshot);
+                    self.apply_export_pick(Err(crate::file_dialog::DialogError::new(
+                        error.to_string(),
+                    )));
+                    return;
+                }
+            }
+        }
+        let Some(dialog) = &self.export.dialog else {
+            self.export.begin(key, snapshot);
+            self.apply_export_pick(Err(crate::file_dialog::DialogError::new("indisponível")));
+            return;
+        };
+        if let Err(error) = dialog.request() {
+            // A dead worker is recreated by the next attempt.
+            self.export.dialog = None;
+            self.export.begin(key, snapshot);
+            self.apply_export_pick(Err(error));
+            return;
+        }
+        self.export.begin(key, snapshot);
+    }
+    /// A finished save dialog: a chosen path is submitted to the backend.
+    pub(super) fn apply_export_pick(
+        &mut self,
+        result: Result<Option<std::path::PathBuf>, crate::file_dialog::DialogError>,
+    ) {
+        let Some((request_id, path, snapshot)) = self
+            .export
+            .picked(result.map_err(|error| error.to_string()))
+        else {
+            return;
+        };
+        let sent = match &self.bridge {
+            Some(bridge) => bridge.send(Command::ExportPgn {
+                request_id,
+                path,
+                pgn: snapshot.pgn,
+                review: snapshot.review,
+            }),
+            None => Err(BackendError::Closed),
+        };
+        if let Err(error) = sent {
+            self.export.rejected(request_id, error.to_string());
+        }
+    }
+    /// Drops the export owned by a closing review, cancelling its backend
+    /// task if it was already submitted.
+    pub(super) fn forget_export(&mut self, key: u64) {
+        if let Some(request_id) = self.export.forget(key)
+            && let Some(bridge) = &self.bridge
+        {
+            let _ = bridge.send(Command::CancelExport { request_id });
+        }
     }
     pub(super) fn sync_live(&mut self) {
         self.sync_live_with(Bridge::send);
@@ -187,15 +244,15 @@ impl State {
         if self.data().live_key.as_ref() == Some(&key) {
             return;
         }
-        self.data_mut().live_key = Some(key);
-        let request_id = self.data_mut().session.invalidate_live();
         let ready = self.live_ready();
         let live_engine = self.preferences.live_engine;
-        {
-            let data = self.data_mut();
+        let mut request_id = 0;
+        self.workspace.update_live(|data| {
+            data.live_key = Some(key);
+            request_id = data.session.invalidate_live();
             data.live_running = live_engine && ready;
             data.live_error = None;
-        }
+        });
         if let Some(bridge) = &self.bridge {
             if live_engine && ready {
                 let request = LiveRequest {
@@ -217,7 +274,7 @@ impl State {
                     Err(BackendError::Busy(_)) => {
                         // The request never entered the queue. Recompute it for
                         // the current position on the next live synchronization.
-                        self.data_mut().live_key = None;
+                        self.workspace.update_live(|data| data.live_key = None);
                     }
                     Err(error) => self.stop_live_with_error(error.to_string()),
                 }
@@ -233,7 +290,9 @@ impl State {
         }
     }
     pub(super) fn stop_live_with_error(&mut self, error: String) {
-        self.data_mut().stop_live_with_error(error);
+        self.workspace.update_live(|data| {
+            data.stop_live_with_error(error);
+        });
         self.review.playing = false;
     }
 }
@@ -253,7 +312,7 @@ mod tests {
         let mut state = State::fixture();
         state.bridge = Some(bridge);
         state.page = Page::Review;
-        state.session_mut().open("live".into());
+        state.data_mut().session.open("live".into());
         state.preferences.live_engine = true;
         state.review.playing = true;
 
@@ -280,8 +339,18 @@ mod tests {
         let rejected_id = rejected_id.expect("rejected request");
         let accepted_id = accepted_id.expect("retried request");
         assert!(accepted_id > rejected_id);
-        assert!(!state.session_mut().accepts("live", 1, Some(rejected_id)));
-        assert!(state.session_mut().accepts("live", 2, Some(accepted_id)));
+        assert!(
+            !state
+                .data_mut()
+                .session
+                .accepts("live", 1, Some(rejected_id))
+        );
+        assert!(
+            state
+                .data_mut()
+                .session
+                .accepts("live", 2, Some(accepted_id))
+        );
 
         state.sync_live_with(|_, _| panic!("accepted request must not be duplicated"));
     }

@@ -5,51 +5,35 @@ use rune::TextEdit;
 
 /// Rune edits through &mut TextEdit, including paste, undo and replacement.
 /// Any `&mut` access bumps `revision` — selection-only changes included —
-/// so the checkpoint signature uses a cached hash of the text keyed by that
-/// revision: a bump with unchanged text rehashes once and yields the same
-/// signature (no spurious checkpoint), while idle polls never read the
-/// draft's bytes.
-pub struct DraftPgn {
+/// so idle checkpoints can skip the text entirely.
+pub struct DraftEdit {
     edit: TextEdit,
     revision: u64,
-    resolved: std::cell::Cell<Option<(u64, u64)>>,
 }
 
-impl Default for DraftPgn {
+impl Default for DraftEdit {
     fn default() -> Self {
         Self {
             edit: TextEdit::new(""),
             revision: 0,
-            resolved: std::cell::Cell::new(None),
         }
     }
 }
 
-impl DraftPgn {
-    /// Hash of the current text, recomputed only after a revision bump.
-    pub(crate) fn signature_hash(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        if let Some((revision, hash)) = self.resolved.get()
-            && revision == self.revision
-        {
-            return hash;
-        }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.edit.text.hash(&mut hasher);
-        let hash = hasher.finish();
-        self.resolved.set(Some((self.revision, hash)));
-        hash
+impl DraftEdit {
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 }
 
-impl std::ops::Deref for DraftPgn {
+impl std::ops::Deref for DraftEdit {
     type Target = TextEdit;
     fn deref(&self) -> &TextEdit {
         &self.edit
     }
 }
 
-impl std::ops::DerefMut for DraftPgn {
+impl std::ops::DerefMut for DraftEdit {
     fn deref_mut(&mut self) -> &mut TextEdit {
         self.revision = self.revision.wrapping_add(1);
         &mut self.edit
@@ -85,9 +69,10 @@ impl FileImport {
 
 /// Paginated Chess.com archive browser. Only a bounded window of games is
 /// kept; the cursor always continues after the last game the backend read.
+#[derive(Default)]
 pub struct ChessComImport {
-    pub username: TextEdit,
-    pub filter: TextEdit,
+    pub username: DraftEdit,
+    pub filter: DraftEdit,
     pub loading: bool,
     pub searched: bool,
     /// Games dropped from the front of the window so far.
@@ -100,26 +85,6 @@ pub struct ChessComImport {
     pub skipped: Option<String>,
     pub(crate) selected_key: Option<String>,
     pub(crate) request: u64,
-}
-
-impl Default for ChessComImport {
-    fn default() -> Self {
-        Self {
-            username: TextEdit::new(""),
-            filter: TextEdit::new(""),
-            loading: false,
-            searched: false,
-            offset: 0,
-            games: Vec::new(),
-            selected: None,
-            speed: 0,
-            cursor: None,
-            warning: None,
-            skipped: None,
-            selected_key: None,
-            request: 0,
-        }
-    }
 }
 
 /// Maximum games held at once, bounding PGN memory and Rune rows.
@@ -228,7 +193,7 @@ fn game_key(game: &RemoteGame) -> String {
 /// Everything on the Home import panel.
 #[derive(Default)]
 pub struct ImportState {
-    pub pgn: DraftPgn,
+    pub pgn: DraftEdit,
     pub source: ImportSource,
     pub error: Option<String>,
     pub file: FileImport,

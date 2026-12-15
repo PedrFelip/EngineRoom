@@ -3,12 +3,38 @@ use engineroom_application::review::{
     engine::{Cancellation, EngineFactory, EnginePort, Task},
     types::{Result, ReviewError, ReviewErrorCode},
 };
-use std::{path::PathBuf, process::Stdio, sync::Arc};
+use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::{OwnedSemaphorePermit, Semaphore},
 };
+
+/// Prazo do `wait()` no encerramento explícito: ao estourar, o processo já
+/// recebeu `start_kill` e um reaper destacado retém o permit até colhê-lo.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+/// Intervalo de polling do reaper destacado.
+const REAP_INTERVAL: Duration = Duration::from_millis(10);
+
+/// Colhe um processo que já recebeu `start_kill` numa thread do SO e só
+/// então libera o permit. Uma thread, e não uma tarefa Tokio, porque o
+/// encerramento do runtime descartaria a tarefa e com ela o permit antes
+/// de o processo ser colhido; quem chama nunca bloqueia.
+fn reap_detached(mut child: Child, permit: Option<Arc<OwnedSemaphorePermit>>) {
+    let spawned = std::thread::Builder::new()
+        .name("engine-reaper".into())
+        .spawn(move || {
+            while matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(REAP_INTERVAL);
+            }
+            drop(permit);
+        });
+    if let Err(error) = spawned {
+        // Sem thread não há como aguardar; o processo já recebeu SIGKILL
+        // e o `kill_on_drop` é o backstop.
+        eprintln!("não foi possível iniciar o reaper do motor: {error}");
+    }
+}
 
 /// Factory bound to a shell-resolved executable path and one shared lease.
 #[derive(Clone)]
@@ -113,6 +139,9 @@ fn spawn(path: &PathBuf, permit: Arc<OwnedSemaphorePermit>) -> Result<NativeEngi
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        // Backstop: se o `Child` for descartado sem `wait`, o Tokio mata
+        // o processo em vez de deixá-lo órfão.
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -155,11 +184,11 @@ impl Drop for NativeEngine {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
             let permit = self.permit.take();
-            tokio::spawn(async move {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-                drop(permit);
-            });
+            // Mata síncrono e imediatamente: um `tokio::spawn` destacado
+            // pode nunca rodar se o runtime estiver caindo (processo
+            // órfão) ou entrar em panic sem runtime.
+            let _ = child.start_kill();
+            reap_detached(child, permit);
         }
     }
 }
@@ -198,12 +227,22 @@ impl EnginePort for NativeEngine {
         Box::pin(async move {
             if let Some(mut child) = self.child.take() {
                 let permit = self.permit.take();
-                let _ = tokio::spawn(async move {
-                    let _ = child.start_kill();
-                    let _ = child.wait().await;
-                    drop(permit);
-                })
-                .await;
+                let _ = child.start_kill();
+                match tokio::time::timeout(SHUTDOWN_WAIT, child.wait()).await {
+                    // Processo colhido: só agora o permit é liberado.
+                    Ok(_) => drop(permit),
+                    Err(_) => {
+                        // O prazo estourou apesar do kill: registra e
+                        // mantém child + permit num reaper destacado até
+                        // o processo ser colhido. O lease nunca é
+                        // liberado antes disso.
+                        eprintln!(
+                            "teardown do motor excedeu {SHUTDOWN_WAIT:?}; \
+                             o reaper aguarda a coleta do processo"
+                        );
+                        reap_detached(child, permit);
+                    }
+                }
             }
             self.permit.take();
         })

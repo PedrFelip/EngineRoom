@@ -1,4 +1,9 @@
-//! Turns a finished review into a new PGN with annotations for mistakes and blunders.
+//! Turns a finished review into a new PGN with annotations for mistakes and
+//! blunders, and writes it atomically.
+//!
+//! Generation and persistence belong to the backend; hosts only pick the
+//! destination (for example, with a native save dialog) and submit
+//! [`Command::ExportPgn`](crate::runtime::Command::ExportPgn).
 
 use std::{
     collections::BTreeMap,
@@ -8,7 +13,7 @@ use std::{
     path::Path,
 };
 
-use engineroom_backend::review::{
+use crate::review::{
     core,
     types::{Classification, PlayedMove, PositionAnalysis, ReviewResult},
 };
@@ -48,8 +53,48 @@ impl Visitor for Tags {
     }
 }
 
-pub fn annotated_pgn(source: &str, review: &ReviewResult) -> Result<String, String> {
-    let game = core::extract(source).map_err(|error| error.to_string())?;
+/// Structured failure of a PGN export, kept typed until presentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportError {
+    /// The source PGN could not be parsed.
+    InvalidPgn(String),
+    /// The review does not belong to the exported game.
+    ReviewMismatch,
+    /// Writing the destination failed.
+    Io {
+        kind: io::ErrorKind,
+        message: String,
+    },
+}
+
+impl std::fmt::Display for ExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidPgn(message) => write!(f, "PGN inválido: {message}"),
+            Self::ReviewMismatch => f.write_str("A análise não corresponde à partida."),
+            Self::Io { message, .. } => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ExportError {}
+
+impl From<io::Error> for ExportError {
+    fn from(error: io::Error) -> Self {
+        Self::Io {
+            kind: error.kind(),
+            message: error.to_string(),
+        }
+    }
+}
+
+/// Builds the annotated PGN of `source` from its finished `review`.
+///
+/// # Errors
+/// [`ExportError::InvalidPgn`] when `source` cannot be parsed and
+/// [`ExportError::ReviewMismatch`] when the review is for another game.
+pub fn annotated_pgn(source: &str, review: &ReviewResult) -> Result<String, ExportError> {
+    let game = core::extract(source).map_err(|error| ExportError::InvalidPgn(error.to_string()))?;
     if review.moves.len() != game.moves.len()
         || review
             .moves
@@ -61,13 +106,13 @@ pub fn annotated_pgn(source: &str, review: &ReviewResult) -> Result<String, Stri
                     || reviewed.played.fen_before != played.fen_before
             })
     {
-        return Err("A análise não corresponde à partida.".into());
+        return Err(ExportError::ReviewMismatch);
     }
 
     let positions: BTreeMap<_, _> = review.positions.iter().map(|p| (p.ply, p)).collect();
     let mut tags = Reader::new(source.as_bytes())
         .read_game(&mut Tags)
-        .map_err(|error| error.to_string())?
+        .map_err(|error| ExportError::InvalidPgn(error.to_string()))?
         .unwrap_or_default();
     let result = match game.meta.result.as_str() {
         "1-0" | "0-1" | "1/2-1/2" => game.meta.result.as_str(),
@@ -105,15 +150,39 @@ pub fn annotated_pgn(source: &str, review: &ReviewResult) -> Result<String, Stri
     Ok(pgn)
 }
 
-pub fn save_pgn(path: &Path, pgn: &str) -> io::Result<()> {
+/// Writes `pgn` to `path` through a temporary file in the same directory,
+/// so a failed or interrupted export never leaves a partial file behind.
+///
+/// # Errors
+/// [`ExportError::Io`] when the temporary file cannot be written or moved.
+pub fn save_pgn(path: &Path, pgn: &str) -> Result<(), ExportError> {
+    save_pgn_unless(path, pgn, || false).map(|_| ())
+}
+
+/// Like [`save_pgn`], but checks `cancelled` after the temporary file is
+/// written and synced, right before it replaces `path`. Returns `false`
+/// when cancelled: the temporary file is removed and `path` is untouched.
+///
+/// # Errors
+/// [`ExportError::Io`] when the temporary file cannot be written or moved.
+pub fn save_pgn_unless(
+    path: &Path,
+    pgn: &str,
+    cancelled: impl FnOnce() -> bool,
+) -> Result<bool, ExportError> {
     let directory = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.write_all(pgn.as_bytes())?;
-    file.persist(path)?;
-    Ok(())
+    file.as_file().sync_all()?;
+    if cancelled() {
+        return Ok(false);
+    }
+    file.persist(path)
+        .map_err(|error| ExportError::from(error.error))?;
+    Ok(true)
 }
 
 fn annotation(classification: Classification) -> Option<(u8, &'static str)> {
@@ -168,7 +237,7 @@ fn write_tag(pgn: &mut String, name: &str, value: &str) {
 
 #[cfg(test)]
 mod tests {
-    use engineroom_backend::review::types::RawPosition;
+    use crate::review::types::RawPosition;
 
     use super::*;
 
@@ -204,12 +273,30 @@ mod tests {
         assert!(exported.contains("[WhiteElo \"1800\"]"));
         assert!(exported.contains("7... d5 $4 {Erro grave.} (7... e5 8. Nf3)"));
         assert_eq!(core::extract(&exported).unwrap().fens, game.fens);
-        assert!(annotated_pgn("1. d4 d5 *", &review).is_err());
+        assert_eq!(
+            annotated_pgn("1. d4 d5 *", &review),
+            Err(ExportError::ReviewMismatch)
+        );
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("review.pgn");
         std::fs::write(&path, "old export").unwrap();
         save_pgn(&path, &exported).unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), exported);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), exported);
+
+        assert_eq!(save_pgn_unless(&path, "*\n", || true), Ok(false));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), exported);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn save_failure_is_structured_and_leaves_no_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing").join("review.pgn");
+        let Err(ExportError::Io { kind, .. }) = save_pgn(&path, "*\n") else {
+            panic!("expected an I/O error");
+        };
+        assert_eq!(kind, io::ErrorKind::NotFound);
+        assert!(!path.exists());
     }
 }
