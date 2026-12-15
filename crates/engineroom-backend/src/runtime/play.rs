@@ -5,12 +5,9 @@
 //! them hold the shared engine lease through the injected factory, are
 //! cancelled first on shutdown and awaited up to
 //! [`ENGINE_SHUTDOWN_GRACE`](super::ENGINE_SHUTDOWN_GRACE).
-//!
-//! Play jobs receive a factory that parks their engine between requests
-//! ([`Standby`](crate::review::standby::Standby)); shutting a port down
-//! hands the process back instead of terminating it.
 use super::{BackendError, BackendHandle, DataEvent, TaskKind, probe, tasks::Spawned};
 use crate::review::engine::{Cancellation, EngineFactory};
+use engineroom_application::play::{self, AidPosition, Opponent};
 use std::{future::Future, sync::Arc};
 
 impl BackendHandle {
@@ -18,69 +15,64 @@ impl BackendHandle {
         self.inner.play_tasks.cancel(&request);
     }
 
-    /// Runs a play move job under `request`, deduplicating concurrent
-    /// requests with the same ID.
-    ///
-    /// `job` receives the shared engine factory and a cancellation token
-    /// and returns the move future. The result is published unless the
-    /// job was cancelled. `job` must only construct the future; it must
-    /// not block. Ignored after shutdown began.
-    pub fn spawn_play_move<F, Fut>(&self, request: u64, job: F)
-    where
-        F: FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<String, BackendError>> + Send + 'static,
-    {
-        self.spawn_play(request, TaskKind::Play, job, move |result| {
-            DataEvent::PlayMove(request, result)
-        });
+    pub(super) fn start_move(
+        &self,
+        request: u64,
+        opponent: Opponent,
+        moves: Vec<shakmaty::Move>,
+    ) -> Result<(), BackendError> {
+        self.spawn_play(
+            request,
+            TaskKind::Play,
+            move |factory, cancel| async move {
+                play::opponent_move(factory.as_ref(), &cancel, opponent, &moves).await
+            },
+            DataEvent::PlayMove,
+        )
     }
 
-    /// Runs a training-aid evaluation job under `request`, deduplicating
-    /// concurrent requests with the same ID.
-    ///
-    /// See [`BackendHandle::spawn_play_move`] for the job contract.
-    pub fn spawn_play_aid<F, Fut>(&self, request: u64, job: F)
-    where
-        F: FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<Vec<(usize, i32)>, BackendError>> + Send + 'static,
-    {
-        self.spawn_play(request, TaskKind::Aid, job, move |result| {
-            DataEvent::PlayAid(request, result)
-        });
+    pub(super) fn start_aid(
+        &self,
+        request: u64,
+        positions: Vec<(usize, AidPosition)>,
+    ) -> Result<(), BackendError> {
+        self.spawn_play(
+            request,
+            TaskKind::Aid,
+            move |factory, cancel| async move {
+                play::evaluate_aids(factory.as_ref(), &cancel, positions).await
+            },
+            DataEvent::PlayAid,
+        )
     }
 
-    fn spawn_play<F, Fut, T>(
+    fn spawn_play<T: Send + 'static, Fut>(
         &self,
         request: u64,
         kind: TaskKind,
-        job: F,
-        publish: impl Fn(Result<T, BackendError>) -> DataEvent + Send + Sync + 'static,
-    ) where
-        F: FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<T, BackendError>> + Send + 'static,
-        T: Send + 'static,
+        job: impl FnOnce(Arc<dyn EngineFactory>, Cancellation) -> Fut + Send + 'static,
+        event: fn(u64, Result<T, BackendError>) -> DataEvent,
+    ) -> Result<(), BackendError>
+    where
+        Fut: Future<Output = crate::review::types::Result<T>> + Send + 'static,
     {
-        let publish = Arc::new(publish);
-        let failure_inner = self.inner.clone();
-        let failure_publish = publish.clone();
-        let make_inner = self.inner.clone();
-        self.inner.play_tasks.spawn_tracked(
+        let inner = self.inner.clone();
+        let failure_inner = inner.clone();
+        match self.inner.play_tasks.spawn_tracked(
             &self.inner.runtime,
             request,
             kind,
             move |cancel| async move {
-                let gate = cancel.clone();
-                let result = job(make_inner.play_factory.clone(), cancel).await;
-                if gate.check().is_ok() {
-                    // Um panic do job nunca chega aqui: o supervisor do
-                    // registro publica `TaskFailed` em seu lugar.
-                    make_inner.data(publish(result));
+                let result = job(inner.play_factory.clone(), cancel.clone()).await;
+                if cancel.check().is_ok() {
+                    inner.data(event(request, result.map_err(BackendError::Review)));
                 }
             },
-            move |error| {
-                failure_inner.data(failure_publish(Err(error)));
-            },
-        );
+            move |error| failure_inner.data(event(request, Err(error))),
+        ) {
+            (Spawned::Started | Spawned::Duplicate, _) => Ok(()),
+            (Spawned::Closed, _) => Err(BackendError::Closed),
+        }
     }
 
     /// Starts an engine probe unless one is already in flight.

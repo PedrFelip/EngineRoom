@@ -10,6 +10,7 @@ use crate::{
     play::{Match, PlaySession, Side},
     session_style::SessionKey,
 };
+use engineroom_backend::runtime::BackendHandle;
 use shakmaty::Color;
 impl State {
     pub fn start_play(&mut self) {
@@ -87,11 +88,17 @@ impl State {
     }
     // Request identity belongs to the match, never to the visible page.
     #[cfg(test)]
-    pub(super) fn queue_play(&mut self, key: u64) -> Option<(u64, crate::play::Opponent, String)> {
+    pub(super) fn queue_play(
+        &mut self,
+        key: u64,
+    ) -> Option<(u64, crate::play::Opponent, Vec<shakmaty::Move>)> {
         let index = self.play.session_index(key)?;
         self.queue_play_at(index)
     }
-    fn queue_play_at(&mut self, index: usize) -> Option<(u64, crate::play::Opponent, String)> {
+    fn queue_play_at(
+        &mut self,
+        index: usize,
+    ) -> Option<(u64, crate::play::Opponent, Vec<shakmaty::Move>)> {
         if !self.play.sessions.get(index)?.awaits_engine() {
             return None;
         }
@@ -99,19 +106,17 @@ impl State {
         self.play.sessions.update(index, |entry| {
             entry.request = Some(request);
             (
-                Some((
-                    request,
-                    entry.game.opponent(),
-                    entry.game.position_command(),
-                )),
+                Some((request, entry.game.opponent(), entry.game.moves.clone())),
                 false,
             )
         })
     }
     pub(super) fn sync_play(&mut self) {
-        if self.bridge.is_none() {
-            return;
+        if let Some(bridge) = &self.bridge {
+            self.submit_play(&bridge.handle());
         }
+    }
+    fn submit_play(&mut self, backend: &BackendHandle) {
         if self
             .play
             .sessions
@@ -121,13 +126,21 @@ impl State {
             self.cancel_play_aids();
         }
         for index in 0..self.play.sessions.len() {
-            if let Some((request, rating, position)) = self.queue_play_at(index)
-                && let Some(bridge) = &self.bridge
+            if let Some((request, opponent, moves)) = self.queue_play_at(index)
+                && let Err(error) = backend.send(crate::bridge::Command::PlayMove {
+                    request,
+                    opponent,
+                    moves,
+                })
             {
-                bridge.play_opponent_move(request, rating, position);
+                // All matches must be queued before scheduling aids below.
+                self.play.sessions.update(index, |entry| {
+                    entry.apply_engine_reply(Err(error.to_string()));
+                    ((), false)
+                });
             }
         }
-        self.sync_play_aids();
+        self.submit_play_aid(backend);
     }
     pub(super) fn receive_play_move(&mut self, request: u64, result: Result<String, String>) {
         let visible = self.page == Page::Play;
@@ -164,6 +177,11 @@ impl State {
         }
     }
     pub(super) fn sync_play_aids(&mut self) {
+        if let Some(bridge) = &self.bridge {
+            self.submit_play_aid(&bridge.handle());
+        }
+    }
+    fn submit_play_aid(&mut self, backend: &BackendHandle) {
         if self.page != Page::Play
             || self.play.active.is_none()
             || self
@@ -174,9 +192,6 @@ impl State {
         {
             return;
         }
-        let Some(bridge) = &self.bridge else {
-            return;
-        };
         let Some(entry) = self.play.current() else {
             return;
         };
@@ -201,7 +216,12 @@ impl State {
                 ((), false)
             });
         }
-        bridge.play_aid(request, vec![position]);
+        if let Err(error) = backend.send(crate::bridge::Command::PlayAid {
+            request,
+            positions: vec![position],
+        }) {
+            self.receive_play_aid(request, Err(error.to_string()));
+        }
     }
     pub(super) fn receive_play_aid(
         &mut self,
@@ -270,6 +290,35 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closed_backend_clears_pending_moves_and_aids_without_retrying() {
+        use crate::bridge::{
+            BackendError,
+            tests::{MemoryRepo, NoEngine, bridge},
+        };
+        use std::sync::Arc;
+        let (owner, _wake) = bridge(Arc::new(NoEngine), Arc::new(MemoryRepo::default()));
+        let handle = owner.handle();
+        drop(owner);
+        let mut state = State::default();
+        state.play.side = Side::Black;
+        state.start_play();
+        state.play.side = Side::White;
+        state.play.show_eval = true;
+        state.start_play();
+        state.submit_play(&handle);
+        let closed = BackendError::Closed.to_string();
+        let background = &state.play.sessions[0];
+        assert_eq!(background.request, None);
+        assert_eq!(background.error.as_deref(), Some(closed.as_str()));
+        let active = state.play.current().unwrap();
+        assert_eq!(active.game.aid_request, None);
+        assert_eq!(active.game.aid_error.as_deref(), Some(closed.as_str()));
+        let last = state.play.request;
+        state.submit_play(&handle);
+        assert_eq!(state.play.request, last);
+    }
+
     #[test]
     fn human_moves_cannot_change_review_or_play_out_of_turn() {
         let mut state = State::default();

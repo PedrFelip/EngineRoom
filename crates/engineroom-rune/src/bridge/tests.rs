@@ -179,7 +179,7 @@ fn data_bridge(db: PathBuf) -> (Bridge, Arc<SqliteRepository>, mpsc::Receiver<()
     data_bridge_with_engine(db, Arc::new(NoEngine))
 }
 
-fn next_data(bridge: &Bridge, wake: &mpsc::Receiver<()>) -> DataEvent {
+pub(super) fn next_data(bridge: &Bridge, wake: &mpsc::Receiver<()>) -> DataEvent {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let mut seen = Seen::default();
@@ -1772,7 +1772,7 @@ fn real_stockfish_drop_bridge_under_load_leaves_no_live_stockfish_children() {
             })
             .expect("open review sob carga");
     }
-    bridge.play_move(77, 1500, "position startpos".into());
+    bridge.play_move(77, 1500);
 
     // Evidência em /proc de ao menos um Stockfish novo antes do drop:
     // sem ela, um drop rápido poderia nem ter tido carga alguma.

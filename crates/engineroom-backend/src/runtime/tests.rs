@@ -987,15 +987,45 @@ fn file_queue_reads_and_reports_missing_files() {
     assert!(matches!(seen.files[1], Err(BackendError::File(_))));
 }
 
+fn play_move(request: u64) -> Command {
+    Command::PlayMove {
+        request,
+        opponent: crate::play::Opponent::Draw,
+        moves: vec![],
+    }
+}
+
+fn play_aid(request: u64) -> Command {
+    Command::PlayAid {
+        request,
+        positions: vec![(
+            0,
+            crate::play::AidPosition::Fen(core::fen(&shakmaty::Chess::default())),
+        )],
+    }
+}
+
 #[test]
 fn play_jobs_publish_unless_cancelled_and_drop_awaits_them() {
-    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let (started, rx) = mpsc::channel();
+    let stopped = Arc::new(AtomicUsize::new(0));
+    let (backend, wake) = make_backend(
+        Arc::new(WaitingProbe {
+            started,
+            stopped: stopped.clone(),
+        }),
+        None,
+    );
     let mut seen = Seen::default();
-    backend.spawn_play_move(1, |_factory, _cancel| async move { Ok("e2e4".to_string()) });
-    backend.spawn_play_move(2, |_factory, cancel| async move {
-        cancel.cancelled().await;
-        Ok("d2d4".to_string())
-    });
+    backend
+        .send(Command::PlayAid {
+            request: 1,
+            positions: vec![(3, crate::play::AidPosition::DecidedDraw)],
+        })
+        .unwrap();
+    backend.send(play_move(2)).unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    backend.send(play_aid(2)).unwrap();
     backend.send(Command::CancelPlay(2)).expect("cancel play");
     wait_for(
         &wake,
@@ -1004,9 +1034,9 @@ fn play_jobs_publish_unless_cancelled_and_drop_awaits_them() {
         |s| {
             s.data
                 .iter()
-                .any(|e| matches!(e, DataEvent::PlayMove(1, Ok(m)) if m == "e2e4"))
+                .any(|e| matches!(e, DataEvent::PlayAid(1, Ok(scores)) if scores == &[(3,0)]))
         },
-        "uncancelled move",
+        "uncancelled aid",
     );
     // Observe all publications, including those in the first drain. The
     // supervisor removes the cancelled job once it has finished.
@@ -1020,29 +1050,24 @@ fn play_jobs_publish_unless_cancelled_and_drop_awaits_them() {
         !seen
             .data
             .iter()
-            .any(|e| matches!(e, DataEvent::PlayMove(2, _))),
-        "cancelled play job must not publish"
+            .any(|e| matches!(e, DataEvent::PlayMove(2, _) | DataEvent::PlayAid(2, _))),
+        "neither the cancelled move nor its duplicate aid may publish"
     );
 
-    let stopped = Arc::new(AtomicUsize::new(0));
-    let stopped_job = stopped.clone();
-    backend.spawn_play_aid(3, move |_factory, cancel| async move {
-        cancel.cancelled().await;
-        stopped_job.fetch_add(1, Ordering::SeqCst);
-        Ok(Vec::new())
-    });
+    assert_eq!(stopped.load(Ordering::SeqCst), 1);
+    backend.send(play_aid(3)).unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
     let handle = backend.handle();
     drop(backend);
     assert_eq!(
         stopped.load(Ordering::SeqCst),
-        1,
+        2,
         "drop must cancel and await the in-flight play job"
     );
-    handle.spawn_play_move(4, |_factory, _cancel| async move { Ok("e2e4".into()) });
-    assert!(
-        handle.inner.play_tasks.is_closed(),
-        "no job starts after shutdown"
-    );
+    assert!(matches!(
+        handle.send(play_move(4)),
+        Err(BackendError::Closed)
+    ));
 }
 
 #[test]
@@ -1194,16 +1219,10 @@ fn export_event(
 
 #[test]
 fn panicking_play_jobs_publish_task_failed() {
-    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let (backend, wake) = make_backend(Arc::new(PanickingFactory), None);
     let mut seen = Seen::default();
-    backend.spawn_play_move(
-        10,
-        |_factory, _cancel| async move { panic!("boom no lance") },
-    );
-    backend.spawn_play_aid(
-        11,
-        |_factory, _cancel| async move { panic!("boom no auxílio") },
-    );
+    backend.send(play_move(10)).unwrap();
+    backend.send(play_aid(11)).unwrap();
     wait_for(
         &wake,
         &backend,
@@ -1568,25 +1587,9 @@ fn drop_under_load_finishes_bounded_and_shuts_down_every_port() {
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    // Partidas em andamento aguardando cancelamento. A segunda pode
-    // reutilizar o motor que a primeira deixou estacionado.
-    let played = Arc::new(AtomicUsize::new(0));
-    let move_played = played.clone();
-    backend.spawn_play_move(20, |factory, cancel| async move {
-        let mut port = factory.acquire(&cancel).await?;
-        port.shutdown().await;
-        move_played.fetch_add(1, Ordering::SeqCst);
-        cancel.cancelled().await;
-        Ok("e2e4".to_string())
-    });
-    let aid_played = played.clone();
-    backend.spawn_play_aid(21, |factory, cancel| async move {
-        let mut port = factory.acquire(&cancel).await?;
-        port.shutdown().await;
-        aid_played.fetch_add(1, Ordering::SeqCst);
-        cancel.cancelled().await;
-        Ok(Vec::new())
-    });
+    // Partidas em andamento aguardando cancelamento.
+    backend.send(play_move(20)).unwrap();
+    backend.send(play_aid(21)).unwrap();
     // Exportação em andamento, bloqueada no gate cooperativo.
     let export_path = temp_pgn_path("load");
     backend
@@ -1596,7 +1599,7 @@ fn drop_under_load_finishes_bounded_and_shuts_down_every_port() {
 
     // Os jobs de partida adquirem a porta de forma assíncrona.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while played.load(Ordering::SeqCst) < 2 {
+    while factory.acquired.load(Ordering::SeqCst) < 5 {
         assert!(Instant::now() < deadline, "play jobs never acquired a port");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1639,8 +1642,20 @@ fn drop_with_stuck_blocking_export_respects_the_grace_deadline() {
 
 #[test]
 fn drop_bounds_an_engine_job_that_ignores_cancellation() {
-    let (backend, _wake) = make_backend(Arc::new(NoEngine), None);
-    backend.spawn_play_move(1, |_factory, _cancel| std::future::pending());
+    struct StuckFactory(mpsc::Sender<()>);
+    impl EngineFactory for StuckFactory {
+        fn acquire<'a>(&'a self, _: &'a Cancellation) -> Task<'a, Result<Box<dyn EnginePort>>> {
+            self.0.send(()).unwrap();
+            Box::pin(std::future::pending())
+        }
+    }
+    let (started, acquired) = mpsc::channel();
+    let (backend, _wake) = make_backend(Arc::new(StuckFactory(started)), None);
+    backend.send(play_move(1)).unwrap();
+    // Cancellation before acquisition would bypass the uncooperative factory.
+    acquired
+        .recv_timeout(Duration::from_secs(5))
+        .expect("acquisition started");
     let started = std::time::Instant::now();
     drop(backend);
     let elapsed = started.elapsed();

@@ -56,6 +56,18 @@ pub enum Command {
     ClearHistory,
     /// Starts the engine probe unless one is already running.
     StartProbe,
+    /// Plays from the initial board with the full move history. Moves and aids
+    /// share one request ID space. Duplicate in-flight IDs are ignored.
+    PlayMove {
+        request: u64,
+        opponent: crate::play::Opponent,
+        moves: Vec<shakmaty::Move>,
+    },
+    /// Scores the requested plies from White's perspective.
+    PlayAid {
+        request: u64,
+        positions: Vec<(usize, crate::play::AidPosition)>,
+    },
     /// Cancels the play job registered under this request ID.
     CancelPlay(u64),
     /// Generates the annotated PGN of `review` and writes it to `path` on
@@ -230,8 +242,6 @@ pub enum BackendError {
     Review(ReviewError),
     /// The file could not be read.
     File(String),
-    /// Failure reported by a host-supplied job (for example, play jobs).
-    Job(String),
     /// A PGN export failed while generating or writing the file.
     Export(ExportError),
     /// The operation was cancelled before producing a result.
@@ -249,7 +259,7 @@ impl std::fmt::Display for BackendError {
             Self::Unavailable(Service::Storage) => f.write_str("Armazenamento indisponível"),
             Self::SessionExists => f.write_str("Uma sessão com este identificador já está aberta."),
             Self::Review(error) => error.fmt(f),
-            Self::File(message) | Self::Job(message) => f.write_str(message),
+            Self::File(message) => f.write_str(message),
             Self::Export(error) => error.fmt(f),
             Self::Cancelled => f.write_str("Operação cancelada."),
             Self::TaskFailed(kind) => {

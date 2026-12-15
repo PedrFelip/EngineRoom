@@ -197,6 +197,23 @@ fn runtime_does_not_depend_on_composition_root() {
 }
 
 #[test]
+fn desktop_app_leaves_engine_protocol_to_the_backend() {
+    let src = workspace().join("crates/engineroom-rune/src");
+    confined(
+        &src,
+        &[
+            "EngineFactory",
+            "EnginePort",
+            "engine::parse_info",
+            "position startpos",
+            "setoption name ",
+            "go movetime ",
+        ],
+        &[],
+    );
+}
+
+#[test]
 fn desktop_app_reaches_adapters_only_from_composition_files() {
     let src = workspace().join("crates/engineroom-rune/src");
     confined(
