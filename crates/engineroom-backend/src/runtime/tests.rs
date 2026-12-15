@@ -252,6 +252,7 @@ fn live(fen: &str) -> (LiveRequest, LiveSettings) {
             variation_node_id: None,
             source_fen: None,
             source_analysis: None,
+            search_moves: Vec::new(),
         },
         LiveSettings {
             search_seconds: 1,

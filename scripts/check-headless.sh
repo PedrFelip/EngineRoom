@@ -17,7 +17,7 @@ for scene in play play-game play-many play-grouped play-drag sessions sessions-c
   run_app --scene "$scene" --snap "artifacts/$scene.png" --tree "artifacts/$scene.json" --scale 1
 done
 # Find the Best Move: every phase at both sizes.
-for scene in training training-evaluating training-feedback training-revealed training-summary training-identity training-empty; do
+for scene in training training-evaluating training-feedback training-feedback-miss training-feedback-close training-revealed training-summary training-identity training-empty; do
   for size in 720x560 1440x1080; do
     run_app --scene "$scene" --size "$size" --snap "artifacts/$scene-$size.png" --tree "artifacts/$scene-$size.json" --scale 1
   done

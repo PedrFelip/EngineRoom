@@ -3,7 +3,7 @@ use super::{player, review_feedback, review_graph, ui};
 use crate::{
     features::{
         export::PolicyChoice,
-        training::{eligible_count, focus_identity_hint, side_label},
+        training::{eligible_count, side_label},
     },
     review_data::CLASSES,
     state::State,
@@ -24,17 +24,16 @@ fn training_card(s: &State, k: &Kit) -> El {
     let card = col()
         .key("training-card")
         .gap(10.0)
-        .padding(14.0)
-        .radius(10.0)
-        .fill(k.c.bg_base)
-        .border(1.0, k.c.border_base)
         .child(
             ui::label(
-                format!(
-                    "Jogador selecionado: {selected} ({}){}. {count} lances elegíveis para treinar.",
-                    side_label(focus.side),
-                    focus_identity_hint(&focus),
-                ),
+                if count > 0 {
+                    format!(
+                        "Volte às {count} posições em que {selected} ({}) mais perdeu vantagem e encontre o melhor lance em cada uma.",
+                        side_label(focus.side),
+                    )
+                } else {
+                    "Volte às posições em que um jogador errou e encontre o melhor lance.".to_owned()
+                },
                 13.0,
                 k.c.text_muted,
             )
@@ -53,7 +52,7 @@ fn training_card(s: &State, k: &Kit) -> El {
             "summary-training",
             "summary-training-opposite",
         ));
-    ui::section("Treine esta partida", card, k)
+    ui::section("Aprenda com os erros", card, k)
 }
 
 /// Annotation policy, optional Luau script, preview and export.

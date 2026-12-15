@@ -46,6 +46,45 @@ pub struct AttemptFeedback {
     pub success: bool,
     /// Portuguese feedback that never reveals the best move or its variation.
     pub message: String,
+    /// How close the attempt came; only [`Grade::Best`] and
+    /// [`Grade::Equivalent`] solve the challenge.
+    #[serde(default)]
+    pub grade: Grade,
+}
+
+/// Graded outcome of one attempt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Grade {
+    /// The engine's best move itself.
+    Best,
+    /// As strong as the best move within the allowed margin.
+    Equivalent,
+    /// Clearly better than the move played in the game, but short of the best.
+    Improvement,
+    /// Not good enough: about as weak as the game move, or worse.
+    #[default]
+    Miss,
+}
+
+impl Grade {
+    /// Whether this grade solves the challenge.
+    #[must_use]
+    pub fn solves(self) -> bool {
+        matches!(self, Self::Best | Self::Equivalent)
+    }
+}
+
+/// Side-to-move scores at the challenge position for the restricted root
+/// moves of one search, so every score shares the same depth and budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveScores {
+    /// Score after the attempt.
+    pub attempt: i32,
+    /// Score after the engine's best move.
+    pub best: i32,
+    /// Score after the move played in the game, when it was searched.
+    pub played: Option<i32>,
 }
 
 /// A mate score at or above this magnitude is a forced mate, matching the
@@ -60,6 +99,12 @@ const ALLOWED_MATE_PLY_LOSS: i32 = 1;
 const ALLOWED_CP_LOSS: i32 = 50;
 /// Winning-percentage points an alternative move may lose and still count as equivalent.
 const ALLOWED_WIN_PCT_LOSS: f64 = 5.0;
+/// From this score on the position is decided: an alternative that keeps it
+/// decided counts as equivalent even if it is slower than the best move.
+const DECISIVE_CP: i32 = 500;
+/// Winning-percentage points an attempt must gain over the game move to count
+/// as an improvement, on top of closing half the gap to the best move.
+const MIN_IMPROVEMENT_WIN_PCT: f64 = 5.0;
 
 /// Selects up to `limit` training challenges, ordered by decreasing severity.
 ///
@@ -128,7 +173,7 @@ pub fn evaluate_attempt(
     attempt_uci: &str,
     after_cp: i32,
 ) -> AttemptFeedback {
-    const ILLEGAL: &str = "Esse lance não é legal nessa posição. Tente novamente.";
+    const ILLEGAL: &str = ILLEGAL_ATTEMPT;
     let attempt = attempt_uci.trim().to_ascii_lowercase();
     if attempt.is_empty() {
         return feedback(false, ILLEGAL);
@@ -188,9 +233,122 @@ pub fn evaluate_attempt(
 }
 
 fn feedback(success: bool, message: &str) -> AttemptFeedback {
+    graded(
+        if success {
+            Grade::Equivalent
+        } else {
+            Grade::Miss
+        },
+        message,
+    )
+}
+
+fn graded(grade: Grade, message: &str) -> AttemptFeedback {
     AttemptFeedback {
-        success,
+        success: grade.solves(),
         message: message.to_owned(),
+        grade,
+    }
+}
+
+const ILLEGAL_ATTEMPT: &str = "Esse lance não é legal nessa posição. Tente novamente.";
+
+/// Grades an attempt from one restricted search of the challenge position
+/// that scored the attempt, the best move and (usually) the game move side by
+/// side. Comparing scores of the same search removes the noise between two
+/// separate searches, so the engine's best move is always accepted.
+///
+/// Rules, in order:
+/// - the best move is [`Grade::Best`]; the game move is a [`Grade::Miss`];
+/// - with a forced mate, an attempt that still mates at most one ply slower
+///   (or, defending, delays the mate as long, give or take a ply) is equivalent;
+/// - in a decided position (both at least [`DECISIVE_CP`]) keeping it decided
+///   is equivalent; otherwise losing at most [`ALLOWED_CP_LOSS`] is;
+/// - an attempt that closes at least half the winning-chance gap between the
+///   game move and the best move, and gains at least
+///   [`MIN_IMPROVEMENT_WIN_PCT`] points, is an [`Grade::Improvement`].
+#[must_use]
+pub fn grade_attempt(
+    challenge: &TrainingChallenge,
+    attempt_uci: &str,
+    scores: MoveScores,
+) -> AttemptFeedback {
+    let attempt = attempt_uci.trim().to_ascii_lowercase();
+    if attempt.is_empty()
+        || position_from_fen(&challenge.pre_fen)
+            .is_some_and(|position| legal_move(&position, &attempt).is_none())
+    {
+        return graded(Grade::Miss, ILLEGAL_ATTEMPT);
+    }
+    if attempt == challenge.best_uci.trim().to_ascii_lowercase() {
+        return graded(
+            Grade::Best,
+            "Excelente! Você encontrou o melhor lance da posição.",
+        );
+    }
+    if attempt == challenge.played_uci.trim().to_ascii_lowercase() {
+        return graded(
+            Grade::Miss,
+            "Esse foi o lance jogado na partida. Procure uma alternativa melhor.",
+        );
+    }
+    let MoveScores {
+        attempt: got,
+        best,
+        played,
+    } = scores;
+    let slack = i64::from(ALLOWED_MATE_PLY_LOSS);
+    if best >= MATE_SCORE {
+        if got >= MATE_SCORE && i64::from(mate_plies(got)) <= i64::from(mate_plies(best)) + slack {
+            return graded(
+                Grade::Equivalent,
+                "Excelente! Seu lance também conduz a um mate forçado.",
+            );
+        }
+    } else if best <= -MATE_SCORE {
+        if got > -MATE_SCORE || i64::from(mate_plies(got)) + slack >= i64::from(mate_plies(best)) {
+            return graded(
+                Grade::Equivalent,
+                "Boa defesa! Você encontrou uma linha que resiste tanto quanto a melhor.",
+            );
+        }
+    } else if best >= DECISIVE_CP && got >= DECISIVE_CP {
+        return graded(
+            Grade::Equivalent,
+            "Muito bem! Seu lance mantém a vitória clara.",
+        );
+    } else if got >= best.saturating_sub(ALLOWED_CP_LOSS) {
+        return graded(
+            Grade::Equivalent,
+            "Muito bem! Seu lance é tão forte quanto a melhor opção.",
+        );
+    }
+    if played.is_some_and(|played| improves(played, got, best)) {
+        return graded(
+            Grade::Improvement,
+            "Boa ideia! Seu lance é bem melhor que o da partida, mas existe um lance ainda mais forte.",
+        );
+    }
+    graded(Grade::Miss, miss_message(best, got))
+}
+
+/// Closes at least half the winning-chance gap between the game move and the
+/// best move, and gains a meaningful margin over the game move.
+fn improves(played: i32, got: i32, best: i32) -> bool {
+    let (played, got, best) = (win_pct(played), win_pct(got), win_pct(best));
+    let gain = got - played;
+    gain >= MIN_IMPROVEMENT_WIN_PCT && gain >= (best - played) / 2.0
+}
+
+fn miss_message(best: i32, got: i32) -> &'static str {
+    if best >= MATE_SCORE {
+        "Ainda não. Existe uma continuação forçada decisiva; procure o mate."
+    } else if best <= -MATE_SCORE {
+        "Essa defesa acelera a derrota. Procure o lance que mais resiste."
+    } else if got <= best.saturating_sub(200) {
+        "Esse lance piora muito a posição. Analise as ameaças e tente de novo."
+    } else {
+        "Não foi dessa vez. Seu lance deixa a posição pior do que o esperado."
     }
 }
 
@@ -1086,5 +1244,136 @@ mod tests {
         assert_eq!(selected[0].best_cp, -99_990);
         assert_eq!(selected[0].side, "b");
         assert_eq!(selected[0].best_pv, vec!["f7f6"]);
+    }
+
+    fn scores(attempt: i32, best: i32, played: Option<i32>) -> MoveScores {
+        MoveScores {
+            attempt,
+            best,
+            played,
+        }
+    }
+
+    #[test]
+    fn grading_accepts_the_best_move_whatever_the_scores() {
+        let challenge = challenge("e2e4", 40);
+        // Same search: the best move is accepted even if its line scored lower.
+        let feedback = grade_attempt(&challenge, "e2e4", scores(-500, 40, Some(0)));
+        assert_eq!(feedback.grade, Grade::Best);
+        assert!(feedback.success);
+    }
+
+    #[test]
+    fn grading_rejects_the_game_move_and_illegal_moves() {
+        let challenge = challenge("e2e4", 40);
+        let played = grade_attempt(&challenge, "e2e3", scores(40, 40, Some(40)));
+        assert_eq!(played.grade, Grade::Miss);
+        assert!(played.message.contains("partida"));
+        assert_eq!(
+            grade_attempt(&challenge, "e2e5", scores(40, 40, None)).grade,
+            Grade::Miss
+        );
+    }
+
+    #[test]
+    fn grading_uses_a_fifty_centipawn_margin_from_the_same_search() {
+        let challenge = challenge("e2e4", 40);
+        assert_eq!(
+            grade_attempt(&challenge, "d2d4", scores(-10, 40, Some(-200))).grade,
+            Grade::Equivalent
+        );
+        assert_eq!(
+            grade_attempt(&challenge, "d2d4", scores(-11, 40, None)).grade,
+            Grade::Miss
+        );
+    }
+
+    #[test]
+    fn grading_accepts_keeping_a_decided_position_decided() {
+        let challenge = challenge("e2e4", 900);
+        assert_eq!(
+            grade_attempt(&challenge, "d2d4", scores(520, 900, Some(100))).grade,
+            Grade::Equivalent
+        );
+        // Dropping below the decisive threshold is not equivalent.
+        assert_ne!(
+            grade_attempt(&challenge, "d2d4", scores(450, 900, Some(100))).grade,
+            Grade::Equivalent
+        );
+    }
+
+    #[test]
+    fn grading_gives_partial_credit_for_a_clear_improvement() {
+        let challenge = challenge("e2e4", 300);
+        let close = grade_attempt(&challenge, "d2d4", scores(150, 300, Some(-200)));
+        assert_eq!(close.grade, Grade::Improvement);
+        assert!(
+            !close.success,
+            "an improvement does not solve the challenge"
+        );
+        // Barely better than the game move is still a miss.
+        assert_eq!(
+            grade_attempt(&challenge, "d2d4", scores(-150, 300, Some(-200))).grade,
+            Grade::Miss
+        );
+        // Without the game move's score there is no partial credit.
+        assert_eq!(
+            grade_attempt(&challenge, "d2d4", scores(150, 300, None)).grade,
+            Grade::Miss
+        );
+    }
+
+    #[test]
+    fn grading_compares_mates_in_the_same_search() {
+        let challenge = challenge("e2e4", MATE_VALUE - 3);
+        // Mate in 3 plies vs mate in 4: one ply of slack.
+        assert_eq!(
+            grade_attempt(
+                &challenge,
+                "d2d4",
+                scores(MATE_VALUE - 4, MATE_VALUE - 3, None)
+            )
+            .grade,
+            Grade::Equivalent
+        );
+        assert_eq!(
+            grade_attempt(
+                &challenge,
+                "d2d4",
+                scores(MATE_VALUE - 7, MATE_VALUE - 3, None)
+            )
+            .grade,
+            Grade::Miss
+        );
+        // Missing the mate but staying decided is partial credit, not a solve.
+        let decided = grade_attempt(&challenge, "d2d4", scores(800, MATE_VALUE - 3, Some(0)));
+        assert_eq!(decided.grade, Grade::Improvement);
+    }
+
+    #[test]
+    fn grading_rewards_the_longest_defence() {
+        let challenge = challenge("e2e4", -(MATE_VALUE - 9));
+        assert_eq!(
+            grade_attempt(
+                &challenge,
+                "d2d4",
+                scores(-(MATE_VALUE - 8), -(MATE_VALUE - 9), None)
+            )
+            .grade,
+            Grade::Equivalent
+        );
+        assert_eq!(
+            grade_attempt(
+                &challenge,
+                "d2d4",
+                scores(-(MATE_VALUE - 3), -(MATE_VALUE - 9), None)
+            )
+            .grade,
+            Grade::Miss
+        );
+        assert_eq!(
+            grade_attempt(&challenge, "d2d4", scores(-300, -(MATE_VALUE - 9), None)).grade,
+            Grade::Equivalent
+        );
     }
 }

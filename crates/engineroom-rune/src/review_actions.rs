@@ -275,6 +275,7 @@ impl State {
                     variation_node_id: node_id,
                     source_fen,
                     source_analysis,
+                    search_moves: Vec::new(),
                 };
                 match send(
                     bridge,

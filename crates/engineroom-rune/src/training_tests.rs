@@ -17,7 +17,7 @@ use engineroom_backend::{
     review::{
         engine::{Cancellation, EngineFactory, EnginePort, Task},
         repository::Repository,
-        training::{AttemptFeedback, TrainingChallenge},
+        training::{Grade, TrainingChallenge},
         types::{
             Classification, Envelope, Event, FocusIdentity, FocusSide, LearningFocus,
             PositionAnalysis, RawPosition, Result, ReviewError, ReviewErrorCode,
@@ -475,15 +475,9 @@ fn review_navigation_and_playback_cannot_escape_concealed_mode() {
     assert_eq!(state.active_variation(), None);
 }
 
-/// Feeds a completed search whose raw side-to-move score and white-relative
-/// line disagree, so the test can tell which field decided the feedback.
-fn feedback_with_perspectives(
-    side: &str,
-    best_cp: i32,
-    attempt_uci: &str,
-    cp: i32,
-    line_cp: i32,
-) -> AttemptFeedback {
+/// Feeds a completed restricted search whose lines carry white-relative
+/// scores per root move, as the review core reports them.
+fn graded_feedback(side: &str, attempt_uci: &str, lines: &[(&str, i32)]) -> State {
     let (pre_fen, best_uci, played_uci) = if side == "w" {
         (
             "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -508,29 +502,70 @@ fn feedback_with_perspectives(
             played_san: "test".to_owned(),
             best_uci: best_uci.to_owned(),
             best_pv: vec![best_uci.to_owned()],
-            best_cp,
+            best_cp: 200,
             win_pct_loss: 5.0,
             cp_loss: 30,
         },
     );
     state.training.phase = Phase::Evaluating;
-    state.training.request_fen = Some("post".to_owned());
+    state.training.request_fen = Some(pre_fen.to_owned());
     state.training.attempt_uci = Some(attempt_uci.to_owned());
     let mut analysis = fixtures::result().positions[0].clone();
-    analysis.fen = "post".to_owned();
-    analysis.cp = cp;
-    analysis.lines.first_mut().expect("principal line").cp = line_cp;
+    analysis.fen = pre_fen.to_owned();
+    let template = analysis.lines.first().expect("principal line").clone();
+    analysis.lines = lines
+        .iter()
+        .enumerate()
+        .map(|(index, (uci, cp))| {
+            let mut line = template.clone();
+            line.multipv = index as u32 + 1;
+            line.cp = *cp;
+            line.pv = vec![uci.parse().expect("fixture UCI")];
+            line
+        })
+        .collect();
     state.training_live_completed(analysis);
     assert_eq!(state.training.phase, Phase::Feedback);
-    state.training.feedback.expect("attempt feedback")
+    state
+}
+
+fn grade_of(side: &str, attempt_uci: &str, lines: &[(&str, i32)]) -> Grade {
+    graded_feedback(side, attempt_uci, lines)
+        .training
+        .feedback
+        .expect("attempt feedback")
+        .grade
 }
 
 #[test]
-fn nonterminal_feedback_uses_opponent_perspective_not_white_line() {
-    assert!(feedback_with_perspectives("w", 900, "e2e4", -900, 900).success);
-    assert!(!feedback_with_perspectives("w", 900, "e2e3", 700, -700).success);
-    assert!(feedback_with_perspectives("b", 900, "e7e5", -900, 900).success);
-    assert!(!feedback_with_perspectives("b", 900, "e7e6", 700, -700).success);
+fn attempts_are_graded_from_one_search_in_the_side_to_move_perspective() {
+    // White to move: lines are already from White's side.
+    let lines = [("d2d4", 180), ("e2e4", 200), ("e2e3", -100)];
+    assert_eq!(grade_of("w", "d2d4", &lines), Grade::Equivalent);
+    let lines = [("g1f3", -300), ("e2e4", 200), ("e2e3", -100)];
+    assert_eq!(grade_of("w", "g1f3", &lines), Grade::Miss);
+    // Black to move: White-relative -200 means +200 for Black. A move that
+    // is +200 for White must fail even though it is the larger number.
+    let lines = [("d7d5", 200), ("e7e5", -200), ("e7e6", 100)];
+    assert_eq!(grade_of("b", "d7d5", &lines), Grade::Miss);
+    let lines = [("d7d5", -180), ("e7e5", -200), ("e7e6", 100)];
+    assert_eq!(grade_of("b", "d7d5", &lines), Grade::Equivalent);
+}
+
+#[test]
+fn exact_best_move_solves_and_partial_credit_does_not() {
+    let state = graded_feedback("w", "e2e4", &[("e2e4", 150), ("e2e3", -100)]);
+    assert_eq!(state.training.outcome(0), Some(Outcome::Solved));
+    let state = graded_feedback("w", "d2d4", &[("d2d4", 100), ("e2e4", 300), ("e2e3", -250)]);
+    let feedback = state.training.feedback.clone().expect("feedback");
+    assert_eq!(feedback.grade, Grade::Improvement);
+    assert_eq!(state.training.outcome(0), Some(Outcome::Pending));
+}
+
+#[test]
+fn a_search_without_the_attempt_line_is_an_engine_error() {
+    let state = graded_feedback("w", "d2d4", &[("e2e4", 200)]);
+    assert!(state.training.engine_error);
 }
 
 #[test]
@@ -1209,8 +1244,9 @@ fn real_stockfish_training_attempt_feedback_and_stale_rejection() {
     assert!(challenge.best_cp >= 90_000, "{challenge:?}");
     assert_ne!(challenge.played_uci, challenge.best_uci);
 
-    // A bad alternative is scored by a genuine post-move search.
-    state.training_attempt(&challenge.played_uci);
+    // A bad alternative is scored against the best and game moves in one
+    // genuine restricted search of the challenge position.
+    state.training_attempt("a1b1");
     assert_eq!(state.training.phase, Phase::Evaluating);
     let requested = state.training.request_fen.clone().expect("request FEN");
     pump(&mut state, &wake, |s| s.training.phase == Phase::Feedback);
@@ -1223,6 +1259,11 @@ fn real_stockfish_training_attempt_feedback_and_stale_rejection() {
     let bad = state.training.feedback.clone().expect("feedback");
     assert!(!bad.success, "bad move rewarded: {bad:?}");
     assert!(bad.message.contains("mate"), "{:?}", bad.message);
+    assert_eq!(
+        requested,
+        challenge.pre_fen.trim(),
+        "scored from the challenge position"
+    );
 
     // Late results for the same FEN cannot rescore a settled attempt.
     let base = state.data().real_result.clone().expect("result").positions[0].clone();
@@ -1275,5 +1316,18 @@ fn real_stockfish_successful_nonterminal_attempt() {
     assert!(!state.training.terminal);
     let good = state.training.feedback.clone().expect("feedback");
     assert!(good.success, "correct attempt rejected: {good:?}");
+    assert_eq!(good.grade, Grade::Best);
+
+    // The game move, scored in the same kind of search, never solves it.
+    state.training_retry();
+    state.training_attempt(&challenge.played_uci);
+    pump(&mut state, &wake, |s| s.training.phase == Phase::Feedback);
+    assert!(
+        !state.training.engine_error,
+        "{:?}",
+        state.training.feedback
+    );
+    let played = state.training.feedback.clone().expect("feedback");
+    assert_eq!(played.grade, Grade::Miss, "{played:?}");
     state.cancel_review();
 }

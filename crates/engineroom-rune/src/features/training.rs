@@ -255,6 +255,7 @@ impl Training {
         matches!(self.phase, Phase::Gate | Phase::Summary)
     }
     /// Whether engine recommendations, arrows, evals and review panels are hidden.
+    #[cfg(test)]
     pub fn concealed(&self) -> bool {
         matches!(
             self.phase,

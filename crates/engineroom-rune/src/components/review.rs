@@ -1,7 +1,6 @@
 //! Full review presentation with deterministic fixture scenes and legal board exploration.
 use super::{board, player, review_analysis, review_feedback, review_graph, review_summary, ui};
 use crate::{
-    features::training::{focus_identity_hint, side_label},
     layout::Layout,
     state::{FrameAnalysis, Page, ReviewTab, State},
 };
@@ -163,7 +162,7 @@ pub(crate) fn inspector_surface(key: &str, label: &str, focus_return: &str, k: &
 
 macro_rules! octicon {
     ($name:ident, $file:literal, $label:literal) => {
-        static $name: Icon = Icon {
+        pub(super) static $name: Icon = Icon {
             name: $label,
             view: 16.0,
             body: concat!(
@@ -437,21 +436,8 @@ pub(super) fn workspace(
         .child(playback(s, k))
 }
 fn learning(s: &State, k: &Kit) -> El {
-    let focus = s.focus();
     let filter = player::selector(s, k, "learning-filter", "Escolher jogador");
-    let mut items = col().gap(8.0).child(filter).child(
-        ui::label(
-            format!(
-                "Jogador selecionado: {}{}",
-                side_label(focus.side),
-                focus_identity_hint(&focus)
-            ),
-            12.0,
-            k.c.text_muted,
-        )
-        .wrap()
-        .w_full(),
-    );
+    let mut items = col().gap(8.0).child(filter);
     let critical: Vec<usize> = (1..=s.game().moves.len())
         .filter(|&p| s.critical_matches(p))
         .collect();
@@ -460,7 +446,10 @@ fn learning(s: &State, k: &Kit) -> El {
             if critical.is_empty() {
                 "Nenhum momento crítico neste filtro".to_string()
             } else {
-                format!("{} momentos críticos · escolha um lance", critical.len())
+                format!(
+                    "{} momentos críticos · clique para ver no tabuleiro",
+                    critical.len()
+                )
             },
             12.0,
             k.c.text_muted,
@@ -497,7 +486,7 @@ fn learning(s: &State, k: &Kit) -> El {
         "start-training",
         "start-training-opposite",
     ));
-    ui::section("Momentos para aprender", items, k)
+    ui::section("Aprenda com os erros", items, k)
 }
 fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option<El> {
     if indices.is_empty() {

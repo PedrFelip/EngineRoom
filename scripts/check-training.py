@@ -26,6 +26,10 @@ CASES = {
     "training-evaluating-1440x1080": "evaluating",
     "training-feedback-720x560": "feedback",
     "training-feedback-1440x1080": "feedback",
+    "training-feedback-miss-720x560": "feedback-miss",
+    "training-feedback-miss-1440x1080": "feedback-miss",
+    "training-feedback-close-720x560": "feedback-miss",
+    "training-feedback-close-1440x1080": "feedback-miss",
     "training-revealed-720x560": "revealed",
     "training-revealed-1440x1080": "revealed",
     "training-summary-720x560": "summary",
@@ -143,6 +147,20 @@ PHASE_KEYS = {
     "feedback": "training-feedback",
     "revealed": "training-revealed",
 }
+# Controls each phase must expose and must hide. A solved attempt only moves
+# on (or opens the engine line); a miss offers retry first; a revealed
+# challenge exposes the line stepper and never offers reveal, retry or skip.
+PHASE_CONTROLS = {
+    "concealed": (["training-reveal", "training-skip"], ["training-next", "training-retry"]),
+    "evaluating": (["training-reveal", "training-skip"], ["training-next", "training-retry"]),
+    "feedback": (["training-next", "training-reveal"], ["training-retry", "training-skip"]),
+    "feedback-miss": (["training-retry", "training-reveal", "training-skip"], ["training-next"]),
+    "revealed": (
+        ["training-next", "training-open-review", "training-pv-reset",
+         "training-pv-previous", "training-pv-next"],
+        ["training-reveal", "training-retry", "training-skip"],
+    ),
+}
 PHASE_TEXT = {
     "concealed": "Encontre o melhor lance",
     "evaluating": "Avaliando seu lance",
@@ -231,7 +249,7 @@ def check_reveal(texts, errors):
     for value in texts:
         if value.startswith("Melhor lance:"):
             best = value.split(":", 1)[1].strip()
-        if value.startswith("PV:"):
+        if value.startswith("Linha:"):
             pv = value.split(":", 1)[1].strip()
     if best is None:
         errors.append("Reveal is missing the best-move text")
@@ -327,8 +345,10 @@ def check_tree(tree, phase):
             errors.append("Summary must not render a challenge board")
         if not any("Resultado do treino" in text for text in texts):
             errors.append("Summary is missing its heading")
-        if not any("Brancas" in text for text in texts) or not any("Pretas" in text for text in texts):
+        if not any(text.startswith(("Brancas:", "Pretas:")) for text in texts):
             errors.append("Summary must show per-side counts")
+        if not any(text == "Resolvidos" for text in texts):
+            errors.append("Summary must show the solved tally")
         check_control("training-exit", elements, nodes, errors, height)
         opened = [key for key in elements if key.startswith("training-open-")]
         if not opened:
@@ -338,14 +358,16 @@ def check_tree(tree, phase):
         for key in set(elements) | set(nodes):
             if key.startswith("training-") and key not in {
                 "training-header", "training-summary", "training-exit",
-                "training-controls", *opened,
+                "training-controls", "training-restart", *opened,
             } and not key.startswith("training-summary-row-"):
                 errors.append(f"Summary leaked challenge control {key}")
         check_leaks(elements, nodes, errors, phase)
         return errors
 
-    if phase not in PHASE_KEYS:
+    if phase not in PHASE_CONTROLS:
         return [f"Unknown phase {phase!r}"]
+    case = phase
+    phase = phase.split("-")[0]
 
     # All active challenge phases reuse the board and expose the challenge panel.
     for key in ("training-header", "training-board", "training-panel", "chessboard", "training-side-filter"):
@@ -394,18 +416,10 @@ def check_tree(tree, phase):
         if other != phase and (key in visible or key in nodes):
             errors.append(f"Phase {phase} leaked {key}")
 
-    required = ["training-exit", "training-reveal"] if phase != "revealed" else ["training-exit", "training-next"]
-    forbidden = []
-    if phase in ("concealed", "evaluating"):
-        forbidden += ["training-next", "training-retry"]
-    if phase == "revealed":
-        forbidden += ["training-reveal", "training-retry"]
-        required += ["training-open-review"]
-        if "training-pv-controls" not in visible:
-            errors.append("Reveal is missing the continuation controls")
-    if phase == "feedback":
-        required += ["training-next", "training-retry"]
-    required += ["training-skip"]
+    required, forbidden = PHASE_CONTROLS[case]
+    required = ["training-exit", *required]
+    if phase == "revealed" and "training-pv-controls" not in visible:
+        errors.append("Reveal is missing the continuation controls")
 
     for key in required:
         check_control(key, visible, nodes, errors, height)
@@ -413,7 +427,7 @@ def check_tree(tree, phase):
         if key in visible or key in nodes:
             errors.append(f"Phase {phase} must not expose {key}")
 
-    reveal_texts = [t for t in texts if t.startswith("Melhor lance:") or t.startswith("PV:")]
+    reveal_texts = [t for t in texts if t.startswith("Melhor lance:") or t.startswith("Linha:")]
     if phase == "revealed":
         check_reveal(texts, errors)
     elif reveal_texts:

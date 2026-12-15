@@ -66,7 +66,7 @@ def revealed(texts, errors):
     if not any("Solução revelada" in text for text in texts):
         errors.append("solution was lost across the toggle")
     best = next((t for t in texts if t.startswith("Melhor lance:")), None)
-    pv = next((t for t in texts if t.startswith("PV:")), None)
+    pv = next((t for t in texts if t.startswith("Linha:")), None)
     if not best or not SAN.fullmatch(best.split(":", 1)[1].strip()):
         errors.append(f"best move was lost or is not SAN: {best!r}")
     if not pv or len(pv.split(":", 1)[1].split()) < 2:

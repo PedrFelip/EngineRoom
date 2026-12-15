@@ -98,8 +98,8 @@ def tree(phase, wide=True):
                 control("training-controls"),
                 control("training-open-0"),
                 element("summary-title", [100, 320, 320, 20], text="Resultado do treino"),
-                element("summary-white", [100, 340, 320, 20], text="Brancas — 1 resolvidos"),
-                element("summary-black", [100, 360, 320, 20], text="Pretas — 0 resolvidos"),
+                element("summary-white", [100, 340, 320, 20], text="Brancas: 1 resolvidos"),
+                element("summary-solved", [100, 360, 320, 20], text="Resolvidos"),
             ],
             "accessibility": {"children": [ax_node("training-exit"), ax_node("training-open-0")]},
             "warnings": [],
@@ -124,7 +124,8 @@ def tree(phase, wide=True):
     else:
         panel = [100, 430, 320, 300]
         layout = element("training-scroll", [100, 70, 340, 700])
-    phase_text = "Solução revelada" if phase == "revealed" else checker.PHASE_TEXT[phase]
+    base = phase.split("-")[0]
+    phase_text = checker.PHASE_TEXT[base]
     text_x = 740 if wide else 100
     result = {
         "viewport": [width, height],
@@ -136,30 +137,24 @@ def tree(phase, wide=True):
             layout,
             element("training-panel", panel),
             element("training-side-filter", [text_x, 140, 300, 28], role="radiogroup", label="training-side-filter"),
-            element(checker.PHASE_KEYS[phase], [text_x, 200, 300, 20], text=phase_text),
+            element(checker.PHASE_KEYS[base], [text_x, 200, 300, 20], text=phase_text),
         ],
         "accessibility": {"children": [ax_node("training-side-filter", role="radiogroup")]},
         "warnings": [],
     }
-    controls = ["training-exit", "training-reveal", "training-skip"]
     if phase == "revealed":
-        controls = ["training-exit", "training-next", "training-skip"]
         result["elements"] += [
             element("best", [text_x, 240, 300, 20], text="Melhor lance: Nf3"),
-            element("pv", [text_x, 270, 300, 20], text="PV: Nf3 e5 Be2"),
+            element("pv", [text_x, 270, 300, 20], text="Linha: Nf3 e5 Be2"),
             element("training-pv-controls", [text_x, 300, 300, 36], role="group", focusable=False),
-            control("training-open-review"),
         ]
-        result["accessibility"]["children"].append(ax_node("training-open-review"))
-    if phase == "feedback":
-        controls += ["training-next", "training-retry"]
-    add_controls(result, controls)
+    add_controls(result, ["training-exit", *checker.PHASE_CONTROLS[phase][0]])
     return result
 
 
 class TrainingCheckerTests(unittest.TestCase):
     def test_all_phases_valid_at_both_sizes(self):
-        for phase in checker.PHASE_KEYS:
+        for phase in checker.PHASE_CONTROLS:
             for wide in (True, False):
                 with self.subTest(phase=phase, wide=wide):
                     self.assertEqual(checker.check_tree(tree(phase, wide), phase), [])
@@ -207,7 +202,7 @@ class TrainingCheckerTests(unittest.TestCase):
             with self.subTest(best=best, pv=pv):
                 sample = tree("revealed")
                 replace_text(sample, "Melhor lance:", f"Melhor lance: {best}")
-                replace_text(sample, "PV:", f"PV: {pv}")
+                replace_text(sample, "Linha:", f"Linha: {pv}")
                 errors = checker.check_tree(sample, "revealed")
                 self.assertTrue(any(expected in e for e in errors), (best, pv, errors))
 
@@ -221,7 +216,7 @@ class TrainingCheckerTests(unittest.TestCase):
 
     def test_concealed_phase_leaks_solution_text(self):
         sample = tree("concealed")
-        sample["elements"].append(element("leak", text="PV: Nf3 e5"))
+        sample["elements"].append(element("leak", text="Linha: Nf3 e5"))
         self.assertTrue(any("leaked the revealed solution" in e for e in checker.check_tree(sample, "concealed")))
 
     def test_gate_scene(self):
@@ -246,9 +241,12 @@ class TrainingCheckerTests(unittest.TestCase):
         self.assertTrue(any("review-inspector" in e for e in checker.check_tree(sample, "review")))
 
     def test_phase_controls_are_scoped(self):
-        sample = tree("feedback")
+        sample = tree("feedback-miss")
         drop_control(sample, "training-retry")
-        self.assertTrue(any("training-retry" in e for e in checker.check_tree(sample, "feedback")))
+        self.assertTrue(any("training-retry" in e for e in checker.check_tree(sample, "feedback-miss")))
+        sample = tree("feedback")
+        add_controls(sample, ["training-skip"])
+        self.assertTrue(any("must not expose training-skip" in e for e in checker.check_tree(sample, "feedback")))
         sample = tree("evaluating")
         add_controls(sample, ["training-next"])
         self.assertTrue(any("must not expose training-next" in e for e in checker.check_tree(sample, "evaluating")))

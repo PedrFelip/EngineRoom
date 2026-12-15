@@ -612,6 +612,42 @@ pub async fn evaluate(
     .await
 }
 
+/// Scores only `moves` from `fen` in one time-budget search
+/// (`go movetime <ms> searchmoves ...`). The engine must be configured with a
+/// MultiPV of at least `moves.len()` so every restricted root gets its own
+/// line at the same depth. Every move must be a well-formed UCI move.
+///
+/// # Errors
+///
+/// Returns a validation, UCI, timeout or cancellation error.
+pub async fn evaluate_moves(
+    port: &mut dyn EnginePort,
+    fen: &str,
+    moves: &[String],
+    movetime_ms: u32,
+    timeout: u64,
+    cancel: &Cancellation,
+) -> Result<RawPosition> {
+    if moves.is_empty() || !moves.iter().all(|m| is_valid_uci_move(m)) {
+        return Err(invalid_position("engine.searchmoves", "lance UCI inválido"));
+    }
+    let go = format!(
+        "{} searchmoves {}",
+        go_command(Mode::Time, movetime_ms),
+        moves.join(" ")
+    );
+    search(
+        port,
+        &format!("position fen {fen}"),
+        &go,
+        fen,
+        timeout,
+        cancel,
+        None,
+    )
+    .await
+}
+
 /// Evaluates the position reached by validated historical UCI moves from the
 /// standard starting position, recording `result_fen` on the returned raw
 /// evaluation.

@@ -492,6 +492,12 @@ pub struct LiveRequest {
     pub source_fen: Option<String>,
     #[serde(default)]
     pub source_analysis: Option<PositionAnalysis>,
+    /// Restricts the search to these UCI moves (`go ... searchmoves`), each
+    /// scored on its own MultiPV line in one search of `fen`. Used to grade a
+    /// training attempt against the best and played moves at the same depth;
+    /// such a restricted search is never cached or classified.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub search_moves: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

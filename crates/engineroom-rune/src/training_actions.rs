@@ -15,7 +15,10 @@ use crate::{
     },
 };
 use engineroom_backend::review::{
-    training::{AttemptFeedback, TrainingChallenge, evaluate_attempt, select},
+    training::{
+        AttemptFeedback, Grade, MoveScores, TrainingChallenge, evaluate_attempt, grade_attempt,
+        select,
+    },
     types::{FocusSide, LearningFocus, LiveRequest, LiveSettings, PositionAnalysis},
 };
 use shakmaty::{CastlingMode, EnPassantMode, Move, fen::Fen, san::SanPlus, uci::UciMove};
@@ -113,6 +116,7 @@ impl State {
     }
 
     /// Whether engine lines, arrows, evaluations and review panels are hidden.
+    #[cfg(test)]
     pub fn concealed(&self) -> bool {
         self.training_active() && self.training.concealed()
     }
@@ -488,6 +492,9 @@ impl State {
         self.training.engine_error = false;
         let attempt_uci = m.to_uci(CastlingMode::Standard).to_string();
         let san = SanPlus::from_move_and_play_unchecked(&mut position.clone(), m).to_string();
+        // The attempt is scored from the challenge position itself, side by
+        // side with the best and game moves in one restricted search.
+        let fen = Fen::from_position(&position, EnPassantMode::Legal).to_string();
         let mut after = position;
         after.play_unchecked(m);
         self.training.attempt_uci = Some(attempt_uci.clone());
@@ -514,7 +521,6 @@ impl State {
             return;
         }
 
-        let fen = Fen::from_position(&after, EnPassantMode::Legal).to_string();
         let mut id = None;
         let mut request_id = 0;
         self.workspace.update_live(|data| {
@@ -531,11 +537,13 @@ impl State {
             self.training_engine_error("Serviço de análise indisponível.".into());
             return;
         };
-        // Scoring forces a search even when review preferences disable
-        // live lines and move feedback.
+        let search_moves = comparison_moves(&attempt_uci, &challenge);
+        // Scoring forces a search even when review preferences disable live
+        // lines; one MultiPV line per compared move, never under two seconds
+        // so short preferences do not turn the grade into noise.
         let settings = LiveSettings {
-            search_seconds: self.preferences.search_seconds.max(1) as u32,
-            lines: self.preferences.lines.max(1) as u32,
+            search_seconds: self.preferences.search_seconds.max(MIN_SCORING_SECONDS) as u32,
+            lines: search_moves.len() as u32,
             threads_auto: self.preferences.threads_auto,
             threads: self.preferences.threads.max(1) as u32,
             memory_mb: self.preferences.hash_mb.max(16) as u32,
@@ -547,6 +555,7 @@ impl State {
             variation_node_id: None,
             source_fen: None,
             source_analysis: None,
+            search_moves,
         };
         let sent = bridge.send(Command::AnalyzePosition {
             id,
@@ -577,10 +586,11 @@ impl State {
         self.training.request_fen = None;
         self.training.started_at = None;
         self.workspace.update_live(|data| data.live_running = false);
-        // `analysis.cp` is the score for the side to move after the attempt
-        // (the challenger's opponent): the perspective `evaluate_attempt`
-        // expects. `lines[].cp` is white-relative and would invert White.
-        let feedback = evaluate_attempt(&challenge, &attempt, analysis.cp);
+        let Some(scores) = move_scores(&analysis, &challenge, &attempt) else {
+            self.training_engine_error("a análise não pontuou o seu lance".into());
+            return;
+        };
+        let feedback = grade_attempt(&challenge, &attempt, scores);
         if feedback.success {
             self.training.record(Outcome::Solved);
         }
@@ -602,6 +612,7 @@ impl State {
             message: format!(
                 "Não foi possível avaliar o lance: {error}. Tente novamente ou revele a solução."
             ),
+            grade: Grade::Miss,
         });
         self.training.phase = Phase::Feedback;
     }
@@ -754,4 +765,50 @@ impl State {
         self.training.index += 1;
         self.load_training_challenge();
     }
+}
+
+/// Shortest search used to grade an attempt, whatever the live preference.
+const MIN_SCORING_SECONDS: usize = 2;
+
+/// Root moves of the grading search: the attempt, the engine's best move and
+/// the game move, without duplicates and in that order.
+fn comparison_moves(attempt: &str, challenge: &TrainingChallenge) -> Vec<String> {
+    let mut moves: Vec<String> = Vec::with_capacity(3);
+    for uci in [attempt, &challenge.best_uci, &challenge.played_uci] {
+        let uci = uci.trim().to_ascii_lowercase();
+        if !uci.is_empty() && !moves.contains(&uci) {
+            moves.push(uci);
+        }
+    }
+    moves
+}
+
+/// Side-to-move scores of the compared root moves, read from the restricted
+/// search lines. Lines are white-relative, so Black's scores are negated.
+/// `None` when the search has no line for the attempt or the best move.
+fn move_scores(
+    analysis: &PositionAnalysis,
+    challenge: &TrainingChallenge,
+    attempt: &str,
+) -> Option<MoveScores> {
+    let white = challenge.side != "b";
+    let score = |uci: &str| {
+        let uci = uci.trim().to_ascii_lowercase();
+        analysis
+            .lines
+            .iter()
+            .find(|line| line.pv.first().is_some_and(|m| m.uci().to_string() == uci))
+            .map(|line| {
+                if white {
+                    line.cp
+                } else {
+                    line.cp.saturating_neg()
+                }
+            })
+    };
+    Some(MoveScores {
+        attempt: score(attempt)?,
+        best: score(&challenge.best_uci)?,
+        played: score(&challenge.played_uci),
+    })
 }

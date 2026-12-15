@@ -438,6 +438,27 @@ fn spec() -> AppSpec<State> {
             ("training-feedback", |s| {
                 *s = fixtures::training_scene(features::training::Phase::Feedback);
             }),
+            ("training-feedback-miss", |s| {
+                *s = fixtures::training_scene(features::training::Phase::Feedback);
+                s.training.attempt_san = Some(
+                    s.training
+                        .challenge()
+                        .map_or_else(String::new, |c| c.played_san.clone()),
+                );
+                s.training.feedback = Some(engineroom_backend::review::training::AttemptFeedback {
+                    success: false,
+                    message: "Ainda não. Esse lance perde vantagem; procure algo melhor.".into(),
+                    grade: engineroom_backend::review::training::Grade::Miss,
+                });
+            }),
+            ("training-feedback-close", |s| {
+                *s = fixtures::training_scene(features::training::Phase::Feedback);
+                s.training.feedback = Some(engineroom_backend::review::training::AttemptFeedback {
+                    success: false,
+                    message: "Boa ideia! Seu lance é bem melhor que o da partida, mas existe um lance ainda mais forte.".into(),
+                    grade: engineroom_backend::review::training::Grade::Improvement,
+                });
+            }),
             ("training-revealed", |s| {
                 *s = fixtures::training_scene(features::training::Phase::Revealed);
             }),

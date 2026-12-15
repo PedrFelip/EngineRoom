@@ -343,10 +343,14 @@ pub fn training_scene(phase: crate::features::training::Phase) -> State {
             state.workspace.update_live(|data| data.live_running = true);
         }
         P::Feedback => {
-            let feedback = engineroom_backend::review::training::evaluate_attempt(
+            let feedback = engineroom_backend::review::training::grade_attempt(
                 &challenge,
                 &challenge.best_uci,
-                -challenge.best_cp,
+                engineroom_backend::review::training::MoveScores {
+                    attempt: challenge.best_cp,
+                    best: challenge.best_cp,
+                    played: None,
+                },
             );
             state.training.phase = P::Feedback;
             state.training.attempt_uci = Some(challenge.best_uci.clone());

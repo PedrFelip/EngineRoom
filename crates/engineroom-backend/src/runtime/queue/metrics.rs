@@ -204,6 +204,7 @@ fn analyze(id: &str, request_id: u64) -> Command {
             variation_node_id: None,
             source_fen: None,
             source_analysis: None,
+            search_moves: Vec::new(),
         },
         settings: LiveSettings {
             // The longest valid search: a measured teardown is never its timeout.
