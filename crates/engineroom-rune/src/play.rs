@@ -479,6 +479,27 @@ fn draw_candidate(
         .map(|(m, _)| m)
 }
 
+/// Resets what a previous Play job may have left on a reused engine.
+///
+/// The factory may hand back the process of the last move, still limited
+/// to that opponent's Elo. `configure` skips `Threads` at one thread, so
+/// set it explicitly and start from an empty hash as a fresh process would.
+async fn full_strength(
+    port: &mut dyn engineroom_backend::review::engine::EnginePort,
+    cancel: &engineroom_backend::review::engine::Cancellation,
+) -> Result<(), BackendError> {
+    use engineroom_backend::review::engine;
+    for command in [
+        "setoption name Threads value 1",
+        "setoption name UCI_LimitStrength value false",
+        "ucinewgame",
+    ] {
+        engine::send(port, command, cancel).await?;
+    }
+    engine::ask(port, "isready", "readyok", 10_000, cancel).await?;
+    Ok(())
+}
+
 async fn draw_search(
     port: &mut dyn engineroom_backend::review::engine::EnginePort,
     cancel: &engineroom_backend::review::engine::Cancellation,
@@ -508,8 +529,7 @@ async fn draw_search(
         return Err(BackendError::Job("A posição não tem lances legais.".into()));
     }
     engine::configure(port, Some(1), Some(32), count as u32, cancel).await?;
-    engine::send(port, "setoption name UCI_LimitStrength value false", cancel).await?;
-    engine::ask(port, "isready", "readyok", 10_000, cancel).await?;
+    full_strength(port, cancel).await?;
     engine::send(port, position, cancel).await?;
     let read = async {
         engine::send(port, "go movetime 1500", cancel).await?;
@@ -626,6 +646,7 @@ pub async fn evaluate_aids(
     let mut port = factory.acquire(cancel).await?;
     let result = async {
         engine::configure(port.as_mut(), Some(1), Some(32), 1, cancel).await?;
+        full_strength(port.as_mut(), cancel).await?;
         let mut scores = Vec::new();
         for (ply, position) in positions {
             let cp = match position {
@@ -1284,6 +1305,7 @@ mod tests {
                         "uciok",
                         "readyok",
                         "readyok",
+                        "readyok",
                         "bestmove e2e4 ponder e7e5",
                     ]
                     .map(str::to_owned)
@@ -1395,6 +1417,17 @@ mod tests {
         assert_eq!(scores, vec![(0, 0)]);
         let commands = commands.lock().expect("commands");
         assert!(!commands.iter().any(|c| c.starts_with("go ")));
+        // A reused process may still carry the last opponent's Elo limit.
+        for reset in [
+            "setoption name Threads value 1",
+            "setoption name UCI_LimitStrength value false",
+            "ucinewgame",
+        ] {
+            assert!(
+                commands.iter().any(|c| c == reset),
+                "aids must send {reset}"
+            );
+        }
         assert_eq!(commands.last().map(String::as_str), Some("shutdown"));
     }
 

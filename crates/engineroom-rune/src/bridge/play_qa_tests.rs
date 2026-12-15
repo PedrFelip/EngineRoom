@@ -69,19 +69,24 @@ impl EngineFactory for ControlledFactory {
                 events: self.events.clone(),
                 teardown: self.teardown.clone(),
                 finish: self.finish.clone(),
-                lines: [
-                    "option name UCI_LimitStrength type check default false",
-                    "option name UCI_Elo type spin default 1500 min 1320 max 3190",
-                    "uciok",
-                ]
-                .map(str::to_owned)
-                .into(),
+                lines: VecDeque::new(),
             }) as Box<dyn EnginePort>)
         })
     }
 }
 impl EnginePort for ControlledPort {
     fn send<'a>(&'a mut self, command: &'a str) -> Task<'a, ReviewResult<()>> {
+        // Like Stockfish, answer every handshake: Play reuses processes.
+        if command == "uci" {
+            self.lines.extend(
+                [
+                    "option name UCI_LimitStrength type check default false",
+                    "option name UCI_Elo type spin default 1500 min 1320 max 3190",
+                    "uciok",
+                ]
+                .map(str::to_owned),
+            );
+        }
         if command == "isready" {
             self.lines.push_back("readyok".into());
         }
@@ -171,24 +176,37 @@ fn cancel_one_queued_or_running_match_does_not_cancel_another() {
     event(&events, "searching");
     bridge.play_move(2, 1500, "position startpos".into());
     let _ = bridge.send(Command::CancelPlay(1));
-    event(&events, "teardown");
-    // A second process cannot own the lease until teardown completes.
-    assert!(
-        events.try_recv().is_err(),
-        "lease released before termination"
-    );
-    teardown.notify_one();
-    event(&events, "terminated");
-    let acquired = events.recv_timeout(Duration::from_secs(5));
-    if acquired.as_deref() == Ok("acquired") {
-        event(&events, "searching");
-        finish.notify_one();
-        event(&events, "teardown");
+    // A healthy cancelled process is reused by request 2, unless request 2
+    // was already waiting for the lease: then it terminates first.
+    let next = events.recv_timeout(Duration::from_secs(5));
+    let acquired = if next.as_deref() == Ok("teardown") {
+        // A second process cannot own the lease until teardown completes.
+        assert!(
+            events.try_recv().is_err(),
+            "lease released before termination"
+        );
         teardown.notify_one();
         event(&events, "terminated");
+        let acquired = events.recv_timeout(Duration::from_secs(5));
+        if acquired.as_deref() == Ok("acquired") {
+            event(&events, "searching");
+        }
+        acquired
+    } else {
+        assert_eq!(
+            next.as_deref(),
+            Ok("searching"),
+            "request 2 reuses the engine"
+        );
+        Ok("acquired")
+    };
+    if acquired.as_deref() == Ok("acquired") {
+        finish.notify_one();
         wake.recv_timeout(Duration::from_secs(5))
             .expect("move wakes UI");
     }
+    // The finished match parks its engine; closing the bridge terminates it.
+    teardown.notify_one();
     let mut seen = Seen::default();
     seen.pull(&bridge);
     let data = seen.data;
@@ -198,6 +216,8 @@ fn cancel_one_queued_or_running_match_does_not_cancel_another() {
         Ok("acquired"),
         "cancelling request 1 must leave request 2 runnable"
     );
+    event(&events, "teardown");
+    event(&events, "terminated");
     assert!(
         data.iter()
             .any(|e| matches!(e, DataEvent::PlayMove(2, Ok(m)) if m == "e2e4")),
@@ -320,9 +340,26 @@ fn completed_live_review_releases_lease_for_background_match() {
         event(&events, "acquired");
         event(&events, "searching");
         finish.notify_one();
-        event(&events, "teardown");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut seen = Seen::default();
+            seen.pull(&bridge);
+            if seen
+                .data
+                .iter()
+                .any(|e| matches!(e, DataEvent::PlayMove(22, Ok(_))))
+            {
+                break;
+            }
+            wake.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("match move");
+        }
+        // The match keeps its engine for the next move: no teardown yet.
+        assert!(
+            events.try_recv().is_err(),
+            "idle match engine was terminated"
+        );
         teardown.notify_one();
-        event(&events, "terminated");
     } else {
         // Unblock cleanup if this version retains the review port until close.
         let _ = bridge.send(Command::CloseReview {
@@ -343,6 +380,9 @@ fn completed_live_review_releases_lease_for_background_match() {
         Ok("teardown"),
         "idle review must release the engine without being closed"
     );
+    // Closing the bridge terminates the parked match engine.
+    event(&events, "teardown");
+    event(&events, "terminated");
 }
 
 fn review_config(restored: bool) -> ReviewConfig {

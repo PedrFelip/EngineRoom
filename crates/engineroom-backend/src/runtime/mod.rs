@@ -69,6 +69,7 @@ use crate::{
         engine::EngineFactory,
         repository::Repository,
         session::{Resources, ReviewSessions, SchedulerMode},
+        standby::Standby,
         types::ReviewConfig,
     },
 };
@@ -112,6 +113,9 @@ pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// process is killed synchronously by its port's `Drop`, so closing the
 /// app never hangs and never leaves an orphan process.
 pub const ENGINE_SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
+/// How long Play keeps an idle engine for its next request. Other owners
+/// evict it on demand, so this only bounds the memory of an idle process.
+pub const PLAY_ENGINE_IDLE: Duration = Duration::from_secs(120);
 
 /// Dependencies injected by the host when creating a [`Backend`].
 pub struct Config {
@@ -164,7 +168,11 @@ struct Inner {
     scheduler: SchedulerMode,
     engine_slots: usize,
     runtime: tokio::runtime::Handle,
+    /// Lease factory for sessions and probes; evicts the idle Play engine.
     factory: Arc<dyn EngineFactory>,
+    /// Lease factory for Play jobs; parks their engine between requests.
+    play_factory: Arc<dyn EngineFactory>,
+    standby: Arc<Standby>,
     wake: Wake,
     sessions: Mailbox<SessionIntent>,
     imports: Mailbox<ImportIntent>,
@@ -283,11 +291,15 @@ impl Backend {
             engine_slots,
         } = config;
         let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+        let standby = Standby::new(factory, PLAY_ENGINE_IDLE);
+        let factory = standby.evicting();
         let inner = Arc::new(Inner {
             scheduler,
             engine_slots,
             runtime: runtime.handle().clone(),
             factory: factory.clone(),
+            play_factory: standby.reusing(),
+            standby,
             wake,
             sessions: Mailbox::new(Queue::Sessions, SESSION_CAPACITY),
             imports: Mailbox::new(Queue::Imports, IMPORT_CAPACITY),

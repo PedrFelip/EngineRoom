@@ -5,6 +5,10 @@
 //! them hold the shared engine lease through the injected factory, are
 //! cancelled first on shutdown and awaited up to
 //! [`ENGINE_SHUTDOWN_GRACE`](super::ENGINE_SHUTDOWN_GRACE).
+//!
+//! Play jobs receive a factory that parks their engine between requests
+//! ([`Standby`](crate::review::standby::Standby)); shutting a port down
+//! hands the process back instead of terminating it.
 use super::{BackendError, BackendHandle, DataEvent, TaskKind, probe, tasks::Spawned};
 use crate::review::engine::{Cancellation, EngineFactory};
 use std::{future::Future, sync::Arc};
@@ -66,7 +70,7 @@ impl BackendHandle {
             kind,
             move |cancel| async move {
                 let gate = cancel.clone();
-                let result = job(make_inner.factory.clone(), cancel).await;
+                let result = job(make_inner.play_factory.clone(), cancel).await;
                 if gate.check().is_ok() {
                     // Um panic do job nunca chega aqui: o supervisor do
                     // registro publica `TaskFailed` em seu lugar.

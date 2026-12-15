@@ -8,6 +8,7 @@ mod pool;
 pub mod repository;
 pub mod scoring;
 pub mod session;
+pub mod standby;
 pub mod types;
 
 #[cfg(test)]
