@@ -12,9 +12,8 @@
 //! ([`Command`], [`Query`], [`BackendEvent`], [`BackendError`]): commands
 //! and queries are accepted or rejected without blocking, and every outcome
 //! comes back from a single [`BackendHandle::drain`]. Hosts inject a
-//! [`Wake`] callback, the engine factory/repository ports, and play jobs as
-//! closures that receive the factory and a
-//! [`Cancellation`](crate::review::engine::Cancellation). Replacing the
+//! [`Wake`] callback and the engine factory/repository ports. Play requests
+//! use [`Command::PlayMove`] and [`Command::PlayAid`]. Replacing the
 //! history backend only requires passing a different [`Library`] port;
 //! session handling never observes it.
 //!
@@ -385,6 +384,12 @@ impl BackendHandle {
             Command::ClearCache => inner.history.push(HistoryIntent::ClearCache),
             Command::ClearHistory => inner.history.push(HistoryIntent::ClearHistory),
             Command::StartProbe => self.start_probe(),
+            Command::PlayMove {
+                request,
+                opponent,
+                moves,
+            } => self.start_move(request, opponent, moves),
+            Command::PlayAid { request, positions } => self.start_aid(request, positions),
             Command::CancelPlay(request) => {
                 self.cancel_play(request);
                 Ok(())
