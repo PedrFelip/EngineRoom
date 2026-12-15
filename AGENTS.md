@@ -9,9 +9,12 @@ Execute os comandos na raiz. Para iniciar o aplicativo, use
 `node scripts/fetch-stockfish.mjs` e depois `cargo run --locked`.
 
 Para desenvolvimento iterativo, instale o Rune CLI na revisão do manifesto
-conforme o README e use `rune dev`. O `rune.toml` seleciona o modo `restart`,
-que recompila e reinicia o aplicativo ao salvar. Use `rune doctor` para
-diagnóstico. O teste `rune_pin_and_patches_stay_consistent_and_used` valida
+conforme o README e use `rune dev`. Com Rust nightly e `dx` 0.7.10 no Linux
+ou macOS, o modo automático aplica edições compatíveis em corpos de funções
+de `crates/engineroom-rune/src/components/` sem reiniciar. Mudanças estruturais
+ou fora dessa pasta reiniciam o app. Use `rune dev --mode restart` para
+dispensar o hot reload e `rune doctor` para diagnóstico.
+O teste `rune_pin_and_patches_stay_consistent_and_used` valida
 os pins do projeto, pois `rune check` também exige o patch não usado de
 `sctk-adwaita`.
 

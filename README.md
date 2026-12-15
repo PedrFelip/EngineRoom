@@ -37,18 +37,31 @@ rev=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["
 cargo install --locked --git https://github.com/anomalyco/rune --rev "$rev" rune-cli
 ```
 
-No dia a dia, execute `rune dev`. O [rune.toml](rune.toml) seleciona
-`engineroom-rune` em modo `restart`. Ao salvar uma alteração, o CLI recompila
-e reinicia o aplicativo. O estado em memória pode se perder. Para conferir
-uma tela sem abrir a janela, passe os argumentos do aplicativo depois de `--`.
+Para habilitar hot reload no Linux ou macOS, instale também o Rust nightly
+e a versão do Dioxus CLI compatível com esta revisão do Rune.
+
+```sh
+rustup toolchain install nightly --profile minimal
+cargo install dioxus-cli --version 0.7.10 --locked
+rune doctor
+rune dev
+```
+
+O [rune.toml](rune.toml) usa o modo automático. Com o `dx` 0.7.10, edições
+compatíveis em corpos de funções de `crates/engineroom-rune/src/components/`
+são aplicadas sem reiniciar o processo. Mudanças estruturais ou fora dessa
+pasta reiniciam o aplicativo e podem descartar estado em memória.
+
+Use `rune dev --mode hot` para exigir hot reload. Sem o `dx` compatível ou
+no Windows, `rune dev` usa recompilação e reinício. Para conferir uma tela
+sem abrir a janela, force esse modo e passe os argumentos depois de `--`.
 
 ```sh
 mkdir -p target/rune
-rune dev -- --snap target/rune/home.png --tree target/rune/home.json --scale 1
+rune dev --mode restart -- --snap target/rune/home.png --tree target/rune/home.json --scale 1
 ```
 
-Use `rune doctor` para diagnosticar o ambiente. Os avisos sobre `dx` e a
-feature `hot` são esperados no modo `restart`. Nesta revisão, `rune check`
+Nesta revisão, `rune check`
 exige também o patch de `sctk-adwaita`, que fica fora do grafo com
 `wayland-csd-frame` desativada. Valide as revisões com
 `cargo test --locked -p engineroom-rune rune_pin_and_patches_stay_consistent_and_used`.
