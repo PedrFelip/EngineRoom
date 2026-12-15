@@ -31,6 +31,11 @@ impl ReviewSession {
             self.phase = Phase::Running;
         }
     }
+    /// Current live request ID, for tests asserting invalidation.
+    #[cfg(test)]
+    pub fn request_id(&self) -> u64 {
+        self.request_id
+    }
     pub fn invalidate_live(&mut self) -> u64 {
         self.request_id = self
             .request_id

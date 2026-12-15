@@ -16,6 +16,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 pgn-reader = "0.29"
 shakmaty = "0.30"
 tempfile = "3"
+# Luau is vendored by mlua's `luau` feature (luau0-src); no system Lua is needed.
+mlua = { version = "0.12.2", features = ["luau"] }
 
 # shakmaty also lets examples generate a chess-legal PV from the FEN.
 

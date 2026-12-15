@@ -1,5 +1,4 @@
 //! Review page view state that belongs to the page, not to a review.
-use crate::state::LearningSide;
 
 /// Playback clock and review-page toggles. Per-review state (board, ply,
 /// variations, results) lives in each `WorkspaceReview` instead.
@@ -8,7 +7,6 @@ pub struct ReviewUi {
     pub playing: bool,
     pub clock: f64,
     pub next_step: f64,
-    pub learning_side: LearningSide,
     /// The analysis settings popover is open.
     pub settings_open: bool,
     pub select_open: bool,
@@ -23,7 +21,6 @@ impl Default for ReviewUi {
             playing: false,
             clock: 0.0,
             next_step: 0.0,
-            learning_side: LearningSide::All,
             settings_open: false,
             select_open: false,
             blur_focus_after_enter: false,

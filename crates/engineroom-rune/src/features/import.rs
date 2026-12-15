@@ -85,6 +85,9 @@ pub struct ChessComImport {
     pub skipped: Option<String>,
     pub(crate) selected_key: Option<String>,
     pub(crate) request: u64,
+    /// Username of the search that produced `games`: the verified
+    /// provenance used to recognize the user among a game's players.
+    pub(crate) searched_username: String,
 }
 
 /// Maximum games held at once, bounding PGN memory and Rune rows.
@@ -122,6 +125,7 @@ impl ChessComImport {
         if cursor.is_none() {
             self.warning = None;
             self.skipped = None;
+            self.searched_username = self.username.text.trim().into();
         }
         SearchRequest {
             owner: "window".into(),

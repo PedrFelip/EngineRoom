@@ -79,7 +79,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let trailing = ((s.page == Page::Review || (s.page == Page::Play && s.play.game().is_some()))
         && s.review_sidebar.is_open()
-        && !layout.stacked_review())
+        && !layout.stacked_review()
+        && !(s.training_active() && s.training.is_full_page()))
     .then(|| {
         components::review::docked_sidebar(
             s,
@@ -118,6 +119,8 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
         || s.sessions.folder_editor.is_some()
         || s.sessions.drag.is_some()
         || s.promotion_pending().is_some()
+        || s.training_active()
+        || s.preview_open()
         || key.mods.ctrl
         || key.mods.alt
         || key.mods.logo
@@ -140,6 +143,65 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
         _ => return false,
     }
     reveal_move(s, tx);
+    true
+}
+
+/// Keys owned by the annotation preview and by training, which replace the
+/// review's navigation while they are open.
+fn mode_key(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    use features::training::Phase;
+    if s.page != Page::Review {
+        return false;
+    }
+    // Preview arrows walk annotated rows in preview-only state, Escape
+    // exits, and no key reaches the review's ply/tab/variation shortcuts.
+    if s.preview_open() {
+        let worksheet = s
+            .preview()
+            .is_some_and(|p| p.policy == features::export::PolicyChoice::Worksheet);
+        match &key.key {
+            rune::Key::Escape => {
+                tx.settle();
+                s.close_annotation_preview();
+                return true;
+            }
+            // Worksheet is a question sheet: no keyboard move navigation.
+            rune::Key::Right if !worksheet && !tx.key_repeat() => s.preview_step(true),
+            rune::Key::Left if !worksheet && !tx.key_repeat() => s.preview_step(false),
+            rune::Key::Right | rune::Key::Left | rune::Key::Home | rune::Key::End => {}
+            _ => return false,
+        }
+        return true;
+    }
+    if !s.training_active() {
+        return false;
+    }
+    // While the entry replay runs every key is consumed so no shortcut can
+    // navigate, toggle the pane or mutate the challenge. Escape still exits.
+    if s.training.intro_running() {
+        if matches!(key.key, rune::Key::Escape) {
+            s.exit_training();
+        }
+        return true;
+    }
+    if s.promotion_pending().is_some() {
+        return false;
+    }
+    let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.logo;
+    let revealed = s.training.phase == Phase::Revealed;
+    let action: fn(&mut State) = match &key.key {
+        rune::Key::Escape => State::exit_training,
+        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case("r") => State::training_reveal,
+        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case("s") => State::training_skip,
+        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case("n") => State::training_next,
+        rune::Key::Right if revealed => State::training_pv_next,
+        rune::Key::Left if revealed => State::training_pv_previous,
+        rune::Key::Home if revealed => State::training_pv_reset,
+        _ => return false,
+    };
+    if !tx.key_repeat() {
+        action(s);
+    }
     true
 }
 
@@ -366,6 +428,105 @@ fn spec() -> AppSpec<State> {
                 s.load_fixture();
                 s.prepare();
                 s.set_profile(Profile::Deep);
+            }),
+            ("training", |s| {
+                *s = fixtures::training_scene(features::training::Phase::Concealed);
+            }),
+            ("training-evaluating", |s| {
+                *s = fixtures::training_scene(features::training::Phase::Evaluating);
+            }),
+            ("training-feedback", |s| {
+                *s = fixtures::training_scene(features::training::Phase::Feedback);
+            }),
+            ("training-revealed", |s| {
+                *s = fixtures::training_scene(features::training::Phase::Revealed);
+            }),
+            ("training-summary", |s| {
+                *s = fixtures::training_scene(features::training::Phase::Revealed);
+                s.training.phase = features::training::Phase::Summary;
+            }),
+            ("training-identity", |s| {
+                *s = fixtures::training_scene(features::training::Phase::Concealed);
+                s.choose_player(engineroom_backend::review::types::FocusSide::White);
+            }),
+            ("training-ready", |s| {
+                *s = State::training_fixture();
+                s.page = Page::Review;
+            }),
+            ("training-empty", |s| {
+                *s = State::fixture();
+                s.page = Page::Review;
+                s.data_mut().real_result = None;
+                s.start_training();
+            }),
+            ("preview-coach", |s| {
+                *s = fixtures::preview_scene(
+                    features::export::PolicyChoice::Coach,
+                    features::export::PreviewStatus::Ready,
+                );
+            }),
+            ("preview-worksheet", |s| {
+                *s = fixtures::preview_scene(
+                    features::export::PolicyChoice::Worksheet,
+                    features::export::PreviewStatus::Ready,
+                );
+            }),
+            ("preview-loading", |s| {
+                *s = fixtures::preview_scene(
+                    features::export::PolicyChoice::Coach,
+                    features::export::PreviewStatus::Loading,
+                );
+            }),
+            ("preview-error", |s| {
+                *s = fixtures::preview_scene(
+                    features::export::PolicyChoice::Custom,
+                    features::export::PreviewStatus::Error,
+                );
+            }),
+            ("preview-empty", |s| {
+                *s = fixtures::preview_scene(
+                    features::export::PolicyChoice::Custom,
+                    features::export::PreviewStatus::Ready,
+                );
+            }),
+            ("preview-exporting", |s| {
+                *s = fixtures::preview_scene(
+                    features::export::PolicyChoice::Worksheet,
+                    features::export::PreviewStatus::Ready,
+                );
+                let key = s.workspace.active.expect("fixture review");
+                let snapshot = features::export::Snapshot {
+                    pgn: game::DEMO_PGN.into(),
+                    review: Box::new(s.real_result().clone().expect("fixture result")),
+                    policy: s.export_policy().expect("worksheet policy"),
+                };
+                s.export.begin(key, snapshot);
+            }),
+            ("preview-export-error", |s| {
+                *s = fixtures::preview_scene(
+                    features::export::PolicyChoice::Worksheet,
+                    features::export::PreviewStatus::Ready,
+                );
+                let key = s.workspace.active.expect("fixture review");
+                let snapshot = features::export::Snapshot {
+                    pgn: game::DEMO_PGN.into(),
+                    review: Box::new(s.real_result().clone().expect("fixture result")),
+                    policy: s.export_policy().expect("worksheet policy"),
+                };
+                s.export.begin(key, snapshot);
+                s.export.picked(Err("permissão negada".into()));
+            }),
+            ("review-export-coach", |s| {
+                *s = State::fixture();
+                s.page = Page::Review;
+                s.set_review_tab(state::ReviewTab::Summary);
+                s.export_select_policy(features::export::PolicyChoice::Coach);
+            }),
+            ("review-export-custom", |s| {
+                *s = State::fixture();
+                s.page = Page::Review;
+                s.set_review_tab(state::ReviewTab::Summary);
+                s.export_select_policy(features::export::PolicyChoice::Custom);
             }),
             ("review", |s| {
                 *s = State::fixture();
@@ -689,6 +850,11 @@ fn spec() -> AppSpec<State> {
             if s.review.playing {
                 tx.wake_after(std::time::Duration::from_millis(50));
             }
+            // Keep frames coming through an entry or reveal transition;
+            // `tick` settles it, so this is never a busy wait.
+            if s.training_active() && s.training.animation_running() {
+                tx.wake_after(std::time::Duration::from_millis(16));
+            }
             changed
         }),
         on_key: Some(|s, key, tx| {
@@ -700,6 +866,9 @@ fn spec() -> AppSpec<State> {
                 && matches!(key.key, rune::Key::Escape)
             {
                 components::history::cancel_delete(s, tx);
+                return true;
+            }
+            if mode_key(s, key, tx) {
                 return true;
             }
             // Control is literal on every platform; cmd is also set with it on Linux/Windows.

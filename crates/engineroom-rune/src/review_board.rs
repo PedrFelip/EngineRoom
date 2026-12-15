@@ -4,6 +4,9 @@ use super::*;
 
 impl State {
     pub fn go_to(&mut self, ply: usize) {
+        if self.training_active() {
+            return;
+        }
         if self.page == Page::Play {
             self.play_go_to(ply);
             return;
@@ -36,6 +39,9 @@ impl State {
         data.selected_candidate = 0;
     }
     pub fn go_to_variation(&mut self, index: usize, cursor: usize) {
+        if self.training_active() {
+            return;
+        }
         self.review.playing = false;
         let data = self.data_mut();
         let Some(variation) = data.variations.get_mut(index) else {
@@ -48,6 +54,9 @@ impl State {
         data.selected_candidate = 0;
     }
     pub fn next(&mut self) {
+        if self.training_active() {
+            return;
+        }
         if self.page == Page::Play {
             self.play_go_to(self.play.cursor() + 1);
             return;
@@ -65,6 +74,9 @@ impl State {
         }
     }
     pub fn previous(&mut self) {
+        if self.training_active() {
+            return;
+        }
         if self.page == Page::Play {
             self.play_go_to(self.play.cursor().saturating_sub(1));
             return;
@@ -95,6 +107,9 @@ impl State {
         }
     }
     pub fn first(&mut self) {
+        if self.training_active() {
+            return;
+        }
         if self.page == Page::Play {
             self.play_go_to(0);
             return;
@@ -113,6 +128,9 @@ impl State {
         }
     }
     pub fn last(&mut self) {
+        if self.training_active() {
+            return;
+        }
         if self.page == Page::Play {
             self.play_go_to(self.play.game().map_or(0, |g| g.moves.len()));
             return;
@@ -221,6 +239,9 @@ impl State {
             .apply_variation_classification(node_id, classification);
     }
     pub fn explore_candidate(&mut self) {
+        if self.training_active() {
+            return;
+        }
         let lines = self.candidates();
         let selected = self.data().selected_candidate;
         let Some(line) = lines.get(selected) else {
@@ -252,6 +273,9 @@ impl State {
         self.review.next_step = self.review.clock + 0.65;
     }
     pub fn toggle_playback(&mut self) {
+        if self.training_active() {
+            return;
+        }
         let was_not_playing = !self.review.playing;
         self.review.playing = !self.review.playing;
         self.review.next_step = self.review.clock + 0.65;
@@ -284,6 +308,9 @@ impl State {
     }
     pub fn tick(&mut self, now: f64) -> bool {
         self.review.clock = now;
+        if self.training_active() {
+            return self.tick_training(now);
+        }
         if !self.review.playing || now < self.review.next_step {
             return false;
         }
@@ -307,6 +334,10 @@ impl State {
         true
     }
     pub fn click_square(&mut self, index: usize) {
+        if self.training_active() {
+            self.training_click_square(index);
+            return;
+        }
         if self.page == Page::Play && !self.play_can_move() {
             return;
         }
@@ -340,6 +371,10 @@ impl State {
         self.update_board(BoardIntent::Select(selected));
     }
     pub fn promote(&mut self, role: Role) {
+        if self.training_active() {
+            self.training_promote(role);
+            return;
+        }
         if self.page == Page::Play && !self.play_can_move() {
             return;
         }
@@ -357,6 +392,9 @@ impl State {
         }
     }
     pub(crate) fn play_exploration_move(&mut self, m: shakmaty::Move) {
+        if self.training_active() {
+            return;
+        }
         if self.page == Page::Play {
             self.push_play_move(m);
             return;
@@ -382,13 +420,12 @@ impl State {
     pub fn critical_matches(&self, ply: usize) -> bool {
         self.classification(ply)
             .is_some_and(|class| class.critical())
-            && match self.review.learning_side {
-                LearningSide::All => true,
-                LearningSide::White => self.data().game.positions()[ply - 1].turn().is_white(),
-                LearningSide::Black => self.data().game.positions()[ply - 1].turn().is_black(),
-            }
+            && self.focus().side == self.move_side(ply)
     }
     pub fn next_critical(&mut self) {
+        if self.training_active() {
+            return;
+        }
         let (ply, len) = {
             let data = self.data();
             (data.ply, data.game.moves.len())
@@ -398,6 +435,9 @@ impl State {
         }
     }
     pub fn previous_critical(&mut self) {
+        if self.training_active() {
+            return;
+        }
         if let Some(ply) = (1..self.data().ply)
             .rev()
             .find(|&p| self.critical_matches(p))

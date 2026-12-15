@@ -26,6 +26,30 @@ O downloader instala Stockfish 19 em `binaries/`. O aplicativo distribuído
 inclui o motor. É possível apontar `ENGINE_ROOM_STOCKFISH` para outro executável
 durante o desenvolvimento.
 
+## Treinar e exportar
+
+Em cada revisão, escolha o jogador (Brancas ou Pretas) em **Lances** ou no
+**Resumo**. Uma importação do Chess.com reconhece o seu usuário quando ele
+corresponde a um único jogador; antes de uma escolha, o jogador sugerido segue
+a orientação do tabuleiro. A escolha fica salva com a revisão.
+
+**Treinar** propõe até cinco lances críticos desse jogador. O tabuleiro começa
+antes do lance anterior do adversário, anima esse lance e esconde linhas,
+avaliações e o lance jogado. Qualquer lance legal é avaliado por uma busca do
+Stockfish na posição resultante. É possível tentar de novo, revelar a melhor
+linha (R), pular (S), avançar (N), percorrer a linha com as setas e abrir o
+momento na revisão. Ctrl+Alt+B mostra ou oculta o painel à direita. O treino
+nunca altera a navegação, as variações ou o tabuleiro da revisão.
+
+O **Resumo** exporta o PGN anotado com uma política: **Padrão** marca erros e
+erros graves com a alternativa do motor; **Coach** e **Worksheet** são scripts
+Luau incluídos; **Personalizado** usa um arquivo `.luau` local, com acesso
+opcional às linhas do motor. Worksheet nunca recebe a linha do motor.
+**Visualizar anotações** mostra o resultado antes de salvar, e o arquivo
+exportado é idêntico à prévia. Os scripts rodam isolados no backend, sem acesso
+a arquivos ou rede; a API está em
+[`crates/engineroom-backend/src/export/luau/API.md`](crates/engineroom-backend/src/export/luau/API.md).
+
 ## Jogar contra Stockfish
 
 A navegação **Jogar contra Stockfish** abre uma partida local, sem relógio, com

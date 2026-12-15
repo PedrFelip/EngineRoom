@@ -55,13 +55,6 @@ pub enum ReviewTab {
     Analysis,
     Summary,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LearningSide {
-    #[default]
-    All,
-    White,
-    Black,
-}
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -135,6 +128,16 @@ mod history_actions;
 #[path = "settings_actions.rs"]
 mod settings_actions;
 
+#[path = "training_actions.rs"]
+mod training_actions;
+
+#[path = "export_actions.rs"]
+mod export_actions;
+
+#[cfg(test)]
+#[path = "training_tests.rs"]
+mod training_tests;
+
 #[path = "session_state.rs"]
 mod session_state;
 
@@ -179,6 +182,8 @@ pub struct State {
     pub bridge_error: Option<String>,
     /// Annotated PGN export: save dialog and the backend request in flight.
     pub(crate) export: crate::features::export::ExportState,
+    /// "Find the best move" run over the active review, if any.
+    pub training: crate::features::training::Training,
     pub page: Page,
     pub previous_page: Page,
     pub section: SettingsSection,
@@ -205,6 +210,7 @@ impl Default for State {
             audio: Default::default(),
             bridge_error: None,
             export: Default::default(),
+            training: Default::default(),
             page: Page::Home,
             previous_page: Page::Home,
             section: SettingsSection::Preferences,
@@ -281,6 +287,9 @@ impl State {
 
     /// Presentation of the visible board, read in place.
     pub(crate) fn board(&self) -> &BoardView {
+        if self.training_active() {
+            return &self.training.board;
+        }
         if self.page == Page::Play {
             self.play
                 .current()
@@ -305,6 +314,10 @@ impl State {
     /// Applies one presentation transition to the visible board. Returns
     /// whether a saved field changed.
     pub(crate) fn update_board(&mut self, intent: BoardIntent) -> bool {
+        if self.training_active() {
+            // Training owns its own unsaved board presentation.
+            return self.training.board.apply(intent, Persisted::Nothing);
+        }
         if self.page == Page::Play {
             if self.play.active.is_some() {
                 self.update_match_board(intent)
@@ -340,6 +353,9 @@ impl State {
     }
     pub fn flip_board(&mut self) {
         self.update_board(BoardIntent::Flip);
+        if self.page != Page::Play && !self.training_active() {
+            self.follow_review_flip();
+        }
     }
     pub fn clear_square_selection(&mut self) {
         self.update_board(BoardIntent::Select(None));
@@ -423,6 +439,9 @@ impl State {
 #[cfg(test)]
 impl State {
     pub fn board_mut(&mut self) -> &mut BoardView {
+        if self.training_active() {
+            return &mut self.training.board;
+        }
         if self.page == Page::Play {
             match self
                 .play
