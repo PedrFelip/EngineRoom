@@ -5,6 +5,7 @@ use crate::db::{
     evidence::{EvidenceCache, EvidencePut},
     games::{NewGame, Store, StoredGame},
     mode::Mode,
+    pool::ConnectionPool,
 };
 use engineroom_application::review::repository::ContextualEvaluation;
 use engineroom_application::review::{core, engine::Task, types::*};
@@ -12,7 +13,7 @@ use shakmaty::Position;
 use std::path::PathBuf;
 
 pub struct SqliteRepository {
-    path: PathBuf,
+    pool: std::sync::Arc<ConnectionPool>,
     active: std::sync::Arc<tokio::sync::watch::Sender<usize>>,
 }
 #[cfg(test)]
@@ -30,7 +31,7 @@ impl SqliteRepository {
     pub fn new(path: PathBuf) -> Self {
         let (active, _) = tokio::sync::watch::channel(0);
         Self {
-            path,
+            pool: std::sync::Arc::new(ConnectionPool::new(path)),
             active: std::sync::Arc::new(active),
         }
     }
@@ -88,11 +89,11 @@ impl SqliteRepository {
     }
     /// Computes stored data sizes.
     pub async fn storage_stats(&self) -> Result<crate::db::stats::StorageStats> {
-        let path = self.path.clone();
+        let pool = self.pool.clone();
         self.db("storage.stats", ReviewErrorCode::Persistence, move |c| {
             let mut stats = crate::db::stats::Stats::new(c).compute()?;
             // Preserve the desktop fallback when file metadata is unavailable.
-            stats.db_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            stats.db_bytes = std::fs::metadata(pool.path()).map(|m| m.len()).unwrap_or(0);
             Ok(stats)
         })
         .await
@@ -103,11 +104,10 @@ impl SqliteRepository {
         code: ReviewErrorCode,
         run: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T> {
-        let path = self.path.clone();
+        let pool = self.pool.clone();
         self.blocking(operation, code, move || {
-            let conn = crate::db::open_file(&path)
-                .map_err(|e| ReviewError::with_source(code, operation, e))?;
-            run(&conn).map_err(|e| ReviewError::with_source(code, operation, e))
+            let error = move |e| ReviewError::with_source(code, operation, e);
+            pool.with(error, |conn| run(conn).map_err(error))
         })
         .await
     }
