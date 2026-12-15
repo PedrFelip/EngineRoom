@@ -86,3 +86,41 @@ fn open_failure_is_reported_through_the_callback() {
         .unwrap_err();
     assert!(error.starts_with("open: "));
 }
+
+#[test]
+fn connections_use_wal_without_fsync_per_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = ConnectionPool::new(dir.path().join("pool.db"));
+    let (mode, synchronous) = pool
+        .with(
+            |e| e,
+            |c| {
+                let mode: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+                let synchronous: i64 = c.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
+                Ok((mode, synchronous))
+            },
+        )
+        .unwrap();
+    assert_eq!(mode, "wal");
+    assert_eq!(synchronous, 1, "synchronous = NORMAL");
+}
+
+#[test]
+fn readers_are_not_blocked_by_an_open_write_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pool.db");
+    let pool = ConnectionPool::new(path.clone());
+    pool.with(|e| e, |_| Ok(())).unwrap();
+    let writer = crate::db::open_file(&path).unwrap();
+    writer.busy_timeout(std::time::Duration::ZERO).unwrap();
+    writer
+        .execute_batch("BEGIN IMMEDIATE; DELETE FROM games;")
+        .unwrap();
+    let reader = Connection::open(&path).unwrap();
+    reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let games: i64 = reader
+        .query_row("SELECT count(*) FROM games", [], |r| r.get(0))
+        .expect("WAL readers must not wait for the writer");
+    assert_eq!(games, 0);
+    writer.execute_batch("COMMIT").unwrap();
+}

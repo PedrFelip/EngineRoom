@@ -93,7 +93,7 @@ impl SqliteRepository {
         self.db("storage.stats", ReviewErrorCode::Persistence, move |c| {
             let mut stats = crate::db::stats::Stats::new(c).compute()?;
             // Preserve the desktop fallback when file metadata is unavailable.
-            stats.db_bytes = std::fs::metadata(pool.path()).map(|m| m.len()).unwrap_or(0);
+            stats.db_bytes = crate::db::stats::file_bytes(pool.path());
             Ok(stats)
         })
         .await

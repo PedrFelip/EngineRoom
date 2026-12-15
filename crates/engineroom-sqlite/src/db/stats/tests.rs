@@ -78,3 +78,20 @@ fn storage_stats_zera_apos_clear_de_ambas_as_tabelas() {
     assert_eq!(depois.cache_bytes, 0, "cache_bytes volta a zero após clear");
     assert_eq!(depois.games_bytes, 0, "games_bytes volta a zero após clear");
 }
+
+#[test]
+fn file_bytes_includes_uncheckpointed_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stats.db");
+    assert_eq!(file_bytes(&path), 0, "missing database counts as empty");
+    let conn = crate::db::open_file(&path).unwrap();
+    Store::new(&conn).save(&partida_exemplo()).unwrap();
+    let wal = std::fs::metadata(dir.path().join("stats.db-wal"))
+        .expect("commit stays in the WAL while a connection is open")
+        .len();
+    assert!(wal > 0);
+    assert_eq!(
+        file_bytes(&path),
+        std::fs::metadata(&path).unwrap().len() + wal
+    );
+}

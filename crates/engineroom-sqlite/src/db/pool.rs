@@ -68,6 +68,7 @@ impl ConnectionPool {
             return Ok(conn);
         }
         let conn = Connection::open(&self.path)?;
+        super::configure(&conn)?;
         if !self.migrated.load(Ordering::Acquire) {
             super::migrations::migrate(&conn)?;
             self.migrated.store(true, Ordering::Release);
