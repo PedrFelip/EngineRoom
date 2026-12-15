@@ -479,3 +479,64 @@ fn malformed_pv_tokens_never_splice_disconnected_moves() {
         assert!(missing.pv.is_empty(), "token {bad}");
     }
 }
+
+#[tokio::test]
+async fn restricted_comparison_searches_the_given_roots_once_and_bypasses_the_cache() {
+    let f = factory(FakeState::default());
+    let repo = Arc::new(MemoryRepo::default());
+    let mut pipeline = Pipeline::new(f.clone(), repo.clone());
+    let (_tx, cancel) = cancel();
+    let game = core::extract("1. e4").unwrap();
+    let mut request = request(&game.fens[0]);
+    request.search_moves = vec!["e2e4".into(), "d2d4".into(), "e2e3".into()];
+    let mut events = Vec::new();
+    pipeline
+        .live(&request, &settings(), &cancel, &mut |e| events.push(e))
+        .await
+        .unwrap();
+    let state = f.state.lock().unwrap();
+    assert_eq!(state.searches, 1);
+    assert!(
+        state
+            .sent
+            .iter()
+            .any(|c| c.starts_with("go movetime ") && c.ends_with(" searchmoves e2e4 d2d4 e2e3")),
+        "{:?}",
+        state.sent
+    );
+    assert!(
+        state
+            .sent
+            .iter()
+            .any(|c| c == "setoption name MultiPV value 3")
+    );
+    drop(state);
+    assert!(repo.writes.lock().unwrap().is_empty());
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::LiveCompleted { analysis, .. }
+            if analysis.search.as_ref().is_some_and(|s| s.purpose == "comparison" && s.multipv == 3)
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Classification { .. }))
+    );
+}
+
+#[tokio::test]
+async fn restricted_comparison_rejects_malformed_moves() {
+    let f = factory(FakeState::default());
+    let mut pipeline = Pipeline::new(f.clone(), Arc::new(MemoryRepo::default()));
+    let (_tx, cancel) = cancel();
+    let game = core::extract("1. e4").unwrap();
+    let mut request = request(&game.fens[0]);
+    request.search_moves = vec!["e2e4; quit".into()];
+    assert!(
+        pipeline
+            .live(&request, &settings(), &cancel, &mut |_| {})
+            .await
+            .is_err()
+    );
+    assert_eq!(f.state.lock().unwrap().searches, 0);
+}

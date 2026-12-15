@@ -1,8 +1,8 @@
 //! Full review presentation with deterministic fixture scenes and legal board exploration.
-use super::{board, review_analysis, review_feedback, review_graph, review_summary, ui};
+use super::{board, player, review_analysis, review_feedback, review_graph, review_summary, ui};
 use crate::{
     layout::Layout,
-    state::{FrameAnalysis, LearningSide, Page, ReviewTab, State},
+    state::{FrameAnalysis, Page, ReviewTab, State},
 };
 use rune::{Color, Cursor, Drag, El, GrowthSpec, Icon, Phase, ScrollSpec, col, el, row};
 use rune_kit::{
@@ -60,29 +60,62 @@ pub(super) fn panel_toggle(s: &State, k: &Kit) -> El {
     .on_press(|s: &mut State| s.review_sidebar.toggle())
 }
 
+/// Right-docked pane: Play's inspector, the training or preview panel while
+/// one of those modes is open, otherwise the review inspector.
 pub fn docked_sidebar(s: &State, k: &Kit, top_inset: f32, frame: &FrameAnalysis<'_>) -> El {
-    row()
-        .key("review-sidebar-pane")
-        .w(s.review_sidebar.width() + 10.0)
-        .h_full()
-        .child(resize_grip(s))
-        .child(
-            (if s.page == Page::Play {
-                super::play::inspector(s, k)
-            } else {
-                inspector(s, k, false, frame)
-            })
-            .w(s.review_sidebar.width())
-            .h_full()
-            .pt(top_inset),
-        )
+    if s.page == Page::Play {
+        return docked_pane(
+            s,
+            "review-sidebar-pane",
+            "review-sidebar-grip",
+            "Redimensionar painéis da revisão",
+            "focus-board",
+            super::play::inspector(s, k),
+            top_inset,
+        );
+    }
+    if s.training_active() {
+        return super::training::docked_sidebar(s, k, top_inset);
+    }
+    if s.preview_open() {
+        return super::preview::docked_sidebar(s, k, top_inset);
+    }
+    docked_pane(
+        s,
+        "review-sidebar-pane",
+        "review-sidebar-grip",
+        "Redimensionar painéis da revisão",
+        "focus-board",
+        inspector(s, k, false, frame),
+        top_inset,
+    )
 }
 
-fn resize_grip(s: &State) -> El {
-    el().key("review-sidebar-grip")
-        .focus_return("focus-board")
+/// Shared right-docked pane frame: a resize grip and a content pane. Review,
+/// training and preview all use the review sidebar width, so they share one
+/// resizable right slot.
+pub(crate) fn docked_pane(
+    s: &State,
+    pane_key: &str,
+    grip_key: &str,
+    grip_label: &str,
+    focus_return: &str,
+    content: El,
+    top_inset: f32,
+) -> El {
+    row()
+        .key(pane_key)
+        .w(s.review_sidebar.width() + 10.0)
+        .h_full()
+        .child(resize_grip(s, grip_key, grip_label, focus_return))
+        .child(content.w(s.review_sidebar.width()).h_full().pt(top_inset))
+}
+
+fn resize_grip(s: &State, key: &str, label: &str, focus_return: &str) -> El {
+    el().key(key)
+        .focus_return(focus_return)
         .role("separator")
-        .label("Redimensionar painéis da revisão")
+        .label(label)
         .range_value(
             s.review_sidebar.width() as f64,
             s.review_sidebar.min_width() as f64,
@@ -113,9 +146,23 @@ fn resize_grip(s: &State) -> El {
         })
 }
 
+/// Shared surface for a docked inspector panel. Concrete panels provide
+/// their own key, label and focus-return target, then append content.
+pub(crate) fn inspector_surface(key: &str, label: &str, focus_return: &str, k: &Kit) -> El {
+    col()
+        .key(key)
+        .role("region")
+        .label(label)
+        .focus_return(focus_return)
+        .min_h(0.0)
+        .padding(16.0)
+        .gap(12.0)
+        .fill(k.c.bg_deep)
+}
+
 macro_rules! octicon {
     ($name:ident, $file:literal, $label:literal) => {
-        static $name: Icon = Icon {
+        pub(super) static $name: Icon = Icon {
             name: $label,
             view: 16.0,
             body: concat!(
@@ -389,23 +436,7 @@ pub(super) fn workspace(
         .child(playback(s, k))
 }
 fn learning(s: &State, k: &Kit) -> El {
-    let selected = match s.review.learning_side {
-        LearningSide::All => 0,
-        LearningSide::White => 1,
-        LearningSide::Black => 2,
-    };
-    let filter = SegmentedControl::new(&["Todas", "Brancas", "Pretas"], Some(selected))
-        .label("Filtrar momentos críticos")
-        .width(None)
-        .on_pick(|s: &mut State, i, _| {
-            s.review.learning_side = match i {
-                0 => LearningSide::All,
-                1 => LearningSide::White,
-                _ => LearningSide::Black,
-            }
-        })
-        .build(k)
-        .key("learning-filter");
+    let filter = player::selector(s, k, "learning-filter", "Escolher jogador");
     let mut items = col().gap(8.0).child(filter);
     let critical: Vec<usize> = (1..=s.game().moves.len())
         .filter(|&p| s.critical_matches(p))
@@ -415,7 +446,10 @@ fn learning(s: &State, k: &Kit) -> El {
             if critical.is_empty() {
                 "Nenhum momento crítico neste filtro".to_string()
             } else {
-                format!("{} momentos críticos · escolha um lance", critical.len())
+                format!(
+                    "{} momentos críticos · clique para ver no tabuleiro",
+                    critical.len()
+                )
             },
             12.0,
             k.c.text_muted,
@@ -446,7 +480,13 @@ fn learning(s: &State, k: &Kit) -> El {
         );
     }
     items = items.child(moves);
-    ui::section("Momentos para aprender", items, k)
+    items = items.child(player::training_entry(
+        s,
+        k,
+        "start-training",
+        "start-training-opposite",
+    ));
+    ui::section("Aprenda com os erros", items, k)
 }
 fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option<El> {
     if indices.is_empty() {
@@ -911,15 +951,7 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
         ReviewTab::Analysis => review_analysis::view(s, k, frame).key("review-analysis"),
         ReviewTab::Summary => review_summary::view(s, k).key("review-summary"),
     };
-    col()
-        .key("review-inspector")
-        .role("region")
-        .label("Painéis da revisão")
-        .focus_return("focus-board")
-        .min_h(0.0)
-        .padding(16.0)
-        .gap(12.0)
-        .fill(k.c.bg_deep)
+    inspector_surface("review-inspector", "Painéis da revisão", "focus-board", k)
         .children((!stacked).then(|| {
             row()
                 .key("review-inspector-header")
@@ -1077,6 +1109,12 @@ pub fn view(
     layers: &mut Vec<El>,
     frame: &FrameAnalysis<'_>,
 ) -> El {
+    if s.training_active() {
+        return super::training::view(s, k, layout, layers, frame);
+    }
+    if s.preview_open() {
+        return super::preview::view(s, k, layout);
+    }
     review_analysis::dialog(s, k, layers);
     promotion_dialog(s, k, layers);
     let subtitle = if s.export_in_progress() {

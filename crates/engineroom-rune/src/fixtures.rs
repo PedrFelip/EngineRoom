@@ -104,7 +104,30 @@ pub fn long_pgn(plies: usize) -> String {
     )
 }
 
+/// Gives White deterministic mistakes too, so training works from the
+/// default board-bottom player as well as from an explicit opposite choice.
+/// Only training fixtures use it; the shared review fixture stays unchanged.
+pub fn with_white_mistakes(result: &mut ReviewResult) {
+    for m in &mut result.moves {
+        if m.played.color == "w" && m.played.ply == 13 {
+            m.classification = Classification::Erro;
+            m.win_pct_loss = 16.0;
+        }
+        if m.played.color == "w" && m.played.ply == 11 {
+            m.win_pct_loss = 18.0;
+        }
+    }
+}
+
 impl State {
+    /// The review fixture with challenges for both players.
+    pub fn training_fixture() -> Self {
+        let mut state = Self::fixture();
+        if let Some(result) = state.data_mut().real_result.as_mut() {
+            with_white_mistakes(result);
+        }
+        state
+    }
     pub fn fixture() -> Self {
         Self::fixture_with(game::DEMO_PGN)
     }
@@ -282,4 +305,125 @@ pub fn play_scene(count: usize) -> State {
         }
     }
     s
+}
+
+/// Deterministic training scene at `phase`, settled with no running motion.
+pub fn training_scene(phase: crate::features::training::Phase) -> State {
+    use crate::features::training::Phase as P;
+    use shakmaty::{EnPassantMode, fen::Fen, uci::UciMove};
+    let mut state = State::training_fixture();
+    state.page = crate::state::Page::Review;
+    state.start_training();
+    let Some(challenge) = state.training.challenge().cloned() else {
+        return state;
+    };
+    let parsed: Chess = challenge
+        .pre_fen
+        .trim()
+        .parse::<Fen>()
+        .ok()
+        .and_then(|fen| fen.into_position(CastlingMode::Standard).ok())
+        .expect("fixture challenge FEN");
+    let m = challenge
+        .best_uci
+        .parse::<UciMove>()
+        .expect("fixture best UCI")
+        .to_move(&parsed)
+        .expect("fixture best move is legal");
+    let san = SanPlus::from_move_and_play_unchecked(&mut parsed.clone(), m).to_string();
+    let mut after = parsed;
+    after.play_unchecked(m);
+    let fen = Fen::from_position(&after, EnPassantMode::Legal).to_string();
+    match phase {
+        P::Evaluating => {
+            state.training.phase = P::Evaluating;
+            state.training.request_fen = Some(fen);
+            state.training.attempt_uci = Some(challenge.best_uci.clone());
+            state.training.attempt_san = Some(san);
+            state.workspace.update_live(|data| data.live_running = true);
+        }
+        P::Feedback => {
+            let feedback = engineroom_backend::review::training::grade_attempt(
+                &challenge,
+                &challenge.best_uci,
+                engineroom_backend::review::training::MoveScores {
+                    attempt: challenge.best_cp,
+                    best: challenge.best_cp,
+                    played: None,
+                },
+            );
+            state.training.phase = P::Feedback;
+            state.training.attempt_uci = Some(challenge.best_uci.clone());
+            state.training.attempt_san = Some(san);
+            state.training.feedback = Some(feedback);
+        }
+        P::Revealed => state.training_reveal(),
+        P::Concealed | P::Inactive | P::Gate | P::Summary => {}
+    }
+    // Static snapshots capture the settled board; entry and reveal motion
+    // are exercised through scripted interaction checks instead.
+    state.finish_training_animation();
+    state
+}
+
+/// Deterministic annotation preview with the backend producer applied.
+pub fn preview_scene(
+    policy: crate::features::export::PolicyChoice,
+    status: crate::features::export::PreviewStatus,
+) -> State {
+    use crate::features::export::{CustomScript, PolicyChoice, Preview, PreviewStatus};
+    use engineroom_backend::export::{LuauPolicy, luau};
+    let mut state = State::fixture();
+    state.page = crate::state::Page::Review;
+    state.set_review_tab(crate::state::ReviewTab::Summary);
+    let key = state.workspace.active.expect("fixture review");
+    let custom = "return { annotations = {} }";
+    {
+        let choice = state.export.choice_mut(key);
+        choice.policy = policy;
+        if policy == PolicyChoice::Custom {
+            choice.custom = Some(CustomScript {
+                name: "vazio.luau".into(),
+                source: custom.into(),
+            });
+        }
+    }
+    let mut preview = Preview {
+        key,
+        policy,
+        request_id: 1,
+        status: PreviewStatus::Loading,
+        data: None,
+        error: None,
+        cursor: 0,
+    };
+    match status {
+        PreviewStatus::Ready => {
+            let luau_policy = match policy {
+                PolicyChoice::Worksheet => LuauPolicy::Worksheet,
+                PolicyChoice::Custom => LuauPolicy::Custom {
+                    source: custom.into(),
+                    engine_lines: false,
+                },
+                PolicyChoice::Coach | PolicyChoice::Standard => LuauPolicy::Coach,
+            };
+            let data = luau::produce(
+                game::DEMO_PGN,
+                &result_for(game::DEMO_PGN),
+                state.focus().side,
+                &luau_policy,
+            )
+            .expect("fixture preview is legal");
+            state.export.preview = Some(preview);
+            state.export.preview_finished(1, Ok(Box::new(data)));
+            return state;
+        }
+        PreviewStatus::Error => {
+            preview.status = PreviewStatus::Error;
+            preview.error = Some("Script Luau: erro de compilação".into());
+        }
+        PreviewStatus::Loading => {}
+    }
+    state.export.preview = Some(preview);
+    state
 }

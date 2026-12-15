@@ -788,6 +788,7 @@ fn real_stockfish_bridge_completion_live_cancel_and_reopen() {
             variation_node_id: None,
             source_fen: None,
             source_analysis: None,
+            search_moves: Vec::new(),
         },
         settings: LiveSettings {
             search_seconds: 1,
@@ -1566,6 +1567,7 @@ fn real_stockfish_native_scheduler_serves_navigation_before_review_completion() 
                 variation_node_id: None,
                 source_fen: None,
                 source_analysis: None,
+                search_moves: Vec::new(),
             },
             settings: LiveSettings {
                 search_seconds: 1,

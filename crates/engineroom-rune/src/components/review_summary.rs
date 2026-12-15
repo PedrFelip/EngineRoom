@@ -1,8 +1,143 @@
 //! Accuracy, phase breakdown and classification counts from the analyzed game.
-use super::{review_feedback, review_graph, ui};
-use crate::{review_data::CLASSES, state::State};
+use super::{player, review_feedback, review_graph, ui};
+use crate::{
+    features::{
+        export::PolicyChoice,
+        training::{eligible_count, side_label},
+    },
+    review_data::CLASSES,
+    state::State,
+};
+use engineroom_backend::review::types::FocusSide;
 use rune::{Color, El, col, el, row};
-use rune_kit::Kit;
+use rune_kit::{ControlSize, Kit, SegmentedControl, Switch};
+
+fn training_card(s: &State, k: &Kit) -> El {
+    let focus = s.focus();
+    let count = eligible_count(s.data().real_result.as_ref(), &focus);
+    let game = s.game();
+    let selected = if focus.side == FocusSide::White {
+        &game.white
+    } else {
+        &game.black
+    };
+    let card = col()
+        .key("training-card")
+        .gap(10.0)
+        .child(
+            ui::label(
+                if count > 0 {
+                    format!(
+                        "Volte às {count} posições em que {selected} ({}) mais perdeu vantagem e encontre o melhor lance em cada uma.",
+                        side_label(focus.side),
+                    )
+                } else {
+                    "Volte às posições em que um jogador errou e encontre o melhor lance.".to_owned()
+                },
+                13.0,
+                k.c.text_muted,
+            )
+            .wrap()
+            .w_full(),
+        )
+        .child(player::selector(
+            s,
+            k,
+            "summary-player",
+            "Trocar jogador",
+        ))
+        .child(player::training_entry(
+            s,
+            k,
+            "summary-training",
+            "summary-training-opposite",
+        ));
+    ui::section("Aprenda com os erros", card, k)
+}
+
+/// Annotation policy, optional Luau script, preview and export.
+fn export_card(s: &State, k: &Kit) -> El {
+    let choice = s.export_choice();
+    let labels = PolicyChoice::ALL.map(PolicyChoice::label);
+    let policy = SegmentedControl::new(
+        &labels,
+        PolicyChoice::ALL.iter().position(|p| *p == choice.policy),
+    )
+    .label("Política de anotação")
+    .width(None)
+    .on_pick(|s: &mut State, index, _| {
+        s.export_select_policy(PolicyChoice::ALL[index.min(PolicyChoice::ALL.len() - 1)])
+    })
+    .build(k)
+    .key("export-policy");
+    let mut card = col().key("export-card").gap(10.0).child(policy).child(
+        ui::label(choice.policy.description(), 13.0, k.c.text_muted)
+            .wrap()
+            .w_full(),
+    );
+    if choice.policy == PolicyChoice::Custom {
+        let pick = ui::button("export-pick-script", "Escolher script .luau", k);
+        card = card
+            .child(if s.script_loading() {
+                pick.disabled(true)
+            } else {
+                pick.on_press(State::export_pick_script)
+            })
+            .child(
+                ui::label(
+                    choice.custom.as_ref().map_or_else(
+                        || "Nenhum script carregado.".into(),
+                        |custom| format!("Script: {}", custom.name),
+                    ),
+                    12.0,
+                    k.c.text_muted,
+                )
+                .key("export-script-name"),
+            )
+            .children(choice.script_error.as_deref().map(|error| {
+                ui::label(error, 12.0, k.c.danger.fg)
+                    .key("export-script-error")
+                    .role("alert")
+                    .wrap()
+                    .w_full()
+            }))
+            .child(
+                Switch::new(choice.engine_lines)
+                    .control_size(ControlSize::Small)
+                    .label("Permitir linhas do motor no script")
+                    .on_toggle(State::export_toggle_engine_lines)
+                    .build(k)
+                    .key("export-engine-data"),
+            );
+    }
+    let busy = s.export_busy();
+    let preview = ui::button("export-preview", "Visualizar anotações", k);
+    let export = ui::button("export-run", "Exportar PGN anotado", k);
+    card = card.child(
+        row()
+            .gap(10.0)
+            .flex_wrap()
+            .children((choice.policy != PolicyChoice::Standard).then(|| {
+                if s.can_preview_annotations() {
+                    // Preview swaps the whole review surface in one frame, so
+                    // no engine surface crossfades over a Worksheet question.
+                    preview.on_press(|s: &mut State, tx: &mut rune::Tx| {
+                        tx.settle();
+                        s.open_annotation_preview();
+                    })
+                } else {
+                    preview.disabled(true)
+                }
+            }))
+            .child(if busy || !s.can_export_pgn() {
+                export.disabled(true)
+            } else {
+                export.on_press(State::export_pgn)
+            }),
+    );
+    ui::section("Exportar PGN anotado", card, k)
+}
+
 pub fn view(s: &State, k: &Kit) -> El {
     if let Some(result) = &s.real_result() {
         let mut counts = col().gap(8.0);
@@ -24,6 +159,8 @@ pub fn view(s: &State, k: &Kit) -> El {
         return col()
             .gap(16.0)
             .child(review_graph::chart(s, k))
+            .child(training_card(s, k))
+            .child(export_card(s, k))
             .child(accuracy(result.accuracy.white, result.accuracy.black, k))
             .child(ui::section(
                 "Qualidade dos lances · Brancas / Pretas",
