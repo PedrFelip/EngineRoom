@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.4.1](https://github.com/PedrFelip/EngineRoom/compare/v3.4.0...v3.4.1) (2026-12-15)
+
+
+### Desempenho
+
+* **play:** oponente responde 270 ms mais rápido e ajudas de treino 2× mais rápidas ([#147](https://github.com/PedrFelip/EngineRoom/issues/147)) ([a56c72f](https://github.com/PedrFelip/EngineRoom/commit/a56c72fc30d48ca3fbd6957b66ad359fe0112371))
+* **sqlite:** consultas ao cache até 7× mais rápidas reaproveitando conexões ([#145](https://github.com/PedrFelip/EngineRoom/issues/145)) ([f01ed56](https://github.com/PedrFelip/EngineRoom/commit/f01ed5693cf81283be75733456447165caf73c48))
+* **sqlite:** gravações no cache 100× mais rápidas em disco com WAL ([#146](https://github.com/PedrFelip/EngineRoom/issues/146)) ([a1e547c](https://github.com/PedrFelip/EngineRoom/commit/a1e547c9a4068463ab591a2b11649449e462552e))
+
 ## [3.4.0](https://github.com/PedrFelip/EngineRoom/compare/v3.3.0...v3.4.0) (2026-12-15)
 
 

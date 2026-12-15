@@ -1,6 +1,6 @@
 [package]
 name = "engineroom-application"
-version = "3.4.0"
+version = "3.4.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
