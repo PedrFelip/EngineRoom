@@ -94,12 +94,11 @@ jobs:
           else
             echo "::notice::A base $BASE não tem o harness de métricas; só o PR será medido."
           fi
-      # Base and PR builds share one target directory (dependencies compile
-      # once) and their runs alternate, so runner drift hits both sides alike.
+      # Keep Cargo artifacts local to each checkout. Sharing target can link
+      # the previous round’s base libraries into the PR (or vice versa).
       - name: Measure base and PR
         env:
           BASE_HARNESS: ${{ steps.base.outputs.harness }}
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           for round in 1 2 3; do
             ./scripts/perf-metrics.sh "$RUNNER_TEMP/head.jsonl" 1
