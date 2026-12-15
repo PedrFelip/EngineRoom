@@ -1423,15 +1423,25 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
         created_at: "9999".into(),
         id: i64::MAX,
     });
-    let moved = dir.join("offline");
-    std::fs::rename(&data_dir, &moved).expect("make database unavailable");
+    // Pooled connections keep the file open and WAL readers keep cached
+    // pages, so take the table away in SQL: every connection sees the schema
+    // change and fails until the table comes back.
+    let db = data_dir.join("history.db");
+    let admin = engineroom_backend::host::adapters::sqlite::open_file(&db).expect("open database");
+    admin
+        .execute_batch("ALTER TABLE games RENAME TO games_offline")
+        .expect("make games unavailable");
     rt.state.next_history();
     settle(&mut rt, &wake);
     assert!(
         rt.state.history.error.is_some(),
         "pagination failure must be visible"
     );
-    std::fs::rename(&moved, &data_dir).expect("restore database");
+    // A connection opened meanwhile may have migrated an empty table.
+    admin
+        .execute_batch("DROP TABLE IF EXISTS games; ALTER TABLE games_offline RENAME TO games")
+        .expect("restore games");
+    drop(admin);
     retry(&mut rt);
     settle(&mut rt, &wake);
     assert!(rt.state.history.error.is_none());
