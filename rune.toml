@@ -1,0 +1,4 @@
+[dev]
+bin = "engineroom-rune"
+mode = "auto"
+patch = ["crates/engineroom-rune/src/components/**/*.rs"]
