@@ -465,6 +465,7 @@ impl EngineFactory for Fake {
                     "uciok",
                     "readyok",
                     "readyok",
+                    "readyok",
                     "bestmove e2e4 ponder e7e5",
                 ]
                 .map(str::to_owned)
@@ -623,6 +624,16 @@ fn training_aid_failure_and_cancellation_await_teardown() {
             )],
         ));
         assert!(result.is_err(), "fake omits evaluation or cancels");
+        for reset in [
+            "setoption name Threads value 1",
+            "setoption name UCI_LimitStrength value false",
+            "ucinewgame",
+        ] {
+            assert!(
+                commands.lock().unwrap().iter().any(|cmd| cmd == reset),
+                "missing {reset}"
+            );
+        }
         assert_eq!(
             commands
                 .lock()

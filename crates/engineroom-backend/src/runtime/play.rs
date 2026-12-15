@@ -63,7 +63,7 @@ impl BackendHandle {
             request,
             kind,
             move |cancel| async move {
-                let result = job(inner.factory.clone(), cancel.clone()).await;
+                let result = job(inner.play_factory.clone(), cancel.clone()).await;
                 if cancel.check().is_ok() {
                     inner.data(event(request, result.map_err(BackendError::Review)));
                 }

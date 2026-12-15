@@ -126,6 +126,19 @@ fn draw_candidate(ranks: Vec<Option<(PackedMove, i32)>>) -> Option<String> {
         .map(|(m, _)| m)
 }
 
+// A parked engine may still carry the previous opponent's Elo and hash.
+async fn full_strength(port: &mut dyn EnginePort, cancel: &Cancellation) -> Result<()> {
+    for command in [
+        "setoption name Threads value 1",
+        "setoption name UCI_LimitStrength value false",
+        "ucinewgame",
+    ] {
+        engine::send(port, command, cancel).await?;
+    }
+    engine::ask(port, "isready", "readyok", 10_000, cancel).await?;
+    Ok(())
+}
+
 async fn draw_search(
     port: &mut dyn EnginePort,
     cancel: &Cancellation,
@@ -133,8 +146,7 @@ async fn draw_search(
 ) -> Result<String> {
     let count = position.count;
     engine::configure(port, Some(1), Some(32), count as u32, cancel).await?;
-    engine::send(port, "setoption name UCI_LimitStrength value false", cancel).await?;
-    engine::ask(port, "isready", "readyok", 10_000, cancel).await?;
+    full_strength(port, cancel).await?;
     engine::send(port, &position.command, cancel).await?;
     let read = async {
         engine::send(port, "go movetime 1500", cancel).await?;
@@ -317,6 +329,7 @@ pub async fn evaluate_aids(
     let mut port = factory.acquire(cancel).await?;
     let result = async {
         engine::configure(port.as_mut(), Some(1), Some(32), 1, cancel).await?;
+        full_strength(port.as_mut(), cancel).await?;
         for (index, fen, turn) in pending {
             let cp = engine::evaluate(port.as_mut(), &fen, Mode::Time, 250, 10_000, cancel)
                 .await?
