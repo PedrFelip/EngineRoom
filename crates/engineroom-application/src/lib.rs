@@ -5,4 +5,5 @@
 //! `engineroom-sqlite`.
 
 pub mod db;
+pub mod play;
 pub mod review;

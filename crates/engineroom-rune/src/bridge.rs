@@ -4,8 +4,7 @@
 //! tasks, generation registry, cancellation and ordered shutdown now live
 //! in `engineroom-backend`. This module keeps only Rune/desktop concerns:
 //! converting the Rune [`rune::Waker`], resolving the engine/database
-//! paths and CLI/environment modes, delegating host composition, and adapting play jobs (which use Rune's
-//! match types) to the typed backend job interface. The rest of the crate
+//! paths and CLI/environment modes, and delegating host composition. The rest of the crate
 //! talks to the backend through the typed [`Command`]/[`Query`]/
 //! [`BackendEvent`] API re-exported here, never through infrastructure
 //! types; errors stay [`BackendError`] until the UI presents them.
@@ -137,27 +136,17 @@ impl Bridge {
     }
 
     #[cfg(test)]
-    pub fn play_move(&self, request: u64, rating: u32, position: String) {
-        self.play_opponent_move(request, crate::play::Opponent::Rated(rating), position);
+    pub fn play_move(&self, request: u64, rating: u32) {
+        self.send(Command::PlayMove {
+            request,
+            opponent: crate::play::Opponent::Rated(rating),
+            moves: Vec::new(),
+        })
+        .expect("play move");
     }
 
-    pub fn play_opponent_move(
-        &self,
-        request: u64,
-        opponent: crate::play::Opponent,
-        position: String,
-    ) {
-        self.core
-            .spawn_play_move(request, move |factory, cancel| async move {
-                crate::play::opponent_move(factory.as_ref(), &cancel, opponent, &position).await
-            });
-    }
-
-    pub fn play_aid(&self, request: u64, positions: Vec<(usize, crate::play::AidPosition)>) {
-        self.core
-            .spawn_play_aid(request, move |factory, cancel| async move {
-                crate::play::evaluate_aids(factory.as_ref(), &cancel, positions).await
-            });
+    pub fn handle(&self) -> engineroom_backend::runtime::BackendHandle {
+        self.core.handle()
     }
 
     /// Submits a command; the backend clamps live analysis settings to

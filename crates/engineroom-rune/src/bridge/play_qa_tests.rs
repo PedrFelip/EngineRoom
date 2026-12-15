@@ -69,19 +69,24 @@ impl EngineFactory for ControlledFactory {
                 events: self.events.clone(),
                 teardown: self.teardown.clone(),
                 finish: self.finish.clone(),
-                lines: [
-                    "option name UCI_LimitStrength type check default false",
-                    "option name UCI_Elo type spin default 1500 min 1320 max 3190",
-                    "uciok",
-                ]
-                .map(str::to_owned)
-                .into(),
+                lines: VecDeque::new(),
             }) as Box<dyn EnginePort>)
         })
     }
 }
 impl EnginePort for ControlledPort {
     fn send<'a>(&'a mut self, command: &'a str) -> Task<'a, ReviewResult<()>> {
+        // Like Stockfish, answer every handshake: Play reuses processes.
+        if command == "uci" {
+            self.lines.extend(
+                [
+                    "option name UCI_LimitStrength type check default false",
+                    "option name UCI_Elo type spin default 1500 min 1320 max 3190",
+                    "uciok",
+                ]
+                .map(str::to_owned),
+            );
+        }
         if command == "isready" {
             self.lines.push_back("readyok".into());
         }
@@ -166,29 +171,42 @@ fn event(rx: &mpsc::Receiver<&'static str>, expected: &str) {
 fn cancel_one_queued_or_running_match_does_not_cancel_another() {
     let (bridge, events, teardown, finish, wake) = setup();
     let _unblock = UnblockOnDrop(teardown.clone(), finish.clone());
-    bridge.play_move(1, 1500, "position startpos".into());
+    bridge.play_move(1, 1500);
     event(&events, "acquired");
     event(&events, "searching");
-    bridge.play_move(2, 1500, "position startpos".into());
+    bridge.play_move(2, 1500);
     let _ = bridge.send(Command::CancelPlay(1));
-    event(&events, "teardown");
-    // A second process cannot own the lease until teardown completes.
-    assert!(
-        events.try_recv().is_err(),
-        "lease released before termination"
-    );
-    teardown.notify_one();
-    event(&events, "terminated");
-    let acquired = events.recv_timeout(Duration::from_secs(5));
-    if acquired.as_deref() == Ok("acquired") {
-        event(&events, "searching");
-        finish.notify_one();
-        event(&events, "teardown");
+    // A healthy cancelled process is reused by request 2, unless request 2
+    // was already waiting for the lease: then it terminates first.
+    let next = events.recv_timeout(Duration::from_secs(5));
+    let acquired = if next.as_deref() == Ok("teardown") {
+        // A second process cannot own the lease until teardown completes.
+        assert!(
+            events.try_recv().is_err(),
+            "lease released before termination"
+        );
         teardown.notify_one();
         event(&events, "terminated");
+        let acquired = events.recv_timeout(Duration::from_secs(5));
+        if acquired.as_deref() == Ok("acquired") {
+            event(&events, "searching");
+        }
+        acquired
+    } else {
+        assert_eq!(
+            next.as_deref(),
+            Ok("searching"),
+            "request 2 reuses the engine"
+        );
+        Ok("acquired")
+    };
+    if acquired.as_deref() == Ok("acquired") {
+        finish.notify_one();
         wake.recv_timeout(Duration::from_secs(5))
             .expect("move wakes UI");
     }
+    // The finished match parks its engine; closing the bridge terminates it.
+    teardown.notify_one();
     let mut seen = Seen::default();
     seen.pull(&bridge);
     let data = seen.data;
@@ -198,6 +216,8 @@ fn cancel_one_queued_or_running_match_does_not_cancel_another() {
         Ok("acquired"),
         "cancelling request 1 must leave request 2 runnable"
     );
+    event(&events, "teardown");
+    event(&events, "terminated");
     assert!(
         data.iter()
             .any(|e| matches!(e, DataEvent::PlayMove(2, Ok(m)) if m == "e2e4")),
@@ -212,7 +232,7 @@ fn cancel_one_queued_or_running_match_does_not_cancel_another() {
 #[test]
 fn drop_cancels_search_and_waits_for_engine_termination() {
     let (bridge, events, teardown, _finish, _wake) = setup();
-    bridge.play_move(10, 1500, "position startpos".into());
+    bridge.play_move(10, 1500);
     event(&events, "acquired");
     event(&events, "searching");
     let (done, dropped) = mpsc::channel();
@@ -293,7 +313,7 @@ fn completed_live_review_releases_lease_for_background_match() {
         .expect("start live analysis");
     event(&events, "acquired");
     event(&events, "searching");
-    bridge.play_move(22, 1500, "position startpos".into());
+    bridge.play_move(22, 1500);
     finish.notify_one();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -320,9 +340,26 @@ fn completed_live_review_releases_lease_for_background_match() {
         event(&events, "acquired");
         event(&events, "searching");
         finish.notify_one();
-        event(&events, "teardown");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut seen = Seen::default();
+            seen.pull(&bridge);
+            if seen
+                .data
+                .iter()
+                .any(|e| matches!(e, DataEvent::PlayMove(22, Ok(_))))
+            {
+                break;
+            }
+            wake.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("match move");
+        }
+        // The match keeps its engine for the next move: no teardown yet.
+        assert!(
+            events.try_recv().is_err(),
+            "idle match engine was terminated"
+        );
         teardown.notify_one();
-        event(&events, "terminated");
     } else {
         // Unblock cleanup if this version retains the review port until close.
         let _ = bridge.send(Command::CloseReview {
@@ -343,6 +380,9 @@ fn completed_live_review_releases_lease_for_background_match() {
         Ok("teardown"),
         "idle review must release the engine without being closed"
     );
+    // Closing the bridge terminates the parked match engine.
+    event(&events, "teardown");
+    event(&events, "terminated");
 }
 
 fn review_config(restored: bool) -> ReviewConfig {
@@ -472,7 +512,7 @@ fn real_stockfish_multiple_reviews_and_background_match_complete_together() {
         }),
     )
     .expect("bridge");
-    bridge.play_move(91, 1500, "position startpos".into());
+    bridge.play_move(91, 1500);
     for id in ["one", "two", "three"] {
         bridge
             .send(Command::OpenReview {
@@ -532,4 +572,99 @@ fn duplicate_session_id_does_not_replace_or_silence_the_existing_session() {
             .any(|e| e.session_id == "same" && matches!(e.event, Event::Completed { .. }))
     });
     let _ = bridge.send(Command::CloseReview { id: "same".into() });
+}
+
+mod real_play {
+    use super::{
+        super::tests::{bridge, next_data},
+        *,
+    };
+    use crate::play::{MAX_ELO, MIN_ELO, Match, PlayMode};
+    use shakmaty::{Color, uci::UciMove};
+
+    fn stockfish() -> (Bridge, mpsc::Receiver<()>) {
+        let path = std::env::var_os("ENGINE_ROOM_STOCKFISH").expect("stockfish");
+        bridge(
+            Arc::new(NativeEngineFactory::new(path.into())),
+            Arc::new(EmptyRepo),
+        )
+    }
+
+    fn next_move(bridge: &Bridge, wake: &mpsc::Receiver<()>, game: &Match, request: u64) -> String {
+        bridge
+            .send(Command::PlayMove {
+                request,
+                opponent: game.opponent(),
+                moves: game.moves.clone(),
+            })
+            .unwrap();
+        let DataEvent::PlayMove(id, result) = next_data(bridge, wake) else {
+            panic!("expected play move")
+        };
+        assert_eq!(id, request);
+        result.expect("Stockfish move")
+    }
+
+    #[test]
+    #[ignore = "requires ENGINE_ROOM_STOCKFISH"]
+    fn real_stockfish_draw_mode_returns_legal_moves_for_both_sides() {
+        let (bridge, wake) = stockfish();
+        let mut game = Match::new(Color::Black, 1500);
+        game.set_mode(PlayMode::Draw);
+        for request in 1..=2 {
+            let text = next_move(&bridge, &wake, &game, request);
+            let m = text
+                .parse::<UciMove>()
+                .unwrap()
+                .to_move(game.position())
+                .expect("legal");
+            game.push(m).unwrap();
+        }
+        assert_eq!(game.moves.len(), 2);
+        assert!(!game.pgn().contains("Elo"));
+    }
+
+    #[test]
+    #[ignore = "requires ENGINE_ROOM_STOCKFISH"]
+    fn real_stockfish_returns_a_legal_move_at_rating_limits() {
+        let (bridge, wake) = stockfish();
+        for rating in [MIN_ELO, MAX_ELO] {
+            let mut game = Match::new(Color::Black, rating);
+            let text = next_move(&bridge, &wake, &game, rating.into());
+            game.engine_move(&text).expect("legal move");
+            assert_eq!(game.moves.len(), 1);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ENGINE_ROOM_STOCKFISH"]
+    fn real_stockfish_training_aids_evaluate_both_sides() {
+        let (bridge, wake) = stockfish();
+        let mut game = Match::new(Color::White, MIN_ELO);
+        let m = "e2e4"
+            .parse::<UciMove>()
+            .unwrap()
+            .to_move(game.position())
+            .unwrap();
+        game.push(m).unwrap();
+        let positions = vec![
+            game.next_aid_position(1).unwrap(),
+            (7, crate::play::AidPosition::DecidedDraw),
+            game.next_aid_position(0).unwrap(),
+        ];
+        bridge
+            .send(Command::PlayAid {
+                request: 1,
+                positions,
+            })
+            .unwrap();
+        let DataEvent::PlayAid(1, result) = next_data(&bridge, &wake) else {
+            panic!("expected play aid")
+        };
+        let scores = result.expect("scores");
+        assert_eq!(scores.len(), 3);
+        assert_eq!(scores[1], (7, 0));
+        assert_eq!((scores[0].0, scores[2].0), (1, 0));
+        assert!(scores.iter().all(|(_, cp)| cp.abs() < 200));
+    }
 }

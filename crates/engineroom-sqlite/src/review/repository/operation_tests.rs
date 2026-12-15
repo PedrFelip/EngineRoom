@@ -454,7 +454,11 @@ async fn library_port_reports_file_size_and_propagates_open_failures() {
     assert_eq!(page.total, 0);
     assert!(library.review_config(1).await.unwrap().is_none());
     let stats = library.storage_stats().await.unwrap();
-    assert_eq!(stats.db_bytes, std::fs::metadata(&path).unwrap().len());
+    let wal = std::fs::metadata(dir.path().join("library.db-wal")).map_or(0, |m| m.len());
+    assert_eq!(
+        stats.db_bytes,
+        std::fs::metadata(&path).unwrap().len() + wal
+    );
     assert!(stats.db_bytes > 0);
     library.clear_games().await.unwrap();
     library.clear_cache().await.unwrap();

@@ -10,6 +10,13 @@ use super::State;
 use crate::bridge::{BackendError, BackendEvent, BridgeLifecycle, DataEvent};
 use engineroom_backend::review::types::Envelope;
 
+fn play_message(error: BackendError) -> String {
+    match error {
+        BackendError::Review(error) => error.message,
+        other => other.to_string(),
+    }
+}
+
 /// Events of one poll in the order they are applied.
 #[derive(Default)]
 pub(super) struct Routed {
@@ -119,10 +126,10 @@ impl State {
                 };
             }
             DataEvent::PlayAid(request, result) => {
-                self.receive_play_aid(request, result.map_err(message))
+                self.receive_play_aid(request, result.map_err(play_message))
             }
             DataEvent::PlayMove(request, result) => {
-                self.receive_play_move(request, result.map_err(message))
+                self.receive_play_move(request, result.map_err(play_message))
             }
             DataEvent::Deleted(id, result) => {
                 self.history.apply_deleted(id, result.map_err(message));
@@ -203,4 +210,19 @@ mod tests {
             event: engineroom_backend::review::types::Event::LiveStarted { fen: String::new() },
         }));
     }
+}
+
+#[test]
+fn play_errors_hide_operation_names_but_preserve_runtime_messages() {
+    use engineroom_backend::review::types::{ReviewError, ReviewErrorCode};
+    let error = ReviewError::new(
+        ReviewErrorCode::InvalidPayload,
+        "play.input",
+        "FEN inválida.",
+    );
+    assert_eq!(play_message(BackendError::Review(error)), "FEN inválida.");
+    assert_eq!(
+        play_message(BackendError::Closed),
+        BackendError::Closed.to_string()
+    );
 }

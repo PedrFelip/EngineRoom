@@ -118,7 +118,7 @@ impl<'a> EvidenceCache<'a> {
         value: u32,
         multipv: u32,
     ) -> rusqlite::Result<Option<CachedEvidence>> {
-        let mut stmt = self.conn.prepare(Self::lookup_sql(mode))?;
+        let mut stmt = self.conn.prepare_cached(Self::lookup_sql(mode))?;
         Self::query_with_stmt(&mut stmt, key, value, multipv)
     }
 
@@ -132,7 +132,7 @@ impl<'a> EvidenceCache<'a> {
         value: u32,
         multipv: u32,
     ) -> rusqlite::Result<Vec<Option<CachedEvidence>>> {
-        let mut stmt = self.conn.prepare(Self::lookup_sql(mode))?;
+        let mut stmt = self.conn.prepare_cached(Self::lookup_sql(mode))?;
         keys.iter()
             .map(|key| Self::query_with_stmt(&mut stmt, key, value, multipv))
             .collect()
@@ -202,7 +202,7 @@ impl<'a> EvidenceCache<'a> {
     ) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         {
-            let mut stmt = tx.prepare(INSERT_SQL)?;
+            let mut stmt = tx.prepare_cached(INSERT_SQL)?;
             for (entry, multipv) in entries {
                 stmt.execute(rusqlite::params![
                     entry.context_key,
