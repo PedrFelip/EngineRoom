@@ -1423,15 +1423,18 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
         created_at: "9999".into(),
         id: i64::MAX,
     });
-    let moved = dir.join("offline");
-    std::fs::rename(&data_dir, &moved).expect("make database unavailable");
+    // Pooled connections keep a moved file open, so corrupt it in place: an
+    // invalid header fails every connection until the bytes come back.
+    let db = data_dir.join("history.db");
+    let original = std::fs::read(&db).expect("read database");
+    std::fs::write(&db, vec![0xA5; original.len()]).expect("make database unavailable");
     rt.state.next_history();
     settle(&mut rt, &wake);
     assert!(
         rt.state.history.error.is_some(),
         "pagination failure must be visible"
     );
-    std::fs::rename(&moved, &data_dir).expect("restore database");
+    std::fs::write(&db, original).expect("restore database");
     retry(&mut rt);
     settle(&mut rt, &wake);
     assert!(rt.state.history.error.is_none());
