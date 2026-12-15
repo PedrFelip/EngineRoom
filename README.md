@@ -26,6 +26,33 @@ O downloader instala Stockfish 19 em `binaries/`. O aplicativo distribuído
 inclui o motor. É possível apontar `ENGINE_ROOM_STOCKFISH` para outro executável
 durante o desenvolvimento.
 
+### Desenvolvimento com Rune CLI
+
+Depois de baixar o Stockfish, instale o [Rune CLI](https://github.com/anomalyco/rune/tree/dev/crates/rune-cli)
+na revisão do projeto. Na raiz, com Bash e Python 3.11 ou superior, execute o bloco de instalação
+na primeira vez e sempre que a revisão do Rune mudar.
+
+```sh
+rev=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["dependencies"]["rune"]["rev"])')
+cargo install --locked --git https://github.com/anomalyco/rune --rev "$rev" rune-cli
+```
+
+No dia a dia, execute `rune dev`. O [rune.toml](rune.toml) seleciona
+`engineroom-rune` em modo `restart`. Ao salvar uma alteração, o CLI recompila
+e reinicia o aplicativo. O estado em memória pode se perder. Para conferir
+uma tela sem abrir a janela, passe os argumentos do aplicativo depois de `--`.
+
+```sh
+mkdir -p target/rune
+rune dev -- --snap target/rune/home.png --tree target/rune/home.json --scale 1
+```
+
+Use `rune doctor` para diagnosticar o ambiente. Os avisos sobre `dx` e a
+feature `hot` são esperados no modo `restart`. Nesta revisão, `rune check`
+exige também o patch de `sctk-adwaita`, que fica fora do grafo com
+`wayland-csd-frame` desativada. Valide as revisões com
+`cargo test --locked -p engineroom-rune rune_pin_and_patches_stay_consistent_and_used`.
+
 ## Jogar contra Stockfish
 
 A navegação **Jogar contra Stockfish** abre uma partida local, sem relógio, com
