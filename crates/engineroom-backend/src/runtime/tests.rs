@@ -1568,16 +1568,22 @@ fn drop_under_load_finishes_bounded_and_shuts_down_every_port() {
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    // Partidas em andamento aguardando cancelamento.
+    // Partidas em andamento aguardando cancelamento. A segunda pode
+    // reutilizar o motor que a primeira deixou estacionado.
+    let played = Arc::new(AtomicUsize::new(0));
+    let move_played = played.clone();
     backend.spawn_play_move(20, |factory, cancel| async move {
         let mut port = factory.acquire(&cancel).await?;
         port.shutdown().await;
+        move_played.fetch_add(1, Ordering::SeqCst);
         cancel.cancelled().await;
         Ok("e2e4".to_string())
     });
+    let aid_played = played.clone();
     backend.spawn_play_aid(21, |factory, cancel| async move {
         let mut port = factory.acquire(&cancel).await?;
         port.shutdown().await;
+        aid_played.fetch_add(1, Ordering::SeqCst);
         cancel.cancelled().await;
         Ok(Vec::new())
     });
@@ -1590,7 +1596,7 @@ fn drop_under_load_finishes_bounded_and_shuts_down_every_port() {
 
     // Os jobs de partida adquirem a porta de forma assíncrona.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while factory.acquired.load(Ordering::SeqCst) < 5 {
+    while played.load(Ordering::SeqCst) < 2 {
         assert!(Instant::now() < deadline, "play jobs never acquired a port");
         std::thread::sleep(Duration::from_millis(5));
     }
