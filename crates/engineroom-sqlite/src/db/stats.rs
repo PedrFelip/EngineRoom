@@ -45,5 +45,17 @@ impl<'a> Stats<'a> {
     }
 }
 
+/// Bytes on disk for the database, including commits not yet checkpointed
+/// from `<db>-wal` into the main file. Missing files count as zero.
+pub fn file_bytes(path: &std::path::Path) -> u64 {
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    [path.as_os_str(), wal.as_os_str()]
+        .into_iter()
+        .filter_map(|file| std::fs::metadata(file).ok())
+        .map(|meta| meta.len())
+        .sum()
+}
+
 #[cfg(test)]
 mod tests;

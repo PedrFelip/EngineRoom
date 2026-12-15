@@ -1423,18 +1423,25 @@ fn history_keyboard_retry_recovers_initial_and_paginated_failures() {
         created_at: "9999".into(),
         id: i64::MAX,
     });
-    // Pooled connections keep a moved file open, so corrupt it in place: an
-    // invalid header fails every connection until the bytes come back.
+    // Pooled connections keep the file open and WAL readers keep cached
+    // pages, so take the table away in SQL: every connection sees the schema
+    // change and fails until the table comes back.
     let db = data_dir.join("history.db");
-    let original = std::fs::read(&db).expect("read database");
-    std::fs::write(&db, vec![0xA5; original.len()]).expect("make database unavailable");
+    let admin = engineroom_backend::host::adapters::sqlite::open_file(&db).expect("open database");
+    admin
+        .execute_batch("ALTER TABLE games RENAME TO games_offline")
+        .expect("make games unavailable");
     rt.state.next_history();
     settle(&mut rt, &wake);
     assert!(
         rt.state.history.error.is_some(),
         "pagination failure must be visible"
     );
-    std::fs::write(&db, original).expect("restore database");
+    // A connection opened meanwhile may have migrated an empty table.
+    admin
+        .execute_batch("DROP TABLE IF EXISTS games; ALTER TABLE games_offline RENAME TO games")
+        .expect("restore games");
+    drop(admin);
     retry(&mut rt);
     settle(&mut rt, &wake);
     assert!(rt.state.history.error.is_none());
