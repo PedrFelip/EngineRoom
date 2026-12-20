@@ -24,12 +24,13 @@ pub(crate) struct Source {
     pub(crate) tags: Vec<Tag>,
 }
 
-/// Reads the leading tag pairs of an imported PGN without altering their values.
-pub(crate) fn parse_source(pgn: &str) -> Source {
+/// Reads the leading tag pairs of an imported PGN in order with one canonical result.
+pub(crate) fn parse_source(pgn: &str, result: &str) -> Source {
     let mut tags = Vec::new();
+    let mut result_index = None;
     for line in pgn.lines() {
         let line = line.trim();
-        if line.is_empty() && tags.is_empty() {
+        if line.is_empty() {
             continue;
         }
         if !line.starts_with('[') {
@@ -48,6 +49,10 @@ pub(crate) fn parse_source(pgn: &str) -> Source {
             .strip_prefix('"')
             .and_then(|value| value.strip_suffix('"'))
             .map_or_else(|| rest.to_owned(), unescape);
+        if name == "Result" {
+            result_index.get_or_insert(tags.len());
+            continue;
+        }
         if !name.is_empty() {
             tags.push(Tag {
                 name: name.to_owned(),
@@ -55,6 +60,17 @@ pub(crate) fn parse_source(pgn: &str) -> Source {
             });
         }
     }
+    tags.insert(
+        result_index.unwrap_or(tags.len()),
+        Tag {
+            name: "Result".into(),
+            value: match result {
+                "1-0" | "0-1" | "1/2-1/2" => result,
+                _ => "*",
+            }
+            .into(),
+        },
+    );
     Source { tags }
 }
 
@@ -135,14 +151,7 @@ pub(crate) fn serialize(
     writer.token(&result_value(source));
 
     let mut pgn = String::new();
-    let mut tags: Vec<Tag> = source.tags.clone();
-    if !tags.iter().any(|tag| tag.name == "Result") {
-        tags.push(Tag {
-            name: "Result".into(),
-            value: "*".into(),
-        });
-    }
-    for tag in tags {
+    for tag in &source.tags {
         pgn.push_str(&format!("[{} \"{}\"]\n", tag.name, escape(&tag.value)));
     }
     pgn.push('\n');

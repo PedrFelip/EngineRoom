@@ -110,7 +110,22 @@ pub(crate) fn parse(returned: Value, move_count: usize) -> Result<Vec<Annotation
         seen.push(annotation.ply);
         annotations.push(annotation);
     }
+    check_sequence(&entries, annotations.len())?;
     Ok(annotations)
+}
+
+// Luau's length operator can return any boundary of a sparse table.
+// Sequence iteration stops at the first hole, so reject leftover keys.
+fn check_sequence(table: &Table, length: usize) -> Result<(), ExportError> {
+    for pair in table.pairs::<Value, Value>() {
+        let (key, _) = pair.map_err(ExportError::from_lua)?;
+        if !matches!(key, Value::Integer(i) if i > 0 && i as usize <= length) {
+            return Err(ExportError::Validation(
+                "esperada uma lista contínua a partir do índice 1".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn parse_entry(value: Value, move_count: usize, index: usize) -> Result<Annotation, ExportError> {
@@ -219,5 +234,6 @@ fn parse_variation(table: &Table, where_: &str) -> Result<Vec<String>, ExportErr
         }
         variation.push(uci);
     }
+    check_sequence(&moves, variation.len())?;
     Ok(variation)
 }

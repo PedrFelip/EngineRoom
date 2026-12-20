@@ -52,7 +52,7 @@ fn fixture() -> (pgn::Source, ReviewResult) {
     }
     result.moves[10].classification = Classification::Blunder;
     result.moves[11].classification = Classification::Erro;
-    (pgn::parse_source(DEMO_PGN), result)
+    (pgn::parse_source(DEMO_PGN, "*"), result)
 }
 
 fn run(script: &str, disclose: bool) -> Result<String, ExportError> {
@@ -320,7 +320,7 @@ fn wall_budget_starts_when_the_script_runs_not_during_input_construction() {
 fn preserves_tags_fen_result_and_black_to_move_numbering() {
     let pgn_text =
         "[SetUp \"1\"]\n[FEN \"8/8/8/8/8/8/4K3/7k b - - 0 1\"]\n[Result \"1-0\"]\n\n1... Kh2 *";
-    let source = pgn::parse_source(pgn_text);
+    let source = pgn::parse_source(pgn_text, "1-0");
     let result = review_from(pgn_text);
     let output = pgn::serialize(&source, &result, &[]).expect("legal FEN game");
     assert!(
@@ -420,4 +420,37 @@ fn script_files_are_bounded_luau_text() {
         super::read_script(&directory.path().join("missing.luau")),
         Err(ExportError::Io { .. })
     ));
+}
+
+#[test]
+fn preserves_separated_tags_and_normalizes_result_like_standard() {
+    for source in [
+        "[Event \"X\"]\n\n[White \"Y\"]\n[Result \"*\"]\n\n1. e4 e5 *",
+        "[Result \"1-0\"]\n[Result \"0-1\"]\n\n1. e4 e5 1-0",
+        "1. e4 e5 1-0",
+    ] {
+        let result = review_from(source);
+        let output = render(source, &result, &policy(LuauPolicy::Coach)).unwrap();
+        let standard = crate::export::annotated_pgn(source, &result).unwrap();
+        let expected = standard.split_whitespace().last().unwrap();
+        assert_eq!(output.matches("[Result ").count(), 1);
+        assert!(output.contains(&format!("[Result \"{expected}\"]")));
+        assert!(output.trim_end().ends_with(expected));
+        if source.contains("[White ") {
+            assert!(output.contains("[White \"Y\"]"));
+        }
+    }
+}
+
+#[test]
+fn rejects_sparse_annotations_and_variations() {
+    for script in [
+        "return {annotations = {[2] = {ply=1, commentAfter='hi'}}}",
+        "return {annotations = {{ply=1, variation = {[2]='e2e4'}}}}",
+    ] {
+        assert!(matches!(
+            run(script, false),
+            Err(ExportError::Validation(_))
+        ));
+    }
 }

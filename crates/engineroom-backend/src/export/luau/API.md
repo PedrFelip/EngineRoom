@@ -25,7 +25,7 @@ input = {
   game = {
     white = "…", black = "…", event = "…", result = "*",
     fen = "", -- FEN tag value, empty when the game starts from the standard position
-    tags = { { name = "Event", value = "…" }, … }, -- original tag pairs, in order
+    tags = { { name = "Event", value = "…" }, … }, -- tag pairs in source order, with one normalized Result
   },
   options = {
     maxVariationPlies = 4,

@@ -135,8 +135,8 @@ pub fn produce(
     focus_side: FocusSide,
     luau: &LuauPolicy,
 ) -> Result<Annotated, ExportError> {
-    super::check_review(source, review)?;
-    let tags = pgn::parse_source(source);
+    let game = super::check_review(source, review)?;
+    let tags = pgn::parse_source(source, &game.meta.result);
     let (script, disclose_engine_lines, label) = script_of(luau);
     let options = input::InputOptions {
         disclose_engine_lines,
