@@ -147,10 +147,14 @@ fn navigation(s: &State, k: &Kit) -> El {
         .label("Navegação das anotações")
         .gap(8.0)
         .center_y()
-        .child(
-            ui::button("preview-previous", "← Anterior", k)
-                .on_press(|s: &mut State| s.preview_step(false)),
-        )
+        .child({
+            let button = ui::button("preview-previous", "← Anterior", k);
+            if index <= 1 {
+                button.disabled(true).opacity(0.5)
+            } else {
+                button.on_press(|s: &mut State| s.preview_step(false))
+            }
+        })
         .child(
             ui::mono(
                 if count == 0 {
@@ -165,10 +169,14 @@ fn navigation(s: &State, k: &Kit) -> El {
             .role("status")
             .label(format!("Anotação {index} de {count}")),
         )
-        .child(
-            ui::button("preview-next", "Próxima →", k)
-                .on_press(|s: &mut State| s.preview_step(true)),
-        )
+        .child({
+            let button = ui::button("preview-next", "Próxima →", k);
+            if index >= count {
+                button.disabled(true).opacity(0.5)
+            } else {
+                button.on_press(|s: &mut State| s.preview_step(true))
+            }
+        })
 }
 
 fn annotation_body(s: &State, k: &Kit) -> El {
@@ -262,12 +270,35 @@ fn annotation_body(s: &State, k: &Kit) -> El {
     body
 }
 
-fn panel_body(s: &State, k: &Kit) -> El {
-    let mut body = col().gap(12.0).child(ui::label(
-        format!("Anotações · {}", policy_name(s)),
-        16.0,
-        k.c.text_base,
-    ));
+fn preview_actions(s: &State, k: &Kit) -> El {
+    let ready = s
+        .preview()
+        .is_some_and(|p| p.status == PreviewStatus::Ready);
+    let export = ui::button("preview-export", "Exportar PGN anotado", k);
+    row()
+        .key("preview-actions")
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .children(
+            (ready && s.preview().is_some_and(|p| p.annotation_count() > 0))
+                .then(|| navigation(s, k)),
+        )
+        .child(if !ready || s.export_busy() || !s.can_export_pgn() {
+            export.disabled(true).opacity(0.5)
+        } else {
+            export.on_press(State::export_pgn)
+        })
+}
+
+fn panel_body(s: &State, k: &Kit, stacked: bool) -> El {
+    let mut body = col().gap(12.0).children((!stacked).then(|| {
+        ui::label(
+            format!("Anotações · {}", policy_name(s)),
+            16.0,
+            k.c.text_base,
+        )
+    }));
     let Some(preview) = s.preview() else {
         return body;
     };
@@ -330,28 +361,13 @@ fn panel_body(s: &State, k: &Kit) -> El {
                         ),
                 );
             } else {
-                body = body.child(annotation_body(s, k)).child(navigation(s, k));
+                body = body.child(annotation_body(s, k));
             }
         }
     }
-    // Optional export stays available inside the preview and writes only
-    // on an explicit press; the preview itself never touches a file. Both
-    // run the same deterministic policy in the backend, so the file matches
-    // what is shown here.
-    let export_button = ui::button("preview-export", "Exportar PGN anotado", k);
-    let export_button = if s.export_busy() || !s.can_export_pgn() {
-        export_button.disabled(true)
-    } else {
-        export_button.on_press(State::export_pgn)
-    };
-    body = body.child(ui::rule(k)).child(
-        row()
-            .key("preview-actions")
-            .gap(8.0)
-            .flex_wrap()
-            .child(export_button)
-            .child(exit_button("preview-exit", "Voltar ao resumo", k)),
-    );
+    if !stacked {
+        body = body.child(ui::rule(k)).child(preview_actions(s, k));
+    }
     let status = if s.export_in_progress() {
         Some(("Exportando PGN…".to_owned(), false))
     } else {
@@ -378,7 +394,7 @@ fn panel_body(s: &State, k: &Kit) -> El {
 }
 
 fn panel(s: &State, k: &Kit, stacked: bool) -> El {
-    let mut body = panel_body(s, k);
+    let mut body = panel_body(s, k, stacked);
     if stacked {
         body = body.child(el().grow(1.0).min_h(0.0));
     }
@@ -418,7 +434,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .w_full(),
                 ),
         )
-        .child(exit_button("preview-exit-header", "Voltar", k));
+        .child(exit_button("preview-exit", "Voltar ao resumo", k));
     let size = if s.review_sidebar.is_open() {
         layout.board_size()
     } else {
@@ -452,4 +468,9 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         .child(header)
         .child(ui::rule(k))
         .child(body)
+        .children(
+            layout
+                .stacked_review()
+                .then(|| preview_actions(s, k).px(8.0).py(4.0).fill(k.c.bg_deep)),
+        )
 }

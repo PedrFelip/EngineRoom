@@ -208,7 +208,7 @@ def check_control(key, elements, nodes, errors, height):
         return
     if node.get("role") != "button":
         errors.append(f"Invalid accessibility role for {key}: {node.get('role')}")
-    if not str(node.get("name", "")).strip():
+    if not str(node.get("name", "")).strip() or node.get("name") == key:
         errors.append(f"Accessible control has no name: {key}")
     disabled = "disabled" in node.get("states", []) or []
     if not disabled:
@@ -314,7 +314,7 @@ def check_tree(tree, phase):
         return errors
 
     if phase == "gate":
-        allowed = {"training-header", "training-gate", "training-exit"}
+        allowed = {"training-header-status", "training-header", "training-gate", "training-exit"}
         for key in ("training-header", "training-gate", "training-exit"):
             if key not in elements:
                 errors.append(f"Gate is missing {key}")
@@ -358,7 +358,7 @@ def check_tree(tree, phase):
         for key in set(elements) | set(nodes):
             if key.startswith("training-") and key not in {
                 "training-header", "training-summary", "training-exit",
-                "training-controls", "training-restart", *opened,
+                "training-controls", "training-restart", "training-header-status", *opened,
             } and not key.startswith("training-summary-row-"):
                 errors.append(f"Summary leaked challenge control {key}")
         check_leaks(elements, nodes, errors, phase)
@@ -458,6 +458,10 @@ def main():
             else:
                 trees[case] = tree
                 errors.extend(check_tree(tree, phase))
+                if case.endswith("-720x560") and phase in PHASE_CONTROLS:
+                    status = next((e for e in tree["elements"] if e.get("key") == "training-header-status"), {})
+                    if not status.get("text") or status["rect"][1] + status["rect"][3] > 80:
+                        errors.append("Missing compact training status in the visible header")
         if not png_path.is_file():
             errors.append(f"Missing screenshot: {png_path.name}")
         result = {"case": case, "phase": phase, "errors": errors,

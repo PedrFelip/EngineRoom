@@ -58,7 +58,6 @@ pub(crate) fn training_entry(
     if count > 0 {
         return items.child(
             ui::button(start_key, &format!("{} ({count})", cta_label(&focus)), k)
-                .label(start_key)
                 .on_press(State::start_training),
         );
     }
@@ -81,7 +80,6 @@ pub(crate) fn training_entry(
                 &format!("Treinar lances das {}", side_label(focus.side.opposite())),
                 k,
             )
-            .label(opposite_key)
             .on_press(State::start_training_opposite),
         );
     }

@@ -158,8 +158,8 @@ pub fn view(s: &State, k: &Kit) -> El {
         }
         return col()
             .gap(16.0)
-            .child(review_graph::chart(s, k))
             .child(training_card(s, k))
+            .child(review_graph::chart(s, k))
             .child(export_card(s, k))
             .child(accuracy(result.accuracy.white, result.accuracy.black, k))
             .child(ui::section(

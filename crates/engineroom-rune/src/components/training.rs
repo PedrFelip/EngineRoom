@@ -77,12 +77,42 @@ pub fn docked_sidebar(s: &State, k: &Kit, top_inset: f32) -> El {
     )
 }
 
+fn feedback_title(s: &State) -> &'static str {
+    if s.training.engine_error {
+        "Não foi possível avaliar"
+    } else {
+        match &s.training.feedback {
+            Some(f) if f.success => "Acertou!",
+            Some(f) if f.grade == Grade::Improvement => "Quase lá",
+            _ => "Não foi desta vez",
+        }
+    }
+}
+
+fn header_status(s: &State, docked: bool) -> String {
+    if !docked {
+        match s.training.phase {
+            Phase::Concealed => return "R revela · S pula · Esc sai".into(),
+            Phase::Evaluating => return "Avaliando seu lance…".into(),
+            Phase::Feedback => return feedback_title(s).into(),
+            Phase::Revealed => {
+                return format!(
+                    "Melhor lance: {}",
+                    s.training.best_san.as_deref().unwrap_or("—")
+                );
+            }
+            _ => {}
+        }
+    }
+    "Treino · encontre o melhor lance".into()
+}
+
 fn labelled_size(key: &str, title: &str, k: &Kit, size: ControlSize) -> El {
     Button::new(title)
         .control_size(size)
         .build(k)
         .key(key)
-        .label(key)
+        .label(title)
         .min_h(36.0)
 }
 
@@ -96,7 +126,7 @@ fn labelled_variant(key: &str, title: &str, k: &Kit, size: ControlSize, primary:
         .control_size(size)
         .build(k)
         .key(key)
-        .label(key)
+        .label(title)
         .min_h(36.0)
 }
 
@@ -421,14 +451,13 @@ fn attempt_view(s: &State, k: &Kit, stacked: bool) -> El {
             );
             let close = feedback.is_some_and(|f| f.grade == Grade::Improvement);
             let callout = if success {
-                Callout::success().title("Acertou!")
-            } else if s.training.engine_error {
-                Callout::warning().title("Não foi possível avaliar")
-            } else if close {
-                Callout::warning().title("Quase lá")
+                Callout::success()
+            } else if s.training.engine_error || close {
+                Callout::warning()
             } else {
-                Callout::danger().title("Não foi desta vez")
-            };
+                Callout::danger()
+            }
+            .title(feedback_title(s));
             col()
                 .key("training-feedback")
                 .role(if success { "status" } else { "alert" })
@@ -695,6 +724,7 @@ fn action_button(action: &Action, k: &Kit, stacked: bool) -> El {
         .build(k)
         .key(action.key)
         .label(action.long)
+        .help(action.long)
         .min_h(36.0)
         .on_press(action.press)
 }
@@ -986,7 +1016,9 @@ pub fn view(
                     .w_full(),
                 )
                 .child(
-                    ui::label("Treino · encontre o melhor lance", 12.0, k.c.text_muted)
+                    ui::label(header_status(s, docked), 13.0, k.c.text_base)
+                        .key("training-header-status")
+                        .role("status")
                         .truncate()
                         .w_full(),
                 ),

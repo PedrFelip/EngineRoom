@@ -38,7 +38,7 @@ def ax_node(key, role="button", name=None):
     return {
         "key": key,
         "role": role,
-        "name": name or key,
+        "name": name or key.replace("-", " "),
         "actions": ["click", "focus"],
         "states": [],
         "bounds": [100, 100, 40, 36],
@@ -131,6 +131,7 @@ def tree(phase, wide=True):
         "viewport": [width, height],
         "elements": [
             element("training-header", [0, 0, width, 48]),
+            element("training-header-status", [10, 24, 200, 18], text="Avaliando seu lance…"),
             element("training-board", [board[0] - 20, board[1] - 20, board[2] + 40, board[3] + 60]),
             element("chessboard", board),
             *squares(board),

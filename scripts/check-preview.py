@@ -38,7 +38,14 @@ for scene in SCENES:
         for key in ("square-e2", "move-11"):
             assert key not in accessible, (scene, size, "accessible leak", key)
 
+        if size == "720x560":
+            for key in ("preview-export", "preview-previous", "preview-next"):
+                if key in keyed:
+                    _, y, _, height = keyed[key]["rect"]
+                    assert 0 <= y <= 560 - height, (scene, key, y, height)
         if scene == "preview-coach":
+            assert not keyed["preview-previous"]["focusable"]
+            assert not keyed["preview-next"]["focusable"]
             assert "preview-nag" in keyed, (scene, size)
             assert "preview-variation" in keyed, (scene, size)
         if scene == "preview-worksheet":
@@ -50,6 +57,7 @@ for scene in SCENES:
         if scene == "preview-empty":
             assert "preview-empty" in keyed, (scene, size)
         if scene == "preview-loading":
+            assert not keyed["preview-export"]["focusable"]
             assert "preview-error" not in keyed, (scene, size)
             # Ply 0 must still render the real initial/FEN setup position.
             assert "posição inicial da partida" in keyed["preview-chessboard"]["label"], (
