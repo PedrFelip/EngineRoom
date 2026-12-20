@@ -1128,6 +1128,10 @@ pub fn view(
             k.c.text_muted,
         )
     };
+    // The summary owns the export action only while its panel is visible.
+    let summary_visible = s.review_tab() == ReviewTab::Summary
+        && s.review_sidebar.is_open()
+        && (!layout.stacked_review() || s.compact_panel());
     let header = row()
         .min_h(layout.header_height())
         .px(16.0)
@@ -1152,7 +1156,7 @@ pub fn view(
         .children(
             (layout.stacked_review() || !s.review_sidebar.is_open()).then(|| panel_toggle(s, k)),
         )
-        .children(s.can_export_pgn().then(|| export_button(s, k)))
+        .children((!summary_visible && s.can_export_pgn()).then(|| export_button(s, k)))
         .child(
             ui::icon_feedback(
                 IconButton::new(&super::icons::MORE)

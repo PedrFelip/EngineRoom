@@ -30,6 +30,11 @@ def scene_errors(tree, scene, panel_open):
     }
     errors = []
     export_key = "export-annotated-pgn"
+    if scene == "demo-summary":
+        expected = "export-run" if panel_open else export_key
+        actions = [e["key"] for e in tree["elements"] if e.get("key") in (export_key, "export-run")]
+        if actions != [expected]:
+            errors.append(f"Expected only {expected} for PGN export, got {actions}")
     if scene in ("review", "review-light"):
         nodes = {n.get("key"): n for n in walk(tree["accessibility"])}
         export = nodes.get(export_key, {})
