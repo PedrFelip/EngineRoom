@@ -531,12 +531,14 @@ async fn restricted_comparison_rejects_malformed_moves() {
     let (_tx, cancel) = cancel();
     let game = core::extract("1. e4").unwrap();
     let mut request = request(&game.fens[0]);
-    request.search_moves = vec!["e2e4; quit".into()];
-    assert!(
-        pipeline
-            .live(&request, &settings(), &cancel, &mut |_| {})
-            .await
-            .is_err()
-    );
-    assert_eq!(f.state.lock().unwrap().searches, 0);
+    for moves in [vec!["e2e4; quit".into()], vec!["e2e4".into(); 6]] {
+        request.search_moves = moves;
+        assert!(
+            pipeline
+                .live(&request, &settings(), &cancel, &mut |_| {})
+                .await
+                .is_err()
+        );
+    }
+    assert!(f.state.lock().unwrap().sent.is_empty());
 }

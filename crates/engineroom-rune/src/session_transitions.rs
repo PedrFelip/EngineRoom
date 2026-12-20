@@ -72,10 +72,11 @@ impl State {
         match game::parse(&self.import.pgn.text) {
             Ok(game) => {
                 let flipped = self.flipped();
+                let plan = self.begin_transition(Page::Configure, Cause::Navigate);
                 self.clear_active_review();
                 self.workspace.draft = ReviewData::draft(game, flipped);
                 self.import.error = None;
-                self.navigate(Page::Configure);
+                self.finish_transition(plan);
             }
             Err(error) => self.import.error = Some(error),
         }

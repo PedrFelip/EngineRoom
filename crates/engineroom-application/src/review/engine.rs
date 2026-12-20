@@ -612,6 +612,16 @@ pub async fn evaluate(
     .await
 }
 
+pub(super) fn comparison_multipv(moves: &[String]) -> Result<u32> {
+    if !(1..=5).contains(&moves.len()) || !moves.iter().all(|m| is_valid_uci_move(m)) {
+        return Err(invalid_position(
+            "engine.searchmoves",
+            "esperados de 1 a 5 lances UCI válidos",
+        ));
+    }
+    Ok(moves.len() as u32)
+}
+
 /// Scores only `moves` from `fen` in one time-budget search
 /// (`go movetime <ms> searchmoves ...`). The engine must be configured with a
 /// MultiPV of at least `moves.len()` so every restricted root gets its own
@@ -628,9 +638,7 @@ pub async fn evaluate_moves(
     timeout: u64,
     cancel: &Cancellation,
 ) -> Result<RawPosition> {
-    if moves.is_empty() || !moves.iter().all(|m| is_valid_uci_move(m)) {
-        return Err(invalid_position("engine.searchmoves", "lance UCI inválido"));
-    }
+    comparison_multipv(moves)?;
     let go = format!(
         "{} searchmoves {}",
         go_command(Mode::Time, movetime_ms),

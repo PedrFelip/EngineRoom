@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     bridge::Bridge,
     features::training::{
-        AnimationKind, MAX_CHALLENGES, Outcome, Phase, PieceMotion, alternate_eligible,
+        AnimationKind, MAX_CHALLENGES, Outcome, Phase, PieceMotion, alternate_count,
         build_animation, cta_label, eligible_count, eligible_count_for, focus_identity_hint,
         infer_chesscom_focus, suggested_focus,
     },
@@ -757,7 +757,7 @@ fn cta_and_eligible_count_follow_the_same_capped_selector() {
         eligible_count_for(Some(&result), FocusSide::Black),
         eligible_count(Some(&result), &focus)
     );
-    assert!(!alternate_eligible(None, &focus));
+    assert_eq!(alternate_count(None, &focus), 0);
     assert_eq!(focus_identity_hint(&focus), " (jogador escolhido)");
 }
 
@@ -773,10 +773,7 @@ fn alternate_training_is_offered_only_when_the_other_side_has_challenges() {
         eligible_count(state.data().real_result.as_ref(), &state.focus()),
         0
     );
-    assert!(alternate_eligible(
-        state.data().real_result.as_ref(),
-        &state.focus()
-    ));
+    assert!(alternate_count(state.data().real_result.as_ref(), &state.focus()) > 0);
     state.start_training();
     assert_eq!(state.training.phase, Phase::Gate);
     state.start_training_opposite();
@@ -785,10 +782,10 @@ fn alternate_training_is_offered_only_when_the_other_side_has_challenges() {
 
     state.exit_training();
     clean_moves(state.data_mut().real_result.as_mut().expect("result"), None);
-    assert!(!alternate_eligible(
-        state.data().real_result.as_ref(),
-        &state.focus()
-    ));
+    assert_eq!(
+        0,
+        alternate_count(state.data().real_result.as_ref(), &state.focus())
+    );
     state.start_training();
     assert_eq!(state.training.phase, Phase::Gate);
 }
@@ -1246,6 +1243,7 @@ fn real_stockfish_training_attempt_feedback_and_stale_rejection() {
 
     // A bad alternative is scored against the best and game moves in one
     // genuine restricted search of the challenge position.
+    state.data_mut().bridge_error = Some("Erro de uma operação anterior".into());
     state.training_attempt("a1b1");
     assert_eq!(state.training.phase, Phase::Evaluating);
     let requested = state.training.request_fen.clone().expect("request FEN");

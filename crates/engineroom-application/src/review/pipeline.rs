@@ -389,6 +389,8 @@ impl Pipeline {
     /// Scores the restricted root moves of `fen` in one search on the owned
     /// engine, so they are compared at the same depth. The result depends on
     /// the restriction, so it bypasses the position cache both ways.
+    /// The native pool handles unrestricted positions only. Use a dedicated
+    /// engine lease here so restricted roots never enter ordinary live jobs.
     async fn compare_moves(
         &mut self,
         fen: &str,
@@ -405,7 +407,7 @@ impl Pipeline {
             ));
         }
         let value = settings.search_seconds.max(1) * 1000;
-        let multipv = u32::try_from(moves.len()).unwrap_or(u32::MAX);
+        let multipv = engine::comparison_multipv(moves)?;
         let (threads, memory) = if settings.threads_auto {
             self.detected
                 .unwrap_or((settings.threads, settings.memory_mb))

@@ -90,11 +90,11 @@ pub struct MoveScores {
 /// A mate score at or above this magnitude is a forced mate, matching the
 /// threshold used by the adaptive refinement heuristics.
 const MATE_SCORE: i32 = 90_000;
-/// Mate value used by the engine: a mate score is `MATE_VALUE - plies_to_mate`.
+/// Mate value used by the engine: a mate score is `MATE_VALUE - moves_to_mate`.
 const MATE_VALUE: i32 = 100_000;
-/// Plies an alternative may add (or, when defending, remove) and still count
-/// as equivalent to the best mate line. One ply is consumed by the attempt.
-const ALLOWED_MATE_PLY_LOSS: i32 = 1;
+/// Moves an alternative may add (or, when defending, remove) and still count
+/// as equivalent to the best mate line. UCI reports mate distances in moves.
+const ALLOWED_MATE_MOVE_LOSS: i32 = 1;
 /// Centipawns an alternative move may lose and still count as equivalent.
 const ALLOWED_CP_LOSS: i32 = 50;
 /// Winning-percentage points an alternative move may lose and still count as equivalent.
@@ -260,8 +260,8 @@ const ILLEGAL_ATTEMPT: &str = "Esse lance não é legal nessa posição. Tente n
 ///
 /// Rules, in order:
 /// - the best move is [`Grade::Best`]; the game move is a [`Grade::Miss`];
-/// - with a forced mate, an attempt that still mates at most one ply slower
-///   (or, defending, delays the mate as long, give or take a ply) is equivalent;
+/// - with a forced mate, an attempt that still mates at most one move slower
+///   (or, defending, delays the mate as long, give or take a move) is equivalent;
 /// - in a decided position (both at least [`DECISIVE_CP`]) keeping it decided
 ///   is equivalent; otherwise losing at most [`ALLOWED_CP_LOSS`] is;
 /// - an attempt that closes at least half the winning-chance gap between the
@@ -297,16 +297,16 @@ pub fn grade_attempt(
         best,
         played,
     } = scores;
-    let slack = i64::from(ALLOWED_MATE_PLY_LOSS);
+    let slack = i64::from(ALLOWED_MATE_MOVE_LOSS);
     if best >= MATE_SCORE {
-        if got >= MATE_SCORE && i64::from(mate_plies(got)) <= i64::from(mate_plies(best)) + slack {
+        if got >= MATE_SCORE && i64::from(mate_moves(got)) <= i64::from(mate_moves(best)) + slack {
             return graded(
                 Grade::Equivalent,
                 "Excelente! Seu lance também conduz a um mate forçado.",
             );
         }
     } else if best <= -MATE_SCORE {
-        if got > -MATE_SCORE || i64::from(mate_plies(got)) + slack >= i64::from(mate_plies(best)) {
+        if got > -MATE_SCORE || i64::from(mate_moves(got)) + slack >= i64::from(mate_moves(best)) {
             return graded(
                 Grade::Equivalent,
                 "Boa defesa! Você encontrou uma linha que resiste tanto quanto a melhor.",
@@ -364,8 +364,8 @@ fn is_mate(cp: i32) -> bool {
     cp >= MATE_SCORE || cp <= -MATE_SCORE
 }
 
-/// Number of plies from a mate score to the mate. Only meaningful for mate scores.
-fn mate_plies(cp: i32) -> u32 {
+/// Number of moves from a mate score to the mate. Only meaningful for mate scores.
+fn mate_moves(cp: i32) -> u32 {
     MATE_VALUE
         .saturating_sub(cp.saturating_abs().min(MATE_VALUE))
         .unsigned_abs()
@@ -373,13 +373,13 @@ fn mate_plies(cp: i32) -> u32 {
 
 /// Compares mate lines from the opponent's perspective after the attempt with
 /// the best line stored at the pre-move position. One ply has been consumed, so
-/// an equivalent mate is one ply closer and a small slack absorbs rounding.
+/// a winning mate is one move closer and a small slack absorbs rounding.
 fn mate_success(best: i32, got: i32) -> bool {
-    let best_plies = i64::from(mate_plies(best));
-    let got_plies = i64::from(mate_plies(got));
-    let slack = i64::from(ALLOWED_MATE_PLY_LOSS);
+    let best_moves = i64::from(mate_moves(best));
+    let got_moves = i64::from(mate_moves(got));
+    let slack = i64::from(ALLOWED_MATE_MOVE_LOSS);
     if best >= MATE_SCORE {
-        got >= MATE_SCORE && got_plies <= best_plies - 1 + slack
+        got >= MATE_SCORE && got_moves <= best_moves - 1 + slack
     } else {
         // A forced losing mate is a stale claim once the engine no longer
         // reports a mate after the move: a draw (for example a stalemate, whose
@@ -390,7 +390,7 @@ fn mate_success(best: i32, got: i32) -> bool {
         if got > -MATE_SCORE {
             return true;
         }
-        got_plies >= (best_plies - 1 - slack).max(0)
+        got_moves >= (best_moves - 1 - slack).max(0)
     }
 }
 
@@ -404,8 +404,8 @@ fn missed_mate(best_cp: i32, after_cp: i32) -> bool {
     if after_cp < MATE_SCORE {
         return true;
     }
-    i64::from(mate_plies(after_cp))
-        > i64::from(mate_plies(best_cp)) - 1 + i64::from(ALLOWED_MATE_PLY_LOSS)
+    i64::from(mate_moves(after_cp))
+        > i64::from(mate_moves(best_cp)) - 1 + i64::from(ALLOWED_MATE_MOVE_LOSS)
 }
 
 /// Whether the played move noticeably hastens an unavoidable mate, a missed
@@ -414,8 +414,8 @@ fn lost_defense(best_cp: i32, after_cp: i32) -> bool {
     if best_cp > -MATE_SCORE || !is_mate(after_cp) || after_cp >= MATE_SCORE {
         return false;
     }
-    i64::from(mate_plies(best_cp))
-        > i64::from(mate_plies(after_cp)) + 1 + i64::from(ALLOWED_MATE_PLY_LOSS)
+    i64::from(mate_moves(best_cp))
+        > i64::from(mate_moves(after_cp)) + 1 + i64::from(ALLOWED_MATE_MOVE_LOSS)
 }
 
 fn normalize_side_filter(filter: &str) -> Option<&'static str> {
@@ -1195,7 +1195,7 @@ mod tests {
         // Mate delivered (one ply closer) and an equally fast mate both succeed.
         assert!(evaluate_attempt(&mate, "a1a3", -100_000).success);
         assert!(evaluate_attempt(&mate, "a1a3", -99_999).success);
-        // A mate two plies slower, or any non-mate score, is not equivalent.
+        // A mate two moves slower, or any non-mate score, is not equivalent.
         assert!(!evaluate_attempt(&mate, "a1a3", -99_998).success);
         assert!(!evaluate_attempt(&mate, "a1a3", -89_999).success);
     }
@@ -1326,7 +1326,7 @@ mod tests {
     #[test]
     fn grading_compares_mates_in_the_same_search() {
         let challenge = challenge("e2e4", MATE_VALUE - 3);
-        // Mate in 3 plies vs mate in 4: one ply of slack.
+        // Mate in 3 moves vs mate in 4: one move of slack.
         assert_eq!(
             grade_attempt(
                 &challenge,

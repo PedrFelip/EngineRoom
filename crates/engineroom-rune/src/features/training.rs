@@ -179,10 +179,10 @@ pub fn eligible_count(result: Option<&ReviewResult>, focus: &LearningFocus) -> u
     eligible_count_for(result, focus.side)
 }
 
-/// Whether the opposite side has actual challenges to offer from a zero state.
+/// Number of challenges offered for the opposite side in the zero state.
 #[must_use]
-pub fn alternate_eligible(result: Option<&ReviewResult>, focus: &LearningFocus) -> bool {
-    eligible_count_for(result, focus.side.opposite()) > 0
+pub fn alternate_count(result: Option<&ReviewResult>, focus: &LearningFocus) -> usize {
+    eligible_count_for(result, focus.side.opposite())
 }
 
 /// Portuguese copy describing how the selected player was identified.

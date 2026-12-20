@@ -526,6 +526,8 @@ impl State {
         self.workspace.update_live(|data| {
             id = data.session.id().map(str::to_owned);
             request_id = data.session.invalidate_live();
+            // A failure from an earlier request must not cancel this attempt.
+            data.bridge_error = None;
             data.live_key = Some(format!("training:{fen}:{request_id}"));
             data.live_running = true;
             data.live_error = None;

@@ -75,8 +75,9 @@ a orientação do tabuleiro. A escolha fica salva com a revisão.
 
 **Treinar** propõe até cinco lances críticos desse jogador. O tabuleiro começa
 antes do lance anterior do adversário, anima esse lance e esconde linhas,
-avaliações e o lance jogado. Qualquer lance legal é avaliado por uma busca do
-Stockfish na posição resultante. É possível tentar de novo, revelar a melhor
+avaliações e o lance jogado. Na posição do desafio, uma única busca
+do Stockfish compara a tentativa, o melhor lance e o lance da partida.
+Lances que encerram a partida são avaliados sem busca. É possível tentar de novo, revelar a melhor
 linha (R), pular (S), avançar (N), percorrer a linha com as setas e abrir o
 momento na revisão. Ctrl+Alt+B mostra ou oculta o painel à direita. O treino
 nunca altera a navegação, as variações ou o tabuleiro da revisão.

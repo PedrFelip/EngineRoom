@@ -1,9 +1,7 @@
 //! Shared player selector and training entry controls for the review panels.
 use super::ui;
 use crate::{
-    features::training::{
-        alternate_eligible, cta_label, eligible_count, eligible_count_for, side_label,
-    },
+    features::training::{alternate_count, cta_label, eligible_count, side_label},
     state::State,
 };
 use engineroom_backend::review::types::FocusSide;
@@ -62,7 +60,7 @@ pub(crate) fn training_entry(
         );
     }
 
-    let alternate = eligible_count_for(result, focus.side.opposite());
+    let alternate = alternate_count(result, &focus);
     let copy = if alternate > 0 {
         format!(
             "Sem lances elegíveis nas {}. Você pode treinar as {} ({alternate}).",
@@ -73,7 +71,7 @@ pub(crate) fn training_entry(
         "Não há lances elegíveis para treinar nesta partida.".to_owned()
     };
     items = items.child(ui::label(copy, 12.0, k.c.text_muted).wrap().w_full());
-    if alternate_eligible(result, &focus) {
+    if alternate > 0 {
         items = items.child(
             ui::button(
                 opposite_key,
