@@ -1,5 +1,47 @@
 # Changelog
 
+## [3.4.1](https://github.com/PedrFelip/EngineRoom/compare/v3.4.0...v3.4.1) (2026-12-15)
+
+
+### Desempenho
+
+* **play:** oponente responde 270 ms mais rápido e ajudas de treino 2× mais rápidas ([#147](https://github.com/PedrFelip/EngineRoom/issues/147)) ([a56c72f](https://github.com/PedrFelip/EngineRoom/commit/a56c72fc30d48ca3fbd6957b66ad359fe0112371))
+* **sqlite:** consultas ao cache até 7× mais rápidas reaproveitando conexões ([#145](https://github.com/PedrFelip/EngineRoom/issues/145)) ([f01ed56](https://github.com/PedrFelip/EngineRoom/commit/f01ed5693cf81283be75733456447165caf73c48))
+* **sqlite:** gravações no cache 100× mais rápidas em disco com WAL ([#146](https://github.com/PedrFelip/EngineRoom/issues/146)) ([a1e547c](https://github.com/PedrFelip/EngineRoom/commit/a1e547c9a4068463ab591a2b11649449e462552e))
+
+## [3.4.0](https://github.com/PedrFelip/EngineRoom/compare/v3.3.0...v3.4.0) (2026-12-15)
+
+
+### Funcionalidades
+
+* **backend:** exportação de PGN rastreada e encerramento com prazo ([f6fc57a](https://github.com/PedrFelip/EngineRoom/commit/f6fc57a0cc08895699d6f5143bfd2f89db78f388))
+* **dev:** habilita hot reload dos componentes com Rune e Dioxus CLI ([627ea37](https://github.com/PedrFelip/EngineRoom/commit/627ea37fd7e4897571a9e88f71c3859cfebc86da))
+* exportação de PGN em segundo plano e revisão mais fluida ([f5f35f0](https://github.com/PedrFelip/EngineRoom/commit/f5f35f0e3a959c4a5837f74c6a7753754bcdeacd))
+* **rune:** diálogo nativo de salvar e estado de export por request id ([b5883b6](https://github.com/PedrFelip/EngineRoom/commit/b5883b64e0c4c9948a4cf67b3a80b98ab143e7fc))
+
+
+### Correções
+
+* corrige objeções da revisão do ciclo de vida de tarefas ([6cab3ac](https://github.com/PedrFelip/EngineRoom/commit/6cab3acf66f24d37c0e911894e0caf7ad5cc8188))
+* corrige objeções da rodada 1 do Council ([7753c11](https://github.com/PedrFelip/EngineRoom/commit/7753c1164fab42a49df49c9f6921efa4cf161430))
+* fecha objeções restantes da rodada 1 do Council ([9fc73a9](https://github.com/PedrFelip/EngineRoom/commit/9fc73a9d82348ad727a2451e3c5907a65e327b69))
+* **perf:** aplica a revisão do Council ao harness, à CI e à UI virtualizada ([dc9aeaf](https://github.com/PedrFelip/EngineRoom/commit/dc9aeaff0188d6da0569327f467c8aec04522e85))
+* **perf:** fecha os achados da segunda rodada do Council ([3f5fb3b](https://github.com/PedrFelip/EngineRoom/commit/3f5fb3b47cd4a8e278c161550c97f1ddcd7cee4a))
+* **rune:** preserva play-page sob page-body e checa identidade no responsivo ([2798a79](https://github.com/PedrFelip/EngineRoom/commit/2798a798f42fa50310cad73d51e0e0a1c40f36c7))
+* **state:** aplica as objeções da segunda rodada do Council ([199d1d2](https://github.com/PedrFelip/EngineRoom/commit/199d1d29da7c9ce7fbd3c18cef373ce7ea8d3a23))
+* **state:** evita capturas de campos não salvos em busca ao vivo e Play ([c811f46](https://github.com/PedrFelip/EngineRoom/commit/c811f46ce90faeecf639866521518605fc373a3d))
+* **uci:** encerramento do motor com kill síncrono e prazo no wait ([fa48c35](https://github.com/PedrFelip/EngineRoom/commit/fa48c3511f15cc87eb9643ef05f2755fbc8d1cf9))
+* **workspace:** protege restauração e seleção no checkpoint ([c4773a0](https://github.com/PedrFelip/EngineRoom/commit/c4773a009fd0392de0f79238584400c63d37e8a0))
+
+
+### Desempenho
+
+* **rune:** serviço de áudio persistente e keys estáveis nas páginas ([#133](https://github.com/PedrFelip/EngineRoom/issues/133)) ([79511b6](https://github.com/PedrFelip/EngineRoom/commit/79511b6e1f7f742f8623675551cc4f49910e3d56))
+* **rune:** virtualiza histórico e lances e mede frames, filas e latência ([8e8d2de](https://github.com/PedrFelip/EngineRoom/commit/8e8d2de3623eb472d4d538e6fc9ce1f2ba459c35))
+* **rune:** virtualiza histórico e lances e mede frames, filas e latência ([e2d2e32](https://github.com/PedrFelip/EngineRoom/commit/e2d2e32017626a8c8217dbfdd372a8ffbc4a4239))
+* **workspace:** persiste sessões incrementalmente ([e110a16](https://github.com/PedrFelip/EngineRoom/commit/e110a169a6bce74616e27ab90c162e58d57746fa))
+* **workspace:** persiste sessões incrementalmente ([d783ed1](https://github.com/PedrFelip/EngineRoom/commit/d783ed1cd21d01bb111ccb9d05caf11d6023c42f))
+
 ## [3.3.0](https://github.com/PedrFelip/EngineRoom/compare/v3.2.3...v3.3.0) (2026-12-14)
 
 

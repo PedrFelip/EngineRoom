@@ -17,7 +17,7 @@ opt-level = 1
 
 [package]
 name = "engineroom-rune"
-version = "3.3.0"
+version = "3.4.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
@@ -27,6 +27,14 @@ build = "crates/engineroom-rune/build.rs"
 [[bin]]
 name = "engineroom-rune"
 path = "crates/engineroom-rune/src/main.rs"
+
+[features]
+hot = ["rune/hot"]
+
+[profile.rune-hot]
+inherits = "dev"
+opt-level = 0
+incremental = true
 
 [dependencies]
 rfd = "0.18"

@@ -26,6 +26,46 @@ O downloader instala Stockfish 19 em `binaries/`. O aplicativo distribuído
 inclui o motor. É possível apontar `ENGINE_ROOM_STOCKFISH` para outro executável
 durante o desenvolvimento.
 
+### Desenvolvimento com Rune CLI
+
+Depois de baixar o Stockfish, instale o [Rune CLI](https://github.com/anomalyco/rune/tree/dev/crates/rune-cli)
+na revisão do projeto. Na raiz, com Bash e Python 3.11 ou superior, execute o bloco de instalação
+na primeira vez e sempre que a revisão do Rune mudar.
+
+```sh
+rev=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["dependencies"]["rune"]["rev"])')
+cargo install --locked --git https://github.com/anomalyco/rune --rev "$rev" rune-cli
+```
+
+Para habilitar hot reload no Linux ou macOS, instale também o Rust nightly
+e a versão do Dioxus CLI compatível com esta revisão do Rune.
+
+```sh
+rustup toolchain install nightly --profile minimal
+cargo install dioxus-cli --version 0.7.10 --locked
+rune doctor
+rune dev
+```
+
+O [rune.toml](rune.toml) usa o modo automático. Com o `dx` 0.7.10, edições
+compatíveis em corpos de funções de `crates/engineroom-rune/src/components/`
+são aplicadas sem reiniciar o processo. Mudanças estruturais ou fora dessa
+pasta reiniciam o aplicativo e podem descartar estado em memória.
+
+Use `rune dev --mode hot` para exigir hot reload. Sem o `dx` compatível ou
+no Windows, `rune dev` usa recompilação e reinício. Para conferir uma tela
+sem abrir a janela, force esse modo e passe os argumentos depois de `--`.
+
+```sh
+mkdir -p target/rune
+rune dev --mode restart -- --snap target/rune/home.png --tree target/rune/home.json --scale 1
+```
+
+Nesta revisão, `rune check`
+exige também o patch de `sctk-adwaita`, que fica fora do grafo com
+`wayland-csd-frame` desativada. Valide as revisões com
+`cargo test --locked -p engineroom-rune rune_pin_and_patches_stay_consistent_and_used`.
+
 ## Treinar e exportar
 
 Em cada revisão, escolha o jogador (Brancas ou Pretas) em **Lances** ou no
