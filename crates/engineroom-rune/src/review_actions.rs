@@ -80,6 +80,8 @@ impl State {
         self.navigate(Page::Review);
     }
     pub fn cancel_review(&mut self) {
+        self.exit_training();
+        self.close_annotation_preview();
         if let Some(id) = self.data_mut().session.close()
             && let Some(bridge) = &self.bridge
         {
@@ -94,7 +96,9 @@ impl State {
         data.live_key = None;
     }
     pub fn can_export_pgn(&self) -> bool {
-        self.data().real_result.is_some() && self.workspace.active.is_some()
+        self.data().real_result.is_some()
+            && self.workspace.active.is_some()
+            && self.export_policy().is_some()
     }
     pub fn export_busy(&self) -> bool {
         self.export.busy()
@@ -123,9 +127,14 @@ impl State {
             return;
         };
         let key = entry.key;
+        let pgn = entry.config.pgn.clone();
+        let Some(policy) = self.export_policy() else {
+            return;
+        };
         let snapshot = crate::features::export::Snapshot {
-            pgn: entry.config.pgn.clone(),
+            pgn,
             review: Box::new(review),
+            policy,
         };
         if self.export.dialog.is_none()
             && let Some(wake) = &self.startup.wake
@@ -173,6 +182,7 @@ impl State {
                 path,
                 pgn: snapshot.pgn,
                 review: snapshot.review,
+                policy: snapshot.policy,
             }),
             None => Err(BackendError::Closed),
         };
@@ -196,6 +206,11 @@ impl State {
     fn sync_live_with(&mut self, send: impl FnOnce(&Bridge, Command) -> Result<(), BackendError>) {
         use engineroom_backend::review::types::{LiveRequest, LiveSettings};
         if self.page != Page::Review || self.workspace.active.is_none() {
+            return;
+        }
+        if self.training.is_active() {
+            // Challenge searches are driven by `training_attempt`, never by
+            // review navigation.
             return;
         }
         let data = self.data();
@@ -260,6 +275,7 @@ impl State {
                     variation_node_id: node_id,
                     source_fen,
                     source_analysis,
+                    search_moves: Vec::new(),
                 };
                 match send(
                     bridge,

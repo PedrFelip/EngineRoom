@@ -411,12 +411,28 @@ impl BackendHandle {
                 path,
                 pgn,
                 review,
+                policy,
             } => inner.exports.push(ExportIntent::Start {
                 request_id,
                 path,
                 pgn,
                 review,
+                policy,
             }),
+            Command::PreviewAnnotations {
+                request_id,
+                pgn,
+                review,
+                policy,
+            } => inner.exports.push(ExportIntent::Preview {
+                request_id,
+                pgn,
+                review,
+                policy,
+            }),
+            Command::LoadLuauScript { request_id, path } => inner
+                .exports
+                .push(ExportIntent::LoadScript { request_id, path }),
             Command::CancelExport { request_id } => {
                 // Sinaliza já: uma exportação em execução confere o
                 // cancelamento antes de persistir. O intento enfileirado

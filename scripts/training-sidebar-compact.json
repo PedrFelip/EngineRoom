@@ -1,0 +1,53 @@
+{
+  "events": [
+    {
+      "t": 0.1,
+      "type": "tap",
+      "key": "compact-review-tabs/segment1"
+    },
+    {
+      "t": 0.3,
+      "type": "wheel",
+      "key": "review-panel-scroll",
+      "dy": 400
+    },
+    {
+      "t": 0.5,
+      "type": "tap",
+      "key": "start-training"
+    },
+    {
+      "t": 1.6,
+      "type": "tap",
+      "key": "training-reveal"
+    },
+    {
+      "t": 2.2,
+      "type": "key",
+      "name": "b",
+      "base": "b",
+      "ctrl": true,
+      "cmd": true,
+      "alt": true
+    },
+    {
+      "t": 2.8,
+      "type": "key",
+      "name": "b",
+      "base": "b",
+      "ctrl": true,
+      "cmd": true,
+      "alt": true
+    },
+    {
+      "t": 3.4,
+      "type": "tap",
+      "key": "training-exit"
+    },
+    {
+      "t": 3.8,
+      "type": "tap",
+      "key": "compact-review-tabs/segment0"
+    }
+  ]
+}

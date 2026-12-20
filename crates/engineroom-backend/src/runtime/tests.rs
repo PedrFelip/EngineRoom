@@ -252,6 +252,7 @@ fn live(fen: &str) -> (LiveRequest, LiveSettings) {
             variation_node_id: None,
             source_fen: None,
             source_analysis: None,
+            search_moves: Vec::new(),
         },
         LiveSettings {
             search_seconds: 1,
@@ -1201,6 +1202,7 @@ fn export_command(id: u64, path: std::path::PathBuf) -> Command {
         path,
         pgn: "1. e4 e5 *".into(),
         review: sample_review(),
+        policy: Default::default(),
     }
 }
 
@@ -1361,6 +1363,7 @@ fn export_review_mismatch_publishes_structured_error() {
             path: path.clone(),
             pgn: "1. d4 d5 *".into(),
             review: sample_review(),
+            policy: Default::default(),
         })
         .expect("export");
     wait_for(
@@ -1378,6 +1381,109 @@ fn export_review_mismatch_publishes_structured_error() {
         "incompatibilidade publicada",
     );
     assert!(!path.exists());
+}
+
+fn worksheet_policy() -> crate::export::ExportPolicy {
+    crate::export::ExportPolicy {
+        annotations: crate::export::Annotations::Luau(crate::export::LuauPolicy::Custom {
+            source: "return { annotations = { { ply = 2, commentBefore = 'Qual o lance?' } } }"
+                .into(),
+            engine_lines: false,
+        }),
+        focus_side: crate::review::types::FocusSide::Black,
+    }
+}
+
+#[test]
+fn luau_export_and_preview_run_on_the_export_queue_and_agree() {
+    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let mut seen = Seen::default();
+    let path = temp_pgn_path("luau");
+    backend
+        .send(Command::PreviewAnnotations {
+            request_id: 9,
+            pgn: "1. e4 e5 *".into(),
+            review: sample_review(),
+            policy: worksheet_policy(),
+        })
+        .expect("preview");
+    backend
+        .send(Command::ExportPgn {
+            request_id: 4,
+            path: path.clone(),
+            pgn: "1. e4 e5 *".into(),
+            review: sample_review(),
+            policy: worksheet_policy(),
+        })
+        .expect("export");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| {
+            matches!(export_event(s, 4), Some(Ok(_)))
+                && s.data
+                    .iter()
+                    .any(|event| matches!(event, DataEvent::AnnotationPreview { .. }))
+        },
+        "prévia e exportação Luau concluídas",
+    );
+    let preview = seen
+        .data
+        .iter()
+        .find_map(|event| match event {
+            DataEvent::AnnotationPreview {
+                request_id: 9,
+                result: Ok(annotated),
+            } => Some(annotated),
+            _ => None,
+        })
+        .expect("preview answered under its request ID");
+    let written = std::fs::read_to_string(&path).expect("exported file");
+    assert_eq!(written, preview.pgn, "file is the previewed PGN");
+    assert!(written.contains("{Qual o lance?} e5"), "{written}");
+    assert_eq!(
+        preview.plies[1].comment_before.as_deref(),
+        Some("Qual o lance?")
+    );
+    std::fs::remove_file(&path).expect("cleanup");
+}
+
+#[test]
+fn failing_luau_preview_reports_a_structured_script_error() {
+    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let mut seen = Seen::default();
+    backend
+        .send(Command::PreviewAnnotations {
+            request_id: 1,
+            pgn: "1. e4 e5 *".into(),
+            review: sample_review(),
+            policy: crate::export::ExportPolicy {
+                annotations: crate::export::Annotations::Luau(crate::export::LuauPolicy::Custom {
+                    source: "while true do end".into(),
+                    engine_lines: false,
+                }),
+                focus_side: Default::default(),
+            },
+        })
+        .expect("preview");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| {
+            s.data.iter().any(|event| {
+                matches!(
+                    event,
+                    DataEvent::AnnotationPreview {
+                        request_id: 1,
+                        result: Err(BackendError::Export(crate::export::ExportError::Limit(_))),
+                    }
+                )
+            })
+        },
+        "limite da prévia publicado",
+    );
 }
 
 fn gated_export_backend(ignore_cancel: bool) -> (Backend, mpsc::Receiver<()>, Arc<ExportGate>) {
@@ -1492,6 +1598,7 @@ fn export_mailbox_cancel_replaces_the_queued_start() {
             path: temp_pgn_path("merge"),
             pgn: "1. e4 e5 *".into(),
             review: sample_review(),
+            policy: Default::default(),
         })
         .expect("start");
     mailbox

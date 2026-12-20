@@ -386,6 +386,58 @@ impl Pipeline {
             .await?;
         Ok(raw)
     }
+    /// Scores the restricted root moves of `fen` in one search on the owned
+    /// engine, so they are compared at the same depth. The result depends on
+    /// the restriction, so it bypasses the position cache both ways.
+    /// The native pool handles unrestricted positions only. Use a dedicated
+    /// engine lease here so restricted roots never enter ordinary live jobs.
+    async fn compare_moves(
+        &mut self,
+        fen: &str,
+        moves: &[String],
+        settings: &LiveSettings,
+        cancel: &Cancellation,
+    ) -> Result<PositionAnalysis> {
+        cancel.check()?;
+        if fen.contains(['\r', '\n']) || core::terminal(fen)?.is_some() {
+            return Err(ReviewError::new(
+                ReviewErrorCode::InvalidPgn,
+                "review.compare",
+                "FEN inválido.",
+            ));
+        }
+        let value = settings.search_seconds.max(1) * 1000;
+        let multipv = engine::comparison_multipv(moves)?;
+        let (threads, memory) = if settings.threads_auto {
+            self.detected
+                .unwrap_or((settings.threads, settings.memory_mb))
+        } else {
+            (settings.threads, settings.memory_mb)
+        };
+        let port = self
+            .engine
+            .ensure(
+                EngineSettings {
+                    threads,
+                    memory_mb: memory,
+                    multipv,
+                },
+                cancel,
+            )
+            .await?;
+        let mut raw =
+            engine::evaluate_moves(port, fen, moves, value, u64::from(value) + 10000, cancel)
+                .await?;
+        core::add_san(&mut raw);
+        cancel.check()?;
+        let mut analysis = core::position_analysis(&raw, 0, core::phase(fen));
+        analysis.search = Some(Search {
+            purpose: "comparison".into(),
+            movetime_ms: value,
+            multipv,
+        });
+        Ok(analysis)
+    }
     async fn analyze_fen(
         &mut self,
         fen: &str,
@@ -493,6 +545,16 @@ impl Pipeline {
             emit(Event::LiveStarted {
                 fen: request.fen.clone(),
             });
+            if !request.search_moves.is_empty() {
+                let analysis = self
+                    .compare_moves(&request.fen, &request.search_moves, settings, cancel)
+                    .await?;
+                emit(Event::LiveCompleted {
+                    fen: request.fen.clone(),
+                    analysis,
+                });
+                return Ok(());
+            }
             let after = self
                 .analyze_fen(&request.fen, settings, cancel, native)
                 .await?;

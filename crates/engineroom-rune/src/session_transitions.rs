@@ -22,6 +22,10 @@ impl State {
     /// page never shows one and pending history loads are invalidated.
     pub(super) fn begin_transition(&mut self, to: Page, cause: Cause) -> Transition {
         let plan = Transition::plan(self.page, to, cause);
+        // Training and the annotation preview belong to the visible review;
+        // any page change or session selection ends them.
+        self.exit_training();
+        self.close_annotation_preview();
         match cause {
             Cause::Navigate => self.sessions.dismiss(),
             Cause::SelectSession => self.sessions.menu = None,
@@ -68,10 +72,11 @@ impl State {
         match game::parse(&self.import.pgn.text) {
             Ok(game) => {
                 let flipped = self.flipped();
+                let plan = self.begin_transition(Page::Configure, Cause::Navigate);
                 self.clear_active_review();
                 self.workspace.draft = ReviewData::draft(game, flipped);
                 self.import.error = None;
-                self.navigate(Page::Configure);
+                self.finish_transition(plan);
             }
             Err(error) => self.import.error = Some(error),
         }

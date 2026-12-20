@@ -6,22 +6,122 @@ use crate::{
     state::{FrameAnalysis, State},
     variation,
 };
-use rune::{El, LineCap, Phase, Shape, col, el, icon, oklch, row};
+use rune::{Easing, El, LineCap, Phase, Shape, col, el, icon, oklch, row};
 use rune_kit::Kit;
 use shakmaty::Position;
+
+/// Shared vector styling for a board glyph, reused by static squares, the
+/// read-only preview board and the moving-piece overlay so a piece looks
+/// identical before, during and after a move.
+fn piece_style(piece: char) -> Option<(&'static rune::Icon, &'static rune::Icon, bool)> {
+    Some(match piece {
+        'K' => (&pieces::KING_BODY, &pieces::KING_LINES, true),
+        'Q' => (&pieces::QUEEN_BODY, &pieces::QUEEN_LINES, true),
+        'R' => (&pieces::ROOK_BODY, &pieces::ROOK_LINES, true),
+        'B' => (&pieces::BISHOP_BODY, &pieces::BISHOP_LINES, true),
+        'N' => (&pieces::KNIGHT_BODY, &pieces::KNIGHT_LINES, true),
+        'P' => (&pieces::PAWN_BODY, &pieces::PAWN_LINES, true),
+        'k' => (&pieces::KING_BODY, &pieces::KING_LINES, false),
+        'q' => (&pieces::QUEEN_BODY, &pieces::QUEEN_LINES, false),
+        'r' => (&pieces::ROOK_BODY, &pieces::ROOK_LINES, false),
+        'b' => (&pieces::BISHOP_BODY, &pieces::BISHOP_LINES, false),
+        'n' => (&pieces::KNIGHT_BODY, &pieces::KNIGHT_LINES, false),
+        'p' => (&pieces::PAWN_BODY, &pieces::PAWN_LINES, false),
+        _ => return None,
+    })
+}
+
+fn piece_name(piece: char) -> &'static str {
+    match piece {
+        'K' => "Rei branco",
+        'Q' => "Dama branca",
+        'R' => "Torre branca",
+        'B' => "Bispo branco",
+        'N' => "Cavalo branco",
+        'P' => "Peão branco",
+        'k' => "Rei preto",
+        'q' => "Dama preta",
+        'r' => "Torre preta",
+        'b' => "Bispo preto",
+        'n' => "Cavalo preto",
+        'p' => "Peão preto",
+        _ => "vazia",
+    }
+}
+
+/// The board palette stays constant across themes, so its markers do too.
+fn move_ink() -> rune::Color {
+    rune::color::hex("#292722").unwrap_or(oklch(0.25, 0.01, 80.0))
+}
+
+fn piece_colors(white: bool) -> (rune::Color, rune::Color) {
+    if white {
+        (
+            rune::color::hex("#f5f1e8").unwrap_or(oklch(0.97, 0.01, 90.0)),
+            move_ink(),
+        )
+    } else {
+        (
+            rune::color::hex("#302e2a").unwrap_or(oklch(0.25, 0.01, 80.0)),
+            rune::color::hex("#d3c9b7").unwrap_or(oklch(0.85, 0.02, 90.0)),
+        )
+    }
+}
+
+/// Shared square colouring for the interactive and read-only boards, so an
+/// annotation preview never looks like a different widget.
+fn square_fill(rank: usize, file: usize) -> rune::Color {
+    if (rank + file).is_multiple_of(2) {
+        oklch(0.86, 0.025, 88.0)
+    } else {
+        oklch(0.59, 0.055, 125.0)
+    }
+}
+
+/// Pixel centre of a board index in the current orientation.
+fn square_center(index: usize, flipped: bool, square_size: f32) -> [f32; 2] {
+    let display = if flipped { 63 - index } else { index };
+    [
+        (display % 8) as f32 * square_size + square_size / 2.0,
+        (display / 8) as f32 * square_size + square_size / 2.0,
+    ]
+}
+
+fn glyph(body: &'static rune::Icon, lines: &'static rune::Icon, white: bool, sz: f32) -> El {
+    let (fill, stroke) = piece_colors(white);
+    el().size(sz, sz)
+        .child(icon(body, sz).color(fill).absolute(0.0, 0.0))
+        .child(icon(lines, sz).color(stroke).absolute(0.0, 0.0))
+        .inert()
+        .a11y_hidden()
+}
+
 pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
-    // The board palette stays constant across themes, so its markers do too.
-    let move_ink = rune::color::hex("#292722").unwrap();
+    let move_ink = move_ink();
     let square_size = size / 8.0;
-    let pieces = if s.page == crate::state::Page::Play || s.active_variation().is_some() {
-        variation::board(s.position())
+    let training = s.training_active();
+    let animation = training.then_some(s.training.animation.as_ref()).flatten();
+    let pieces = if let Some(animation) = animation {
+        // The pre-move board with the squares the gliding pieces replace.
+        let mut board = variation::board(&animation.base);
+        for index in &animation.suppress {
+            board[*index] = '.';
+        }
+        board
+    } else if training || s.page == crate::state::Page::Play || s.active_variation().is_some() {
+        variation::board(s.board_position())
     } else {
         s.game().board(s.ply())
     };
-    let last = frame.last_move();
+    // Training never highlights the game's real move.
+    let last = if training {
+        s.board_last_move()
+    } else {
+        frame.last_move()
+    };
     let mut targets = [false; 64];
     if let Some(source) = s.selected_square() {
-        for m in s.position().legal_moves() {
+        for m in s.board_position().legal_moves() {
             if m.from().is_some_and(|from| from.to_usize() ^ 56 == source) {
                 targets[review_data::squares(m).1] = true;
             }
@@ -41,57 +141,8 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 rank * 8 + file
             };
             let piece = pieces[index];
-            let (piece_icon, piece_name) = match piece {
-                'K' => (
-                    Some((&pieces::KING_BODY, &pieces::KING_LINES, true)),
-                    "Rei branco",
-                ),
-                'Q' => (
-                    Some((&pieces::QUEEN_BODY, &pieces::QUEEN_LINES, true)),
-                    "Dama branca",
-                ),
-                'R' => (
-                    Some((&pieces::ROOK_BODY, &pieces::ROOK_LINES, true)),
-                    "Torre branca",
-                ),
-                'B' => (
-                    Some((&pieces::BISHOP_BODY, &pieces::BISHOP_LINES, true)),
-                    "Bispo branco",
-                ),
-                'N' => (
-                    Some((&pieces::KNIGHT_BODY, &pieces::KNIGHT_LINES, true)),
-                    "Cavalo branco",
-                ),
-                'P' => (
-                    Some((&pieces::PAWN_BODY, &pieces::PAWN_LINES, true)),
-                    "Peão branco",
-                ),
-                'k' => (
-                    Some((&pieces::KING_BODY, &pieces::KING_LINES, false)),
-                    "Rei preto",
-                ),
-                'q' => (
-                    Some((&pieces::QUEEN_BODY, &pieces::QUEEN_LINES, false)),
-                    "Dama preta",
-                ),
-                'r' => (
-                    Some((&pieces::ROOK_BODY, &pieces::ROOK_LINES, false)),
-                    "Torre preta",
-                ),
-                'b' => (
-                    Some((&pieces::BISHOP_BODY, &pieces::BISHOP_LINES, false)),
-                    "Bispo preto",
-                ),
-                'n' => (
-                    Some((&pieces::KNIGHT_BODY, &pieces::KNIGHT_LINES, false)),
-                    "Cavalo preto",
-                ),
-                'p' => (
-                    Some((&pieces::PAWN_BODY, &pieces::PAWN_LINES, false)),
-                    "Peão preto",
-                ),
-                _ => (None, "vazia"),
-            };
+            let piece_icon = piece_style(piece);
+            let piece_name = piece_name(piece);
             let square = format!("{}{}", (b'a' + (index % 8) as u8) as char, 8 - index / 8);
             let mut tile = el()
                 .key(format!("square-{square}"))
@@ -110,11 +161,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 ))
                 .size(square_size, square_size)
                 .center()
-                .fill(if (rank + file) % 2 == 0 {
-                    oklch(0.86, 0.025, 88.0)
-                } else {
-                    oklch(0.59, 0.055, 125.0)
-                });
+                .fill(square_fill(rank, file));
             tile = tile
                 .role("button")
                 .focusable(true)
@@ -155,22 +202,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 );
             }
             if let Some((body, lines, white)) = piece_icon {
-                let sz = (square_size * 0.78).round();
-                let (fill, stroke) = if white {
-                    (rune::color::hex("#f5f1e8").unwrap(), move_ink)
-                } else {
-                    (
-                        rune::color::hex("#302e2a").unwrap(),
-                        rune::color::hex("#d3c9b7").unwrap(),
-                    )
-                };
-                tile = tile.child(
-                    el().size(sz, sz)
-                        .child(icon(body, sz).color(fill).absolute(0.0, 0.0))
-                        .child(icon(lines, sz).color(stroke).absolute(0.0, 0.0))
-                        .inert()
-                        .a11y_hidden(),
-                );
+                tile = tile.child(glyph(body, lines, white, (square_size * 0.78).round()));
             }
             if targets[index] && piece_icon.is_none() {
                 tile = tile.child(
@@ -183,6 +215,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 );
             }
             if s.page != crate::state::Page::Play
+                && !training
                 && s.preferences.feedback
                 && last.is_some_and(|(_, to)| to == index)
                 && let Some(class) = frame.classification()
@@ -197,7 +230,29 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         }
         board = board.child(line);
     }
-    if s.page != crate::state::Page::Play && s.preferences.live_engine {
+    // Pieces in flight over the pre-move board. The committed board is
+    // already settled, so this overlay is the only transient visual state.
+    if let Some(animation) = animation.filter(|_| !s.preferences.reduced_motion) {
+        let progress =
+            ((s.review.clock - animation.started_at) / animation.duration).clamp(0.0, 1.0);
+        let eased = Easing::EASE_IN_OUT.eval(progress as f32);
+        let sz = (square_size * 0.78).round();
+        for (i, motion) in animation.motions.iter().enumerate() {
+            let Some((body, lines, white)) = piece_style(motion.piece) else {
+                continue;
+            };
+            let from = square_center(motion.from, s.flipped(), square_size);
+            let to = square_center(motion.to, s.flipped(), square_size);
+            let x = from[0] + (to[0] - from[0]) * eased - sz / 2.0;
+            let y = from[1] + (to[1] - from[1]) * eased - sz / 2.0;
+            board = board.child(
+                glyph(body, lines, white, sz)
+                    .key(format!("training-move-piece-{i}"))
+                    .absolute(x, y),
+            );
+        }
+    }
+    if s.page != crate::state::Page::Play && !training && s.preferences.live_engine {
         let opacities = [0.9, 0.7, 0.5, 0.35, 0.22];
         let arrow_color = oklch(0.72, 0.15, 155.0);
         let candidates = frame.candidate_roots(s);
@@ -212,13 +267,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             };
             let color = arrow_color.alpha(opacities[i]);
             let (from, to) = review_data::squares(m);
-            let center = |index: usize| {
-                let index = if s.flipped() { 63 - index } else { index };
-                [
-                    (index % 8) as f32 * square_size + square_size / 2.0,
-                    (index / 8) as f32 * square_size + square_size / 2.0,
-                ]
-            };
+            let center = |index: usize| square_center(index, s.flipped(), square_size);
             let start = center(from);
             let end = center(to);
             let dx = end[0] - start[0];
@@ -279,6 +328,55 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             )))
         }))
 }
+/// Non-interactive board for the annotation preview.
+///
+/// Shares the piece glyphs and square colours with [`view`] but has no
+/// press/drag handlers, candidate arrows, evaluation badge, last-move
+/// highlight or selection state. Its keys use a distinct `preview-square-`
+/// prefix so it never collides with the review board's accessibility tree.
+/// `board_label` describes which real position is displayed.
+pub fn read_only(pieces: [char; 64], flipped: bool, size: f32, board_label: String, k: &Kit) -> El {
+    let square_size = size / 8.0;
+    let mut board = col()
+        .key("preview-chessboard")
+        .role("group")
+        .label(board_label)
+        .size(size, size);
+    for rank in 0..8 {
+        let mut line = row().h(square_size);
+        for file in 0..8 {
+            let index = if flipped {
+                63 - rank * 8 - file
+            } else {
+                rank * 8 + file
+            };
+            let square = format!("{}{}", (b'a' + (index % 8) as u8) as char, 8 - index / 8);
+            let mut tile = el()
+                .key(format!("preview-square-{square}"))
+                .size(square_size, square_size)
+                .center()
+                .fill(square_fill(rank, file))
+                .a11y_hidden();
+            if let Some((body, lines, white)) = piece_style(pieces[index]) {
+                tile = tile.child(glyph(body, lines, white, (square_size * 0.78).round()));
+            }
+            line = line.child(tile);
+        }
+        board = board.child(line);
+    }
+    col()
+        .gap(7.0)
+        .child(board)
+        .child((0..8).fold(row().w(size), |line, file| {
+            let file = if flipped { 7 - file } else { file };
+            line.child(el().w(square_size).center().child(label(
+                ((b'a' + file) as char).to_string(),
+                10.0,
+                k.c.text_muted,
+            )))
+        }))
+}
+
 pub fn player(
     name: &str,
     side: &str,
@@ -323,4 +421,27 @@ pub fn player(
         )
         .child(el().grow(1.0))
         .child(label(side, 10.0, k.c.text_muted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn square_centers_follow_orientation() {
+        assert_eq!(square_center(0, false, 10.0), [5.0, 5.0]);
+        assert_eq!(square_center(0, true, 10.0), [75.0, 75.0]);
+        assert_eq!(square_center(63, false, 10.0), [75.0, 75.0]);
+    }
+
+    #[test]
+    fn every_piece_letter_has_a_style_and_name() {
+        for piece in "KQRBNPkqrbnp".chars() {
+            let (_, _, white) = piece_style(piece).expect("styled piece");
+            assert_eq!(white, piece.is_ascii_uppercase());
+            assert_ne!(piece_name(piece), "vazia");
+        }
+        assert!(piece_style('.').is_none());
+        assert_ne!(square_fill(0, 0), square_fill(0, 1));
+    }
 }

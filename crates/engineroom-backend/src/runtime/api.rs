@@ -8,7 +8,7 @@
 //! [`ImportError`](crate::imports::ImportError)) until the host presents
 //! them; `Display` renders the user-facing Portuguese message.
 use crate::{
-    export::ExportError,
+    export::{ExportError, ExportPolicy, luau::Annotated},
     imports,
     review::types::{Envelope, LiveRequest, LiveSettings, ReviewConfig, ReviewError, ReviewResult},
 };
@@ -81,7 +81,24 @@ pub enum Command {
         path: PathBuf,
         pgn: String,
         review: Box<ReviewResult>,
+        /// Annotation policy; Luau policies run sandboxed on the export queue.
+        policy: ExportPolicy,
     },
+    /// Runs a Luau annotation policy in memory for a preview, on the export
+    /// queue and never writing a file; answered by
+    /// [`DataEvent::AnnotationPreview`]. A preview still queued when a newer
+    /// one arrives is superseded and gets no answer, so hosts keep only the
+    /// latest `request_id`. The standard policy has no preview.
+    PreviewAnnotations {
+        request_id: u64,
+        pgn: String,
+        review: Box<ReviewResult>,
+        policy: ExportPolicy,
+    },
+    /// Reads a user `.luau` policy (at most
+    /// [`MAX_SCRIPT_BYTES`](crate::export::luau::MAX_SCRIPT_BYTES)) on the
+    /// export queue; answered by [`DataEvent::LuauScript`].
+    LoadLuauScript { request_id: u64, path: PathBuf },
     /// Cancels the export registered under this request ID: a queued export
     /// is discarded (and acknowledged as [`BackendError::Cancelled`])
     /// without writing its file, and a running one is stopped before its
@@ -149,6 +166,16 @@ pub enum DataEvent {
     PgnExport {
         request_id: u64,
         result: Result<PathBuf, BackendError>,
+    },
+    /// Outcome of [`Command::LoadLuauScript`]: the script source.
+    LuauScript {
+        request_id: u64,
+        result: Result<String, BackendError>,
+    },
+    /// Outcome of [`Command::PreviewAnnotations`].
+    AnnotationPreview {
+        request_id: u64,
+        result: Result<Box<Annotated>, BackendError>,
     },
     Storage(Result<StorageStats, BackendError>),
     /// Outcome of a clear; `true` for history, `false` for the cache.
