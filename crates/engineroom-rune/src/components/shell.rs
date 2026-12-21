@@ -405,6 +405,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
             "Jogar contra Stockfish",
             &icons::GAME,
         ))
+        .child(nav(Page::Puzzles, "puzzles-nav", "Puzzles", &icons::STAR))
         .child(nav(Page::Home, "home-nav", "Nova revisão", &icons::REVIEW))
         .child(nav(
             Page::History,
@@ -893,6 +894,17 @@ pub fn view(
                     )
                     .key("rail-play")
                     .on_press(|s: &mut State| s.open_play_setup()),
+                )
+                .child(
+                    rail_button(
+                        &icons::STAR,
+                        "Puzzles",
+                        s.page == Page::Puzzles,
+                        ControlSize::ExtraLarge,
+                        k,
+                    )
+                    .key("rail-puzzles")
+                    .on_press(|s: &mut State| s.navigate(Page::Puzzles)),
                 )
                 .child(
                     rail_button(

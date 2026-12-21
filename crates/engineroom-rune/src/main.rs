@@ -14,6 +14,8 @@ mod layout;
 mod play;
 mod preference_migration;
 mod preferences;
+mod puzzle_motion;
+mod puzzles;
 mod review_data;
 mod review_session;
 mod session_store;
@@ -57,6 +59,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let frame = FrameAnalysis::new(s);
     let content = match s.page {
         Page::Play => components::play::view(s, k, layout, &mut layers, &frame),
+        Page::Puzzles => components::puzzles::view(s, k, layout, &frame),
         Page::Home => components::home::view(s, k, layout),
         Page::Configure => components::home::configure(s, k, layout),
         Page::Review => components::review::view(s, k, layout, &mut layers, &frame),
@@ -146,6 +149,9 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
 /// Reveals the current move in the virtual move list: by the key of the row
 /// that holds it, which also mounts a row that is not built yet.
 fn reveal_move(s: &State, tx: &mut rune::Tx) {
+    if s.page == Page::Puzzles {
+        return;
+    }
     let row = |ply| components::review::move_row_key(s, ply).unwrap_or_else(|| "move-list".into());
     if s.page == Page::Play {
         tx.scroll_into_view(if s.play.cursor() > 0 {
@@ -187,6 +193,10 @@ fn spec() -> AppSpec<State> {
         fonts: theme::FONTS,
         families: theme::FAMILIES,
         scenes: &[
+            ("puzzles", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture();
+            }),
             ("play", |s| s.page = Page::Play),
             ("play-special", |s| {
                 s.page = Page::Play;
@@ -672,7 +682,25 @@ fn spec() -> AppSpec<State> {
             if s.startup.enabled() && !s.startup.loaded {
                 return changed;
             }
-            let changed = changed | s.tick(now) | s.poll_bridge() | s.updater.poll(tx);
+            let changed = changed
+                | s.puzzles.poll(s.page == Page::Puzzles, tx)
+                | s.tick(now)
+                | s.poll_bridge()
+                | s.updater.poll(tx);
+            let training =
+                s.page == Page::Puzzles && !s.puzzles.history_open && !s.puzzles.library_open;
+            let motion = &mut s.puzzles.motion;
+            let animating = motion.tick(now, training, s.preferences.reduced_motion);
+            let changed = changed | animating;
+            if animating {
+                tx.wake_after(std::time::Duration::from_millis(16));
+            }
+            if let Some(cue) = motion.cue.take()
+                && s.preferences.sound
+                && s.bridge.is_some()
+            {
+                s.audio.play(cue, s.preferences.volume);
+            }
             let changed = changed | s.checkpoint_workspace(now, |delay| tx.wake_after(delay));
             if s.history.focus_after_delete {
                 s.history.focus_after_delete = false;

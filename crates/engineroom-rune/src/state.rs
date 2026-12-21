@@ -13,6 +13,7 @@ pub enum Page {
     #[default]
     Home,
     Configure,
+    Puzzles,
     Play,
     Review,
     History,
@@ -153,6 +154,7 @@ mod session_transitions;
 /// transitions request. Views read through the accessors below and change
 /// state only through named intents, never through field-level `&mut`.
 pub struct State {
+    pub puzzles: crate::puzzles::Training,
     pub updater: crate::updater::Updater,
     pub startup: crate::startup::Startup,
     /// Open reviews, the configure draft and the configure defaults.
@@ -205,6 +207,7 @@ impl Default for State {
             audio: Default::default(),
             bridge_error: None,
             export: Default::default(),
+            puzzles: Default::default(),
             page: Page::Home,
             previous_page: Page::Home,
             section: SettingsSection::Preferences,
@@ -290,9 +293,15 @@ impl State {
         }
     }
     pub fn flipped(&self) -> bool {
+        if self.page == Page::Puzzles {
+            return self.puzzles.flipped;
+        }
         self.board().flipped
     }
     pub fn selected_square(&self) -> Option<usize> {
+        if self.page == Page::Puzzles {
+            return self.puzzles.selected;
+        }
         self.board().selected_square
     }
     pub fn promotion_pending(&self) -> Option<(usize, usize)> {

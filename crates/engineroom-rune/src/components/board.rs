@@ -13,12 +13,30 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     // The board palette stays constant across themes, so its markers do too.
     let move_ink = rune::color::hex("#292722").unwrap();
     let square_size = size / 8.0;
-    let pieces = if s.page == crate::state::Page::Play || s.active_variation().is_some() {
+    let puzzle = s.page == crate::state::Page::Puzzles;
+    let motion = if puzzle && !s.preferences.reduced_motion {
+        s.puzzles.motion.frame()
+    } else {
+        None
+    };
+    let mut moving = Vec::new();
+    let pieces = if let Some(step) = motion {
+        variation::board(&step.position)
+    } else if puzzle || s.page == crate::state::Page::Play || s.active_variation().is_some() {
         variation::board(s.position())
     } else {
         s.game().board(s.ply())
     };
-    let last = frame.last_move();
+    let last = if let Some(step) = motion {
+        Some(review_data::squares(step.last))
+    } else if puzzle {
+        s.puzzles
+            .current
+            .as_ref()
+            .map(|p| review_data::squares(p.last))
+    } else {
+        frame.last_move()
+    };
     let mut targets = [false; 64];
     if let Some(source) = s.selected_square() {
         for m in s.position().legal_moves() {
@@ -32,6 +50,10 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         .role("group")
         .label("Tabuleiro de xadrez")
         .size(size, size);
+    // Piece positions already follow the playback clock. Avoid Rune fading out old squares.
+    if puzzle {
+        board = board.instant_changes();
+    }
     for rank in 0..8 {
         let mut line = row().h(square_size);
         for file in 0..8 {
@@ -141,6 +163,17 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             if s.selected_square() == Some(index) {
                 tile = tile.border(3.0, move_ink);
             }
+            if puzzle {
+                let t = &s.puzzles;
+                if t.wrong == Some(index) {
+                    tile = tile.border(4., k.c.danger.fg);
+                } else if t.hint > 0
+                    && t.hint_squares()
+                        .is_some_and(|(from, to)| index == from || (t.hint == 2 && index == to))
+                {
+                    tile = tile.border(4., k.c.success.fg);
+                }
+            }
             if targets[index] && piece_icon.is_some() {
                 // A ring leaves the captured piece visible.
                 let inset = square_size * 0.04;
@@ -164,13 +197,21 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                         rune::color::hex("#d3c9b7").unwrap(),
                     )
                 };
-                tile = tile.child(
-                    el().size(sz, sz)
-                        .child(icon(body, sz).color(fill).absolute(0.0, 0.0))
-                        .child(icon(lines, sz).color(stroke).absolute(0.0, 0.0))
-                        .inert()
-                        .a11y_hidden(),
-                );
+                let piece = el()
+                    .size(sz, sz)
+                    .child(icon(body, sz).color(fill).absolute(0.0, 0.0))
+                    .child(icon(lines, sz).color(stroke).absolute(0.0, 0.0))
+                    .inert()
+                    .a11y_hidden();
+                if let Some((dx, dy)) = motion.and_then(|step| step.offset(index, s.flipped())) {
+                    let inset = (square_size - sz) * 0.5;
+                    moving.push(piece.key(format!("moving-{index}")).absolute(
+                        (file as f32 + dx) * square_size + inset,
+                        (rank as f32 + dy) * square_size + inset,
+                    ));
+                } else {
+                    tile = tile.child(piece);
+                }
             }
             if targets[index] && piece_icon.is_none() {
                 tile = tile.child(
@@ -182,7 +223,8 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                         .a11y_hidden(),
                 );
             }
-            if s.page != crate::state::Page::Play
+            if !puzzle
+                && s.page != crate::state::Page::Play
                 && s.preferences.feedback
                 && last.is_some_and(|(_, to)| to == index)
                 && let Some(class) = frame.classification()
@@ -197,7 +239,13 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         }
         board = board.child(line);
     }
-    if s.page != crate::state::Page::Play && s.preferences.live_engine {
+    board = board.children(moving);
+    if let Some(step) = motion
+        && step.entering
+    {
+        board = board.opacity(0.55 + 0.45 * step.progress);
+    }
+    if !puzzle && s.page != crate::state::Page::Play && s.preferences.live_engine {
         let opacities = [0.9, 0.7, 0.5, 0.35, 0.22];
         let arrow_color = oklch(0.72, 0.15, 155.0);
         let candidates = frame.candidate_roots(s);

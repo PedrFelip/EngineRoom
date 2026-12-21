@@ -138,6 +138,11 @@ impl State {
         }
     }
     pub fn position(&self) -> &Chess {
+        if self.page == Page::Puzzles
+            && let Some(p) = &self.puzzles.current
+        {
+            return &p.position;
+        }
         if self.page == Page::Play
             && let Some(entry) = self.play.current()
         {
@@ -307,6 +312,9 @@ impl State {
         true
     }
     pub fn click_square(&mut self, index: usize) {
+        if self.page == Page::Puzzles {
+            return self.puzzles.click(index, None);
+        }
         if self.page == Page::Play && !self.play_can_move() {
             return;
         }

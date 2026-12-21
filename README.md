@@ -12,6 +12,39 @@ exige internet. Use **Mais partidas** para consultar partidas mais antigas.
 A lista mantém até 100 partidas por vez e os filtros se aplicam a esse
 intervalo. Use **Mais recentes** para voltar ao início. A análise da partida é local.
 
+## Puzzles
+
+Abra **Puzzles** para treinar com 100 mil exercícios offline da
+[base aberta do Lichess](https://database.lichess.org/#puzzles) (CC0).
+Na primeira abertura, o app prepara a seleção incluída no instalador.
+Ao abrir Puzzles, verifica a versão em segundo plano uma vez por dia,
+após uma consulta bem-sucedida. Se houver mudanças, lê até 32 MiB do
+arquivo compactado para renovar os 100 mil exercícios. Uma falha mantém
+a seleção anterior. Bibliotecas importadas e a base completa só mudam
+por ação do usuário.
+
+A seleção acompanha o rating de puzzles e evita os últimos 100 exercícios, inclusive entre sessões,
+quando há opções suficientes. Resolva sem errar para ganhar 100 XP e até
+50 XP de velocidade. O tempo-alvo é de 15 segundos por lance seu.
+O primeiro erro, pedido de dica ou uso de **Ver solução** registra uma única
+derrota. **Dica** mostra a peça e **Destino** indica a casa. **Tentativas**
+exibe o histórico local a partir desta versão. Ative **Avançar ao acertar**
+para continuar automaticamente após 1,5 segundo durante a sessão. O relógio pausa
+ao sair da página.
+
+- **Baixar base completa** prepara a biblioteca completa em segundo plano. Mantenha
+  o aplicativo aberto até o fim. É possível continuar treinando ou cancelar.
+- **Importar arquivo** aceita CSV com cabeçalho do Lichess, também em
+  formato Zstandard (`.csv.zst`). A importação substitui a biblioteca inteira.
+- **Verificar atualização** consulta o Lichess sob demanda. Quando o ETag
+  continua igual, o servidor dispensa o download. Se mudou, a nova versão
+  é baixada, validada e indexada antes da troca. Reserve espaço para as duas
+  versões durante a atualização.
+
+A biblioteca (`puzzles.sqlite3`) e o progresso (`puzzle-progress.sqlite3`)
+ficam separados no diretório de dados. O primeiro lance do CSV é do adversário.
+A sessão usa as respostas gravadas e aceita qualquer mate imediato.
+
 ## Executar
 
 Instale Rust estável, Node.js e as bibliotecas nativas de áudio, X11/Wayland e

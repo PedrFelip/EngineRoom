@@ -12,9 +12,11 @@ run_app() {
   { "$binary" "$@" 2>&1 1>&3 | tee -a "$stderr_log" >&2; } 3>&1
 }
 run_app --snap artifacts/home.png --tree artifacts/home.json --scale 1
-for scene in play play-game play-many play-grouped play-drag sessions sessions-colors sessions-grouped sessions-menu sessions-grouped-light sessions-drag folder-menu folder-editor home-file home-chesscom home-valid home-invalid home-light configure configure-deep manual review opening summary history settings settings-light settings-analysis settings-storage; do
+for scene in puzzles play play-game play-many play-grouped play-drag sessions sessions-colors sessions-grouped sessions-menu sessions-grouped-light sessions-drag folder-menu folder-editor home-file home-chesscom home-valid home-invalid home-light configure configure-deep manual review opening summary history settings settings-light settings-analysis settings-storage; do
   run_app --scene "$scene" --snap "artifacts/$scene.png" --tree "artifacts/$scene.json" --scale 1
 done
+run_app --scene puzzles --script scripts/puzzle-hints.json --at 1 --snap artifacts/hint.png --tree artifacts/hint.json --scale 1
+run_app --scene puzzles --script scripts/puzzles.json --at 1 --tree artifacts/puzzles-solved.json --scale 1
 run_app --scene review --script scripts/review.json --at 3.8 --snap artifacts/interaction.png --tree artifacts/interaction.json --scale 1
 run_app --script scripts/settings.json --at 4 --snap artifacts/settings-interaction.png --tree artifacts/settings-interaction.json --scale 1
 run_app --script scripts/import.json --at 3.8 --snap artifacts/import.png --tree artifacts/import.json --scale 1

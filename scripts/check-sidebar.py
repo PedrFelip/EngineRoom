@@ -28,7 +28,7 @@ for scene, selected in [('home-light', 'home-nav'), ('configure', 'home-nav'),
         assert (logo['role'], logo['name']) == ('image', 'EngineRoom'), path.name
         x, _, width, height = logo['bounds']
         assert width > 0 and height > 0 and x + width <= nodes['sidebar-toggle']['bounds'][0], path.name
-        for key in ('home-nav', 'history-nav', 'session-1', 'settings-nav'):
+        for key in ('home-nav', 'puzzles-nav', 'history-nav', 'session-1', 'settings-nav'):
             node = nodes[key]
             assert 'click' in node.get('actions', []) and 'focus' in node.get('actions', [])
             assert node['bounds'][3] >= 36
@@ -92,3 +92,16 @@ assert not drag['warnings'], drag['warnings']
 assert any(element.get('key') == 'session-drag-preview' for element in drag['elements'])
 assert any(node.get('name') == 'Solte aqui para deixar fora de pastas' for node in walk(drag['accessibility']))
 print('sessions-drag: destination and preview OK')
+
+for scene, action in [('puzzles', 'puzzle-reveal'), ('puzzles-solved', 'puzzle-next')]:
+    tree = json.loads((artifacts / f'{scene}.json').read_text())
+    assert not tree['warnings'], (scene, tree['warnings'])
+    nodes = {node.get('key'): node for node in walk(tree['accessibility'])}
+    assert 'selected' in nodes['puzzles-nav']['states']
+    assert 'click' in nodes[action]['actions']
+    if scene == 'puzzles-solved':
+        assert any('Resolvido!' in element.get('text', '') for element in tree['elements'])
+
+hint = json.loads((artifacts / 'hint.json').read_text())
+assert not hint['warnings']
+assert any('Jogue de f8 para d8' in e.get('text', '') for e in hint['elements'])

@@ -13,7 +13,9 @@ use crate::{
     },
     runtime::{Backend, Config, Library, Wake},
 };
-use adapters::{ChessComHttp, NativeEngineFactory, SqliteRepository};
+use adapters::{
+    ChessComHttp, NativeEngineFactory, SqliteRepository, lichess_download, puzzle_store,
+};
 
 /// Configuration for the native host.
 #[derive(Debug, Clone)]
@@ -109,3 +111,4 @@ mod tests {
         panic!("storage query did not complete");
     }
 }
+pub mod puzzles;

@@ -5,7 +5,7 @@ from pathlib import Path
 ARTIFACTS = Path(__file__).resolve().parent.parent / "artifacts"
 paths = [ARTIFACTS / f"{scene}-{size}.json"
          for size in ("720x560", "900x700", "1024x768", "1440x1080")
-         for scene in ("home", "review", "settings", "settings-analysis", "manual")]
+         for scene in ("home", "review", "puzzles", "settings", "settings-analysis", "manual")]
 paths += [ARTIFACTS / f"{name}.json" for name in (
     "settings-light-720x560", "review-narrow-scrolled", "settings-narrow-scrolled",
     "review-collapsed-720x560", "settings-sidebar-wide-720x560")]
@@ -33,7 +33,12 @@ for path in paths:
         assert x >= -0.5 and x + w <= width + 0.5, (path.name, "horizontal overflow", element["path"], element["rect"])
         scrolls = any(element["path"].startswith(prefix) for prefix in scroll_paths)
         assert scrolls or (y >= -0.5 and y + h <= height + 0.5), (path.name, "unscrollable vertical overflow", element["path"], element["rect"])
-    if "chessboard" in keyed:
+    if path.stem.startswith("puzzles-"):
+        x, y, w, h = keyed["chessboard"]["rect"]
+        assert w == h and w % 8 == 0 and y + h <= height, path.name
+        assert "evaluation-meter" not in keyed
+        assert "puzzle-reveal" in keyed and "puzzle-library" in keyed
+    elif "chessboard" in keyed:
         board = keyed["chessboard"]["rect"]
         meter = keyed["evaluation-meter"]["rect"]
         score = keyed["evaluation-score"]["rect"]

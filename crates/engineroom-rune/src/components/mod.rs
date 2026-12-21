@@ -14,3 +14,4 @@ pub mod shell;
 pub mod ui;
 
 pub mod play;
+pub mod puzzles;

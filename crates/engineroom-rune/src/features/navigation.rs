@@ -55,7 +55,8 @@ impl Transition {
 mod tests {
     use super::*;
 
-    const PAGES: [Page; 6] = [
+    const PAGES: [Page; 7] = [
+        Page::Puzzles,
         Page::Home,
         Page::Configure,
         Page::Play,
