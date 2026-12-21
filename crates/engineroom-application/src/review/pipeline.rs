@@ -249,7 +249,7 @@ impl Pipeline {
                             &pos,
                             self.engine.identity(),
                             EvidenceBudget {
-                                mode,
+                                mode: mode.into(),
                                 value,
                                 multipv,
                             },

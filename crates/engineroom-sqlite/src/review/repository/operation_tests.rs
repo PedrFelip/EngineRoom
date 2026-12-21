@@ -322,7 +322,7 @@ async fn contextual_cache_roundtrip_preserves_evidence_and_validates_key() {
         engine: Some("Stockfish 19".into()),
         engine_build: Some("stockfish-19".into()),
         requested: Some(EvidenceBudget {
-            mode: Mode::Time,
+            mode: Mode::Time.into(),
             value: 1000,
             multipv: 3,
         }),

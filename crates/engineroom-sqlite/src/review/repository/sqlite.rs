@@ -247,7 +247,7 @@ impl Repository for SqliteRepository {
                             || match mode {
                                 Mode::Depth => depth < value,
                                 Mode::Time => {
-                                    requested.mode != Mode::Time || requested.value < value
+                                    requested.mode != Mode::Time.into() || requested.value < value
                                 }
                             }
                         {
@@ -276,7 +276,7 @@ impl Repository for SqliteRepository {
                 let Some(budget) = entry.evidence.requested else {
                     continue;
                 };
-                if budget.mode != mode || budget.value != value {
+                if budget.mode != mode.into() || budget.value != value {
                     continue;
                 }
                 let Some((reached_depth, multipv, _)) =

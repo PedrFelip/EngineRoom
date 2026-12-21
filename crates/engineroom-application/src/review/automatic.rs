@@ -243,7 +243,7 @@ impl State<'_> {
                 .rposition(|entry| entry.evidence.requested != Some(budget))
                 .map_or(0, |i| i + 1);
             repository
-                .put_context(&self.contextual_pending[start..], budget.mode, budget.value)
+                .put_context(&self.contextual_pending[start..], Mode::Time, budget.value)
                 .await?;
             self.contextual_pending.truncate(start);
         }
@@ -886,7 +886,7 @@ async fn execute(
         // Both stages use unrestricted searches and can populate the FEN cache.
         if let Some(context) = &state.context {
             let budget = EvidenceBudget {
-                mode: Mode::Time,
+                mode: Mode::Time.into(),
                 value: completed.value,
                 multipv: job.demand.multipv,
             };
