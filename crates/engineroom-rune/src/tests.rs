@@ -2171,6 +2171,26 @@ fn puzzle_shortcuts_survive_the_pressed_button_leaving() {
     rt.key(key("f"));
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.puzzles.round.flipped);
+    // Enter brings the next puzzle, and then must not reach another control.
+    let press = |rt: &mut Runtime<State>, key| {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    press(&mut rt, rune::Key::Enter);
+    assert!(
+        !rt.state.puzzles.round.done(),
+        "Enter brings the next puzzle"
+    );
+    let tries = rt.state.puzzles.score.tries;
+    press(&mut rt, rune::Key::Enter);
+    assert_eq!(rt.state.puzzles.score.tries, tries);
+    assert!(!rt.state.puzzles.auto_next);
+    rt.state.puzzles.round.flipped = false;
     // Commands stay with their page and leave modified keys alone.
     let mut ctrl = key("f");
     ctrl.mods.ctrl = true;

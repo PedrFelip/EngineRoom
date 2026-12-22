@@ -130,7 +130,20 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
     // Puzzles use no arrows, so a focused grip keeps its keys. Rune moves focus
     // there when the pressed button leaves the page.
     if s.page == Page::Puzzles {
-        return !tx.key_repeat() && s.puzzles.key(&key.key, s.preferences.reduced_motion);
+        if tx.key_repeat() {
+            return false;
+        }
+        let flipped = s.puzzles.round.flipped;
+        let used = s.puzzles.key(&key.key, s.preferences.reduced_motion);
+        // Turning the board rebuilds its rows, so the focused square is asked back.
+        if s.puzzles.training()
+            && s.puzzles.round.flipped != flipped
+            && let Some(square) = tx.focused().filter(|key| key.starts_with("square-"))
+        {
+            let square = square.to_owned();
+            tx.focus(square, true);
+        }
+        return used;
     }
     if matches!(tx.focused(), Some("review-sidebar-grip" | "sidebar-grip")) {
         return false;
@@ -227,6 +240,20 @@ fn spec() -> AppSpec<State> {
                 s.page = Page::Puzzles;
                 s.puzzles = puzzles::Training::fixture_with_progress();
                 s.puzzles.open_adaptive();
+            }),
+            ("puzzles-history", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture_with_progress();
+                s.puzzles.show_history(0);
+            }),
+            ("puzzles-history-empty", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture();
+                s.puzzles.show_history(0);
+            }),
+            ("puzzles-celebration", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture_celebrating();
             }),
             ("puzzles-library", |s| {
                 s.page = Page::Puzzles;
@@ -737,6 +764,11 @@ fn spec() -> AppSpec<State> {
                 s.audio.play(cue, s.preferences.volume);
             }
             let changed = changed | s.checkpoint_workspace(now, |delay| tx.wake_after(delay));
+            match s.puzzles.focus.take() {
+                Some(puzzles::Focus::Next) if training => tx.focus("puzzle-next", true),
+                Some(puzzles::Focus::Clear) if s.page == Page::Puzzles => tx.blur(),
+                _ => {}
+            }
             if s.history.focus_after_delete {
                 s.history.focus_after_delete = false;
                 tx.focus("history-search", true);

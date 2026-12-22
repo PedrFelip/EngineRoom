@@ -34,7 +34,7 @@ A tela inicial reúne as modalidades, o nível, a meta diária e os recordes:
 - **Recordes pessoais** são calculados das tentativas já gravadas, inclusive as
   anteriores a esta versão.
 
-Durante o treino, use `H` para dica, `S` para solução, `N` para o próximo,
+Durante o treino, use `H` para dica, `S` para solução, `N` ou `Enter` para o próximo,
 `R` para rever os lances, `F` para virar o tabuleiro, `A` para o avanço
 automático e `Esc` para voltar. Na promoção, `1` a `4` escolhem dama, torre,
 bispo ou cavalo. Trocar de modalidade preserva o puzzle de cada uma.

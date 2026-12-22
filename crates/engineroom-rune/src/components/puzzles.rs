@@ -1,7 +1,7 @@
 use super::{board, icons, ui};
 use crate::{
     layout::Layout,
-    puzzles::{GOALS, Mode, Screen, Training},
+    puzzles::{GOALS, Mode, Screen, Training, signed},
     state::{FrameAnalysis, State},
 };
 use engineroom_backend::host::puzzles::Level;
@@ -89,10 +89,21 @@ fn goal(t: &Training, k: &Kit) -> El {
         .overview
         .as_ref()
         .map_or((0, 0), |o| (o.progress.solved_today, o.goal));
-    let text = if t.overview.is_none() {
-        "—".into()
+    let reached = goal > 0 && solved >= goal;
+    let status = if t.overview.is_none() {
+        ui::label("—", 13., k.c.text_muted)
+    } else if reached {
+        row()
+            .center_y()
+            .gap(5.)
+            .child(rune::icon(&icons::CHECK, 14.).color(k.c.success.fg))
+            .child(ui::label(
+                format!("Concluída · {solved} acertos"),
+                13.,
+                k.c.success.fg,
+            ))
     } else {
-        format!("{solved} / {goal} acertos")
+        ui::label(format!("{solved} / {goal} acertos"), 13., k.c.text_muted)
     };
     col()
         .gap(8.)
@@ -101,7 +112,7 @@ fn goal(t: &Training, k: &Kit) -> El {
                 .center_y()
                 .child(ui::label("Meta de hoje", 15., k.c.text_base))
                 .child(el().grow(1.))
-                .child(ui::label(text, 13., k.c.text_muted)),
+                .child(status),
         )
         .child(progress_bar(
             "Progresso da meta diária",
@@ -173,7 +184,8 @@ fn home(s: &State, k: &Kit, layout: Layout) -> El {
         )
     };
 
-    let resume = t.has_adaptive_in_progress();
+    let resume = t.in_progress(Mode::Adaptive);
+    let resume_daily = t.in_progress(Mode::Daily);
     let adaptive = mode(
         "Treino adaptativo",
         ui::label(format!("Rating {}", t.score.rating), 13., k.c.text_muted),
@@ -215,6 +227,9 @@ fn home(s: &State, k: &Kit, layout: Layout) -> El {
             (_, Some((_, seconds))) if solved => {
                 format!("Você acertou em {}. Amanhã tem outro.", clock(*seconds))
             }
+            (_, Some(_)) if resume_daily => {
+                "O resultado de hoje já conta, mas você pode terminar o puzzle.".into()
+            }
             (_, Some(_)) => "Não foi desta vez. Reveja a posição ou volte amanhã.".into(),
             (Some(d), None) => format!(
                 "Um puzzle por dia, o mesmo até a meia-noite. Dificuldade {}.",
@@ -224,7 +239,9 @@ fn home(s: &State, k: &Kit, layout: Layout) -> El {
         },
         shortcut_button(
             "puzzle-daily",
-            if result.is_some() {
+            if resume_daily {
+                "Continuar puzzle"
+            } else if result.is_some() {
                 "Rever puzzle"
             } else {
                 "Resolver puzzle"
@@ -270,12 +287,23 @@ fn home(s: &State, k: &Kit, layout: Layout) -> El {
         k,
     );
     let level_card = ui::group(
-        col().gap(14.).child(level(t, k)).child(
-            row()
-                .gap(12.)
-                .child(metric("XP total", t.score.xp.to_string(), k))
-                .child(metric("Tentativas", t.score.tries.to_string(), k)),
-        ),
+        col()
+            .gap(14.)
+            .child(level(t, k))
+            .child(
+                row()
+                    .gap(12.)
+                    .child(metric("XP total", t.score.xp.to_string(), k))
+                    .child(metric("Tentativas", t.score.tries.to_string(), k)),
+            )
+            .child({
+                let level = Level::of(t.score.xp);
+                muted(format!(
+                    "Faltam {} XP para o nível {}.",
+                    level.cost - level.earned,
+                    level.number + 1
+                ))
+            }),
         k,
     );
     let number = |n: Option<u32>| match n {
@@ -284,6 +312,9 @@ fn home(s: &State, k: &Kit, layout: Layout) -> El {
     };
     let rating = |n: Option<i32>| n.map_or("—".into(), |n| n.to_string());
     let record = |label: &str, value: String| metric(label, value, k).w(0.).min_w(150.);
+    // Empty cells keep the last row on the same columns.
+    let columns = (((width - 16.) / 166.) as usize).clamp(1, 5);
+    let blanks = (0..(columns - 5 % columns) % columns).map(|_| el().w(0.).min_w(150.).grow(1.));
     let records = ui::section(
         "RECORDES PESSOAIS",
         row()
@@ -308,7 +339,8 @@ fn home(s: &State, k: &Kit, layout: Layout) -> El {
             .child(record(
                 "Dias seguidos",
                 number(progress.map(|p| p.best_days)),
-            )),
+            ))
+            .children(blanks),
         k,
     )
     .key("puzzle-records");
@@ -339,34 +371,64 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
         k,
     ));
     let muted = |text: String| ui::label(text, 14., k.c.text_muted).wrap();
+    if let Some(error) = &t.fetch_error {
+        content = content.child(
+            col()
+                .gap(10.)
+                .key("puzzle-error")
+                .child(ui::error_callout(
+                    &format!("Não foi possível carregar o próximo puzzle. {error}"),
+                    k,
+                ))
+                .child(
+                    row()
+                        .gap(8.)
+                        .flex_wrap()
+                        .child(
+                            shortcut_button("puzzle-retry", "Tentar de novo", "N", true, k)
+                                .on_press(|s: &mut State| s.puzzles.open_adaptive()),
+                        )
+                        .child(
+                            ui::secondary_button("puzzle-error-library", "Abrir biblioteca", k)
+                                .on_press(|s: &mut State| s.puzzles.show_library()),
+                        ),
+                ),
+        );
+    }
     if let Some(p) = &r.current {
         let done = p.line.is_empty();
         let title = if done {
             "Puzzle concluído"
-        } else if r.flipped {
+        } else if r.plays_black() {
             "Pretas jogam"
         } else {
             "Brancas jogam"
         };
-        let turn = row()
-            .center_y()
-            .gap(10.)
-            .child(
+        let marker = if !done {
+            Some(
                 el().size(18., 18.)
                     .radius(9.)
-                    .border(1., k.c.text_muted)
-                    .fill(if r.flipped {
-                        rune::color::hex("#242322").unwrap()
+                    .border(2., k.c.text_muted)
+                    .fill(if r.plays_black() {
+                        rune::color::hex("#0c0a09").unwrap()
                     } else {
                         rune::color::hex("#faf6ed").unwrap()
                     }),
             )
-            .child(ui::label(title, 21., k.c.text_base));
+        } else {
+            (!r.failed).then(|| rune::icon(&icons::CHECK, 18.).color(k.c.success.fg))
+        };
+        let turn =
+            row()
+                .center_y()
+                .gap(10.)
+                .children(marker)
+                .child(ui::label(title, 21., k.c.text_base));
         let remaining = 1. - (r.seconds as f32 / r.target.max(1) as f32).min(1.);
         let bar = progress_bar(
             "Tempo para o bônus de velocidade",
             remaining,
-            k.c.success.fg,
+            k.c.bg_accent,
             k,
         );
         let mut panel = col().gap(14.);
@@ -390,7 +452,7 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                         k,
                     )
                     .disabled(r.hint >= 2 || r.promotion.is_some())
-                    .on_press(|s: &mut State| s.puzzles.help()),
+                    .on_press(|s: &mut State| s.puzzles.press_help()),
                 )
             }
             content = content.child(top.key("puzzle-compact"));
@@ -403,6 +465,13 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             "Encontre a melhor continuação.".into()
         }));
         if !r.practice {
+            let bonus = if r.failed {
+                "Sem bônus".into()
+            } else if done {
+                "Tempo".into()
+            } else {
+                format!("Bônus até {}", clock(r.target))
+            };
             panel = panel.child(ui::rule(k)).child(
                 col()
                     .gap(12.)
@@ -412,9 +481,9 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                             .center_y()
                             .child(ui::mono(clock(r.seconds), 22., k.c.text_base))
                             .child(el().grow(1.))
-                            .child(muted(format!("Bônus até {}", clock(r.target)))),
+                            .child(muted(bonus)),
                     )
-                    .child(bar),
+                    .children((!done && !r.failed).then_some(bar)),
             );
         }
         if !r.feedback.is_empty() {
@@ -454,9 +523,15 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
         }
         if !r.notice.is_empty() {
             let notice = row()
-                .gap(8.)
+                .gap(10.)
                 .center_y()
-                .child(rune::icon(&icons::STAR, 16.).color(k.c.bg_accent))
+                .w_full()
+                .px(12.)
+                .py(10.)
+                .radius(8.)
+                .border(1., k.c.success.fg)
+                .fill(k.c.layer_01)
+                .child(rune::icon(&icons::STAR, 20.).color(k.c.success.fg))
                 .child(
                     ui::label(&r.notice, 15., k.c.text_base)
                         .role("status")
@@ -487,10 +562,21 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                         .on_press(move |s: &mut State| s.puzzles.click(index, Some(role))),
                 );
             }
+            let choice = col()
+                .gap(8.)
+                .key("puzzle-promotion")
+                .child(ui::label("Promover para", 14., k.c.text_base))
+                .child(buttons.child(
+                    shortcut_button("promotion-cancel", "Cancelar", "Esc", false, k).on_press(
+                        |s: &mut State| {
+                            s.puzzles.key(&rune::Key::Escape, false);
+                        },
+                    ),
+                ));
             if stacked {
-                content = content.child(buttons)
+                content = content.child(choice)
             } else {
-                panel = panel.child(buttons);
+                panel = panel.child(choice);
             }
         }
         if done {
@@ -507,6 +593,12 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             if !stacked {
                 panel = panel.child(next_button(s, k));
             }
+            if t.mode == Mode::Daily {
+                panel = panel.child(
+                    ui::secondary_button("puzzle-again", "Tentar de novo sem pontuar", k)
+                        .on_press(|s: &mut State| s.puzzles.retry_daily()),
+                );
+            }
             if !s.preferences.reduced_motion {
                 panel = panel.child(
                     shortcut_button("puzzle-replay", "Rever lances", "R", false, k)
@@ -522,7 +614,7 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                 k,
             )
             .disabled(r.hint >= 2 || r.promotion.is_some())
-            .on_press(|s: &mut State| s.puzzles.help());
+            .on_press(|s: &mut State| s.puzzles.press_help());
             panel = panel.child(
                 row()
                     .key("puzzle-help")
@@ -531,17 +623,22 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                     .child(hint)
                     .child(
                         shortcut_button("puzzle-reveal", "Ver solução", "S", false, k)
-                            .on_press(|s: &mut State| s.puzzles.reveal()),
+                            .disabled(r.promotion.is_some())
+                            .on_press(|s: &mut State| s.puzzles.press_reveal()),
                     ),
             );
             if !r.failed {
                 panel = panel.child(
-                    ui::label("Dica ou solução conta como erro.", 12., k.c.text_muted)
+                    ui::label("Dica ou solução conta como derrota.", 12., k.c.text_muted)
                         .wrap()
                         .key("puzzle-warning"),
                 );
             }
         }
+        panel = panel.child(
+            shortcut_button("puzzle-flip", "Virar tabuleiro", "F", false, k)
+                .on_press(|s: &mut State| s.puzzles.round.flipped = !s.puzzles.round.flipped),
+        );
         if t.mode == Mode::Adaptive {
             panel = panel.child(
                 row()
@@ -549,6 +646,7 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                     .center_y()
                     .gap(8.)
                     .child(ui::label("Avançar ao acertar", 14., k.c.text_base))
+                    .child(ui::label("A", 14., k.c.text_muted).a11y_hidden())
                     .child(el().grow(1.))
                     .child(ui::switch(
                         "puzzle-auto",
@@ -606,7 +704,7 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                         .child(ui::group(stats, k)),
                 ),
         );
-    } else {
+    } else if t.fetch_error.is_none() {
         content = content
             .child(muted(if t.busy() || t.waiting() || t.total > 0 {
                 "Preparando o próximo puzzle…".into()
@@ -683,8 +781,8 @@ fn next_button(s: &State, k: &Kit) -> El {
         Mode::Adaptive => "Próximo puzzle",
         Mode::Daily => "Treino adaptativo",
     };
+    // A pending save only delays it, so the press is never lost.
     shortcut_button("puzzle-next", title, "N", true, k)
-        .disabled(s.puzzles.waiting())
         .on_press(|s: &mut State| s.puzzles.open_adaptive())
 }
 
@@ -742,71 +840,87 @@ fn history(s: &State, k: &Kit, layout: Layout) -> El {
     let mut body = col()
         .gap(12.)
         .child(ui::page_header("Tentativas", None, Some(back), k));
-    if t.history.is_empty() {
-        body = body.child(
-            ui::label(
-                if t.loading_history() {
-                    "Carregando…"
-                } else if !t.status.is_empty() {
-                    &t.status
-                } else {
-                    "Suas tentativas aparecerão aqui."
-                },
-                15.,
-                k.c.text_muted,
-            )
-            .wrap(),
-        );
-    }
-    for a in t.history.iter().take(PAGE_SIZE) {
-        let result = ui::label(
-            &a.outcome,
-            16.,
-            if a.outcome == "Acerto" {
-                k.c.success.fg
-            } else {
-                k.c.text_base
-            },
-        );
-        body = body.child(ui::group(
-            col()
-                .gap(8.)
-                .child(
-                    row()
-                        .center_y()
-                        .child(result)
-                        .child(el().grow(1.))
-                        .child(ui::label(&a.date, 13., k.c.text_muted)),
-                )
-                .child(
-                    ui::label(
-                        format!(
-                            "#{} · {} de rating · {} s · {:+} rating · +{} XP",
-                            a.id, a.difficulty, a.seconds, a.delta, a.xp
-                        ),
-                        14.,
-                        k.c.text_base,
-                    )
-                    .wrap(),
+    if let Some(error) = &t.history_error {
+        body = body.child(ui::error_callout(error, k));
+    } else if t.loading_history() {
+        body = body.child(ui::label("Carregando…", 15., k.c.text_muted));
+    } else if t.history.is_empty() {
+        body = body.child(ui::empty_state(
+            "Nenhuma tentativa ainda",
+            Some("Resolva um puzzle para ver seus resultados aqui."),
+            Some(
+                row().child(
+                    ui::primary_button("history-start", "Treinar agora", k)
+                        .on_press(|s: &mut State| s.puzzles.open_adaptive()),
                 ),
+            ),
+            Some(&icons::HISTORY),
             k,
         ));
+    } else {
+        let mut list = col().gap(10.);
+        for (i, a) in t.history.iter().take(PAGE_SIZE).enumerate() {
+            if i > 0 {
+                list = list.child(ui::rule(k).key(format!("rule-{i}")));
+            }
+            let color = match a.outcome.as_str() {
+                "Acerto" => k.c.success.fg,
+                "Erro" => k.c.danger.fg,
+                _ => k.c.text_base,
+            };
+            let mut detail = format!(
+                "Dificuldade {} · {} · #{}",
+                a.difficulty,
+                clock(a.seconds),
+                a.id
+            );
+            if a.xp > 0 {
+                detail.push_str(&format!(" · +{} XP", a.xp));
+            }
+            list = list.child(
+                row()
+                    .key(format!("attempt-{i}"))
+                    .center_y()
+                    .gap(12.)
+                    .child(
+                        col()
+                            .grow(1.)
+                            .min_w(0.)
+                            .gap(3.)
+                            .child(ui::label(&a.outcome, 15., color))
+                            .child(ui::label(detail, 13., k.c.text_muted).wrap()),
+                    )
+                    .child(
+                        col()
+                            .items_end()
+                            .gap(3.)
+                            .child(
+                                ui::mono(signed(a.delta), 16., k.c.text_base)
+                                    .label(format!("{} de rating", signed(a.delta))),
+                            )
+                            .child(ui::label(&a.date, 12., k.c.text_muted)),
+                    ),
+            );
+        }
+        body = body.child(ui::group(list, k));
     }
-    body = body.child(
-        row()
-            .gap(8.)
-            .child(
-                ui::secondary_button("newer", "Mais recentes", k)
-                    .disabled(t.page == 0 || t.loading_history())
-                    .on_press(|s: &mut State| {
-                        s.puzzles.show_history(s.puzzles.page.saturating_sub(1))
-                    }),
-            )
-            .child(
-                ui::secondary_button("older", "Mais antigas", k)
-                    .disabled(t.history.len() <= PAGE_SIZE)
-                    .on_press(|s: &mut State| s.puzzles.show_history(s.puzzles.page + 1)),
-            ),
-    );
+    if t.page > 0 || t.history.len() > PAGE_SIZE {
+        body = body.child(
+            row()
+                .gap(8.)
+                .child(
+                    ui::secondary_button("newer", "Mais recentes", k)
+                        .disabled(t.page == 0 || t.loading_history())
+                        .on_press(|s: &mut State| {
+                            s.puzzles.show_history(s.puzzles.page.saturating_sub(1))
+                        }),
+                )
+                .child(
+                    ui::secondary_button("older", "Mais antigas", k)
+                        .disabled(t.history.len() <= PAGE_SIZE)
+                        .on_press(|s: &mut State| s.puzzles.show_history(s.puzzles.page + 1)),
+                ),
+        );
+    }
     ui::page("puzzle-attempts", body, layout.padding(), 780.)
 }

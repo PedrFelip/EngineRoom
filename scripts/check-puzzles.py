@@ -33,6 +33,16 @@ assert "Puzzle diário" in texts
 keys, _ = load("puzzles-library")
 assert {"puzzle-home", "puzzle-update", "puzzle-import"} <= keys
 
+keys, texts = load("puzzles-history")
+assert "attempt-4" in keys and "older" not in keys
+assert "−13" in texts
+keys, texts = load("puzzles-history-empty")
+assert "history-start" in keys and "Nenhuma tentativa ainda" in texts
+keys, texts = load("puzzles-celebration")
+assert "puzzle-notice" in keys
+assert "Nível 9 alcançado! · Meta diária concluída!" in texts
+assert "Concluída · 10 acertos" in texts
+
 # "2" opens the daily puzzle, "H" asks for a hint and "S" shows the solution.
 keys, texts = load("puzzle-keys")
 assert {"puzzle-next", "puzzle-replay"} <= keys

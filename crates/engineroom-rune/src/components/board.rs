@@ -151,7 +151,10 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                         let to_rank = rank as i32 + (d.y / square_size).floor() as i32;
                         if (0..8).contains(&to_file) && (0..8).contains(&to_rank) {
                             let target = to_rank as usize * 8 + to_file as usize;
-                            s.click_square(index);
+                            // A second press would deselect the piece being dragged.
+                            if s.selected_square() != Some(index) {
+                                s.click_square(index);
+                            }
                             s.click_square(if s.flipped() { 63 - target } else { target });
                             crate::reveal_move(s, tx);
                         }

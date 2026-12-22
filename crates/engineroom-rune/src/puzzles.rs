@@ -55,6 +55,23 @@ pub enum Mode {
     Daily,
 }
 
+/// Where keyboard focus goes after a change, so Enter never reaches a control
+/// that merely took the place of the one in use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    Clear,
+    Next,
+}
+
+/// Rating changes always show their sign.
+pub fn signed(n: i32) -> String {
+    if n < 0 {
+        format!("−{}", n.unsigned_abs())
+    } else {
+        format!("+{n}")
+    }
+}
+
 /// Everything that belongs to one puzzle on the board. Each mode keeps its own.
 #[derive(Default)]
 pub struct Round {
@@ -74,6 +91,10 @@ pub struct Round {
     /// Level or goal reached with this puzzle.
     pub notice: String,
     pub failed: bool,
+    /// Rating change recorded for this puzzle.
+    delta: Option<i32>,
+    /// When the puzzle replaced another one under the pointer.
+    arrived: Option<Instant>,
     /// The daily puzzle was already recorded, so this round never scores.
     pub practice: bool,
     pub seconds: u64,
@@ -111,6 +132,20 @@ impl Round {
             self.paused += start.elapsed();
         }
     }
+    /// Whether the player, not the side to move at the end, has the black pieces.
+    pub fn plays_black(&self) -> bool {
+        self.start.turn().is_black()
+    }
+    fn in_progress(&self) -> bool {
+        self.current.is_some()
+            && !self.done()
+            && (self.failed || self.started.is_some() || !self.paused.is_zero())
+    }
+    /// The second press of a double click on "next" must not cost the new puzzle.
+    fn settled(&self) -> bool {
+        self.arrived
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(500))
+    }
     pub fn done(&self) -> bool {
         self.current.as_ref().is_some_and(|p| p.line.is_empty())
     }
@@ -146,6 +181,10 @@ pub struct Training {
     recent: Recent,
     pub score: Score,
     pub status: String,
+    /// The next puzzle or the attempts could not be read.
+    pub fetch_error: Option<String>,
+    pub history_error: Option<String>,
+    pub focus: Option<Focus>,
     initialized: bool,
     load: Job<Loaded>,
     fetch: Job<Puzzle>,
@@ -163,6 +202,7 @@ impl Training {
         self.advance = None;
         self.round.pause();
         self.screen = Screen::Home;
+        self.focus = Some(Focus::Clear);
     }
     fn switch(&mut self, mode: Mode) {
         if self.mode != mode {
@@ -179,17 +219,21 @@ impl Training {
             Mode::Daily => &mut self.parked,
         }
     }
-    pub fn has_adaptive_in_progress(&self) -> bool {
-        let round = match self.mode {
-            Mode::Adaptive => &self.round,
-            Mode::Daily => &self.parked,
+    pub fn in_progress(&self, mode: Mode) -> bool {
+        let round = if self.mode == mode {
+            &self.round
+        } else {
+            &self.parked
         };
-        !round.done() && (round.started.is_some() || !round.paused.is_zero())
+        // An old daily round is replaced, not resumed.
+        round.in_progress()
+            && (mode == Mode::Adaptive || round.day == self.overview.as_ref().map(|o| o.today))
     }
     /// Resumes the adaptive puzzle, or brings a new one after a finished round.
     pub fn open_adaptive(&mut self) {
         self.switch(Mode::Adaptive);
         self.screen = Screen::Training;
+        self.focus = Some(Focus::Clear);
         if self.round.current.is_none() || self.round.done() {
             // A pending save only delays it.
             self.advance = Some(Instant::now());
@@ -207,6 +251,7 @@ impl Training {
         };
         self.switch(Mode::Daily);
         self.screen = Screen::Training;
+        self.focus = Some(Focus::Clear);
         if self.round.day == Some(today) {
             self.round.enter();
             return;
@@ -214,9 +259,24 @@ impl Training {
         self.recent.push(&daily.puzzle.id);
         self.round = Round::new(daily.puzzle, Some(today));
         if daily.result.is_some() {
-            self.round.failed = true;
-            self.round.practice = true;
-            self.round.feedback = "Resultado de hoje já registrado. Esta rodada não pontua.".into();
+            self.practice();
+        }
+    }
+    fn practice(&mut self) {
+        self.round.failed = true;
+        self.round.practice = true;
+        self.round.feedback = "Resultado de hoje já registrado. Esta rodada não pontua.".into();
+    }
+    /// Plays the recorded daily puzzle again, without scoring.
+    pub fn retry_daily(&mut self) {
+        if self.mode != Mode::Daily || !self.round.done() {
+            return;
+        }
+        let day = self.round.day;
+        if let Some(daily) = self.overview.as_ref().and_then(|o| o.daily.clone()) {
+            self.round = Round::new(daily.puzzle, day);
+            self.practice();
+            self.focus = Some(Focus::Clear);
         }
     }
     /// Keyboard commands of the visible screen. Returns whether the key was used.
@@ -251,7 +311,7 @@ impl Training {
                 match letter {
                     "h" if playing => self.help(),
                     "s" if playing => self.reveal(),
-                    "n" if done => self.open_adaptive(),
+                    "n" | "enter" if done || self.fetch_error.is_some() => self.open_adaptive(),
                     "r" if done && !reduced_motion => self.replay(),
                     "f" => self.round.flipped = !self.round.flipped,
                     "a" if self.mode == Mode::Adaptive => self.toggle_auto(),
@@ -326,6 +386,11 @@ impl Training {
         self.screen = Screen::History;
         self.page = page;
         self.history.clear();
+        self.history_error = None;
+        if self.fixture {
+            self.history = self.fixture_history();
+            return;
+        }
         self.history_job = Some(thread::spawn(move || {
             puzzles::history(database()?.parent().unwrap(), page)
         }));
@@ -336,6 +401,17 @@ impl Training {
     pub fn toggle_auto(&mut self) {
         self.auto_next = !self.auto_next;
         self.advance = None;
+    }
+    /// Pointer versions of the commands that cost rating.
+    pub fn press_help(&mut self) {
+        if self.round.settled() {
+            self.help();
+        }
+    }
+    pub fn press_reveal(&mut self) {
+        if self.round.settled() {
+            self.reveal();
+        }
     }
     pub fn help(&mut self) {
         let Some((from, to)) = self.round.hint_squares() else {
@@ -348,6 +424,7 @@ impl Training {
         self.round.motion.cue = Some(Sound::Hint);
         self.round.hint += 1;
         self.round.wrong = None;
+        let first = !self.round.failed;
         self.record(false, "Dica");
         self.round.selected = Some(from);
         self.round.feedback = if self.round.hint == 1 {
@@ -359,6 +436,11 @@ impl Training {
                 Square::new((to ^ 56) as u32)
             )
         };
+        if first && let Some(delta) = self.round.delta {
+            self.round
+                .feedback
+                .push_str(&format!(" Dica usada: {} de rating.", signed(delta)));
+        }
     }
     pub fn show_library(&mut self) {
         self.advance = None;
@@ -393,6 +475,45 @@ impl Training {
             starter: true,
             ..Default::default()
         }
+    }
+    fn fixture_history(&self) -> Vec<puzzles::Attempt> {
+        if self.score.tries == 0 {
+            return Vec::new();
+        }
+        [
+            ("Acerto", 1716, 12, 14, 130),
+            ("Erro", 1702, 48, -13, 0),
+            ("Dica", 1650, 168, -14, 0),
+            ("Acerto", 1688, 9, 12, 142),
+            ("Solução", 1935, 75, -9, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(
+            |(i, (outcome, difficulty, seconds, delta, xp))| puzzles::Attempt {
+                id: format!("0a24{i}"),
+                difficulty,
+                outcome: outcome.into(),
+                seconds,
+                delta,
+                xp,
+                date: format!("21/12/2026 14:{:02}", 46 - i),
+            },
+        )
+        .collect()
+    }
+    /// A solve that reaches both the goal and a level.
+    pub fn fixture_celebrating() -> Self {
+        let mut t = Self::fixture_with_progress();
+        t.open_adaptive();
+        t.score.xp = 10_950;
+        for square in [Square::F8, Square::D8, Square::F6, Square::D8] {
+            t.click(square.to_usize() ^ 56, None);
+        }
+        let mut now = t.overview.clone().unwrap();
+        now.progress.solved_today = now.goal;
+        t.receive(now);
+        t
     }
     /// The hub after a few weeks of training.
     pub fn fixture_with_progress() -> Self {
@@ -463,7 +584,14 @@ impl Training {
             return;
         }
         self.advance = None;
+        self.fetch_error = None;
         if self.total == 0 {
+            return;
+        }
+        if self.fixture {
+            if let Some(daily) = self.overview.as_ref().and_then(|o| o.daily.clone()) {
+                self.present(daily.puzzle);
+            }
             return;
         }
         let mut recent = self.recent.newest(self.total.saturating_sub(1));
@@ -481,6 +609,10 @@ impl Training {
         self.advance = None;
         self.recent.push(&p.id);
         *self.adaptive() = Round::new(p, None);
+        self.adaptive().arrived = Some(Instant::now());
+        if self.mode == Mode::Adaptive && self.training() {
+            self.focus = Some(Focus::Clear);
+        }
     }
     pub fn poll(&mut self, visible: bool, tx: &mut rune::Tx) -> bool {
         let mut changed = false;
@@ -558,14 +690,14 @@ impl Training {
                 Ok(p) => {
                     self.present(p);
                 }
-                Err(e) => self.status = e.to_string(),
+                Err(e) => self.fetch_error = Some(e.to_string()),
             }
             changed = true;
         }
         if let Some(result) = finished(&mut self.history_job) {
             match result {
                 Ok(rows) => self.history = rows,
-                Err(e) => self.status = e.to_string(),
+                Err(e) => self.history_error = Some(e.to_string()),
             }
             changed = true;
         }
@@ -666,12 +798,20 @@ impl Training {
             elapsed,
             self.round.target as f64,
         );
-        self.round.feedback = format!(
-            "{} · {:+} rating · +{} XP",
-            if won { "Resolvido!" } else { "Tente novamente" },
-            self.score.rating - before.rating,
-            self.score.xp - before.xp
-        );
+        let delta = self.score.rating - before.rating;
+        self.round.delta = Some(delta);
+        self.round.feedback = if won {
+            format!(
+                "Resolvido! · {} de rating · +{} XP",
+                signed(delta),
+                self.score.xp - before.xp
+            )
+        } else {
+            format!(
+                "Lance incorreto · {} de rating. Tente de novo, sem nova perda.",
+                signed(delta)
+            )
+        };
         if won && self.auto_next && self.mode == Mode::Adaptive {
             self.advance = Some(Instant::now() + Duration::from_millis(1500));
         }
@@ -686,7 +826,7 @@ impl Training {
             difficulty: p.rating,
             outcome: outcome.into(),
             seconds: self.round.seconds,
-            delta: score.rating - before.rating,
+            delta,
             xp: score.xp - before.xp,
             date: String::new(),
         };
@@ -710,6 +850,7 @@ impl Training {
         self.round.motion.cue = Some(Sound::Hint);
         self.round.hint = 0;
         self.round.wrong = None;
+        let first = !self.round.failed;
         self.record(false, "Solução");
         self.round.selected = None;
         self.round.promotion = None;
@@ -725,11 +866,23 @@ impl Training {
                 .push(&p.position, m, false, 0.46, Some(move_sound(m)));
         }
         self.round.feedback = format!("Solução · {}", moves.join(" "));
+        if first && let Some(delta) = self.round.delta {
+            self.round
+                .feedback
+                .push_str(&format!(" · {} de rating", signed(delta)));
+        }
+        self.focus = Some(Focus::Next);
     }
     pub fn click(&mut self, index: usize, role: Option<Role>) {
-        if self.round.promotion.is_some() && role.is_none() {
-            return;
+        if role.is_none() && self.round.promotion.take().is_some() {
+            // The board cancels a pending choice and takes the click as a new one.
+            self.round.selected = None;
         }
+        let hinted = self.round.hint > 0
+            && self
+                .round
+                .hint_squares()
+                .is_some_and(|(from, _)| from == index);
         let Some(p) = self.round.current.as_mut() else {
             return;
         };
@@ -757,7 +910,8 @@ impl Training {
                     self.round.motion.cue = Some(Sound::Wrong);
                     self.round.wrong = Some(index);
                     if self.round.failed {
-                        self.round.feedback = "Lance incorreto. Tente novamente.".into()
+                        self.round.feedback =
+                            "Lance incorreto. Tente de novo, sem nova perda.".into()
                     } else {
                         self.record(false, "Erro")
                     }
@@ -774,8 +928,14 @@ impl Training {
                             Sound::Solved
                         }),
                     );
-                    if self.round.failed {
-                        self.round.feedback = "Concluído após tentativa".into()
+                    self.focus = Some(Focus::Next);
+                    if self.round.practice {
+                        self.round.feedback = "Concluído. Treino livre, sem pontuação.".into()
+                    } else if self.round.failed {
+                        self.round.feedback = self.round.delta.map_or_else(
+                            || "Concluído".into(),
+                            |delta| format!("Concluído · {} de rating", signed(delta)),
+                        )
                     } else {
                         self.record(true, "Acerto")
                     }
@@ -792,12 +952,20 @@ impl Training {
                         0.18,
                         Some(move_sound(p.last)),
                     );
-                    self.round.feedback = "Correto! Continue.".into()
+                    self.round.feedback = format!(
+                        "Correto! O adversário jogou {}. Sua vez.",
+                        shakmaty::san::San::from_move(&after, p.last)
+                    )
                 }
                 return;
             }
         }
         self.round.wrong = None;
+        // The hint already selected this piece. Pressing it must not undo that.
+        if hinted {
+            self.round.selected = Some(index);
+            return;
+        }
         self.round.selected = (self.round.selected != Some(index)
             && p.position
                 .board()
@@ -989,7 +1157,69 @@ mod tests {
         t.key(&rune::Key::Escape, false);
         assert!(t.round.promotion.is_none() && t.training());
         play(&mut t, Square::A7, Square::A8);
+        t.click(Square::A7.to_usize() ^ 56, None);
+        assert!(t.round.promotion.is_none(), "the board cancels it too");
+        assert!(t.round.selected.is_some());
+        t.round.selected = None;
+        play(&mut t, Square::A7, Square::A8);
         t.key(&rune::Key::Text("1".into()), false);
         assert!(t.round.done() && !t.round.failed);
+    }
+    #[test]
+    fn costs_are_shown_and_focus_follows_the_round() {
+        let mut t = Training::fixture();
+        t.open_adaptive();
+        assert_eq!(t.focus, Some(Focus::Clear));
+        t.help();
+        assert!(t.round.feedback.ends_with("Dica usada: −27 de rating."));
+        // Pressing the hinted piece keeps it selected, so the next press moves.
+        play(&mut t, Square::F8, Square::D8);
+        assert_eq!(
+            t.round.feedback,
+            "Correto! O adversário jogou Qxd8. Sua vez."
+        );
+        play(&mut t, Square::F6, Square::D8);
+        assert_eq!(t.round.feedback, "Concluído · −27 de rating");
+        assert_eq!(t.focus, Some(Focus::Next));
+    }
+    #[test]
+    fn a_double_press_on_next_does_not_cost_the_new_puzzle() {
+        let mut t = Training::fixture();
+        t.open_adaptive();
+        t.reveal();
+        let tries = t.score.tries;
+        t.next();
+        t.press_help();
+        t.press_reveal();
+        assert_eq!((t.round.hint, t.score.tries), (0, tries));
+        assert!(!t.round.done());
+        t.help();
+        assert_eq!(t.round.hint, 1, "the keyboard is deliberate");
+    }
+    #[test]
+    fn a_finished_daily_puzzle_can_be_practised_again() {
+        let mut t = Training::fixture();
+        t.open_daily();
+        assert!(!t.in_progress(Mode::Daily));
+        play(&mut t, Square::F8, Square::E8);
+        assert!(t.in_progress(Mode::Daily));
+        t.reveal();
+        assert!(!t.in_progress(Mode::Daily));
+        t.retry_daily();
+        assert!(t.round.practice && !t.round.done());
+        play(&mut t, Square::F8, Square::D8);
+        play(&mut t, Square::F6, Square::D8);
+        assert_eq!(t.round.feedback, "Concluído. Treino livre, sem pontuação.");
+        assert_eq!(t.score.tries, 1);
+    }
+    #[test]
+    fn fixtures_never_start_disk_work() {
+        let mut t = Training::fixture_with_progress();
+        t.show_history(0);
+        assert!(t.history_job.is_none() && !t.history.is_empty());
+        t.set_goal(20);
+        t.refresh();
+        t.next();
+        assert!(!t.waiting() && t.overview_job.is_none());
     }
 }

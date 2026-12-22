@@ -179,7 +179,7 @@ fn shortcuts(k: &Kit) -> El {
         ),
         (
             "Próximo puzzle",
-            "Avança depois de concluir. R revê os lances.",
+            "Avança depois de concluir, também com Enter. R revê os lances.",
             &["N"],
         ),
         (
