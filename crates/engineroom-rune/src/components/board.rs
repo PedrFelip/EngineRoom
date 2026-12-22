@@ -15,7 +15,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     let square_size = size / 8.0;
     let puzzle = s.page == crate::state::Page::Puzzles;
     let motion = if puzzle && !s.preferences.reduced_motion {
-        s.puzzles.motion.frame()
+        s.puzzles.round.motion.frame()
     } else {
         None
     };
@@ -31,6 +31,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         Some(review_data::squares(step.last))
     } else if puzzle {
         s.puzzles
+            .round
             .current
             .as_ref()
             .map(|p| review_data::squares(p.last))
@@ -164,7 +165,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 tile = tile.border(3.0, move_ink);
             }
             if puzzle {
-                let t = &s.puzzles;
+                let t = &s.puzzles.round;
                 if t.wrong == Some(index) {
                     tile = tile.border(4., k.c.danger.fg);
                 } else if t.hint > 0

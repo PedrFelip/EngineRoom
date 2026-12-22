@@ -294,13 +294,13 @@ impl State {
     }
     pub fn flipped(&self) -> bool {
         if self.page == Page::Puzzles {
-            return self.puzzles.flipped;
+            return self.puzzles.round.flipped;
         }
         self.board().flipped
     }
     pub fn selected_square(&self) -> Option<usize> {
         if self.page == Page::Puzzles {
-            return self.puzzles.selected;
+            return self.puzzles.round.selected;
         }
         self.board().selected_square
     }

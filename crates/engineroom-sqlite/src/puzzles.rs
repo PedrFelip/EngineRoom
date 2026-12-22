@@ -1,5 +1,5 @@
 //! Build a disposable database alongside the live one. Only publish a closed file.
-use engineroom_application::puzzles::{Puzzle, Score};
+use engineroom_application::puzzles::{History, Progress, Puzzle, Recent, Score, daily_target};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
     fs::File,
@@ -76,14 +76,23 @@ pub fn build(
     tmp.persist(path)?;
     Ok(total)
 }
-pub fn next(path: &Path, rating: i32, recent: &[String]) -> Result<Puzzle> {
-    let db = open(path)?;
-    // Two index seeks around a random target, including sparse imports.
-    let target: i32 = db.query_row("SELECT ? + random()%151", [rating], |r| r.get(0))?;
-    let pivot: i64 = db.query_row("SELECT abs(random() % total) FROM metadata", [], |r| {
-        r.get(0)
-    })?;
-    let mut best: Option<Puzzle> = None;
+/// Columns of one library row, already checked to hold a playable solution.
+struct Row {
+    id: String,
+    fen: String,
+    moves: String,
+    rating: i32,
+    themes: String,
+}
+impl Row {
+    fn parse(self) -> Option<Puzzle> {
+        Puzzle::parse(self.id, self.rating, self.themes, &self.fen, &self.moves)
+    }
+}
+
+/// Two index seeks around a target, including sparse imports.
+fn nearest(db: &Connection, target: i32, pivot: i64, recent: &Recent) -> Result<Row> {
+    let mut best: Option<Row> = None;
     for (op, order) in [(">=", "ASC"), ("<", "DESC")] {
         let sql = format!(
             "SELECT id,rating,themes,fen,moves FROM puzzles WHERE (rating,rowid) {op} (?,?) ORDER BY rating {order},rowid {order} LIMIT 128"
@@ -91,33 +100,45 @@ pub fn next(path: &Path, rating: i32, recent: &[String]) -> Result<Puzzle> {
         let mut stmt = db.prepare(&sql)?;
         let mut rows = stmt.query(params![target, pivot])?;
         while let Some(r) = rows.next()? {
-            let id: String = r.get(0)?;
-            if !recent.contains(&id)
-                && let Some(p) = Puzzle::parse(
-                    id,
-                    r.get(1)?,
-                    r.get(2)?,
-                    &r.get::<_, String>(3)?,
-                    &r.get::<_, String>(4)?,
-                )
+            // Rejected rows are read in place. Only a winner is copied.
+            let text = |i| Ok::<_, rusqlite::Error>(r.get_ref(i)?.as_str()?);
+            let (id, rating) = (text(0)?, r.get::<_, i32>(1)?);
+            let (fen, moves) = (text(3)?, text(4)?);
+            if recent.contains(id)
+                || Puzzle::parse(String::new(), rating, String::new(), fen, moves).is_none()
             {
-                if best
-                    .as_ref()
-                    .is_none_or(|b| p.rating.abs_diff(target) < b.rating.abs_diff(target))
-                {
-                    best = Some(p);
-                }
-                break;
+                continue;
             }
+            if best
+                .as_ref()
+                .is_none_or(|b| rating.abs_diff(target) < b.rating.abs_diff(target))
+            {
+                best = Some(Row {
+                    id: id.into(),
+                    rating,
+                    themes: r.get(2)?,
+                    fen: fen.into(),
+                    moves: moves.into(),
+                });
+            }
+            break;
         }
     }
-    if let Some(p) = best {
-        return Ok(p);
+    match best {
+        Some(row) => Ok(row),
+        None if !recent.is_empty() => nearest(db, target, pivot, &Recent::default()),
+        None => Err("Não foi possível ler uma solução válida".into()),
     }
-    if !recent.is_empty() {
-        return next(path, rating, &[]);
-    }
-    Err("Não foi possível ler uma solução válida".into())
+}
+pub fn next(path: &Path, rating: i32, recent: &Recent) -> Result<Puzzle> {
+    let db = open(path)?;
+    let target: i32 = db.query_row("SELECT ? + random()%151", [rating], |r| r.get(0))?;
+    let pivot: i64 = db.query_row("SELECT abs(random() % total) FROM metadata", [], |r| {
+        r.get(0)
+    })?;
+    nearest(&db, target, pivot, recent)?
+        .parse()
+        .ok_or_else(|| "Não foi possível ler uma solução válida".into())
 }
 
 #[derive(Clone)]
@@ -133,11 +154,14 @@ pub struct Attempt {
 fn profile(dir: &Path) -> Result<Connection> {
     let db = Connection::open(dir.join("puzzle-progress.sqlite3"))?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS profile(id INTEGER PRIMARY KEY,rating INTEGER,xp INTEGER,tries INTEGER);
-    CREATE TABLE IF NOT EXISTS attempts(seq INTEGER PRIMARY KEY,puzzle TEXT NOT NULL,difficulty INTEGER NOT NULL,outcome TEXT NOT NULL,seconds INTEGER NOT NULL,delta INTEGER NOT NULL,xp INTEGER NOT NULL,played INTEGER DEFAULT(unixepoch()));")?;
+    CREATE TABLE IF NOT EXISTS attempts(seq INTEGER PRIMARY KEY,puzzle TEXT NOT NULL,difficulty INTEGER NOT NULL,outcome TEXT NOT NULL,seconds INTEGER NOT NULL,delta INTEGER NOT NULL,xp INTEGER NOT NULL,played INTEGER DEFAULT(unixepoch()));
+    CREATE TABLE IF NOT EXISTS daily(day INTEGER PRIMARY KEY,puzzle TEXT NOT NULL,fen TEXT NOT NULL,moves TEXT NOT NULL,rating INTEGER NOT NULL,themes TEXT NOT NULL,outcome TEXT,seconds INTEGER);
+    CREATE TABLE IF NOT EXISTS goal(id INTEGER PRIMARY KEY CHECK(id=1),solves INTEGER NOT NULL);")?;
     Ok(db)
 }
 
-pub fn record(dir: &Path, s: Score, a: &Attempt) -> Result<()> {
+/// Saves the score and the attempt together. `daily` marks the puzzle of that day.
+pub fn record(dir: &Path, s: Score, a: &Attempt, daily: Option<i64>) -> Result<()> {
     let mut db = profile(dir)?;
     let tx = db.transaction()?;
     tx.execute(
@@ -148,8 +172,140 @@ pub fn record(dir: &Path, s: Score, a: &Attempt) -> Result<()> {
         "INSERT INTO attempts(puzzle,difficulty,outcome,seconds,delta,xp) VALUES(?,?,?,?,?,?)",
         params![a.id, a.difficulty, a.outcome, a.seconds, a.delta, a.xp],
     )?;
+    if let Some(day) = daily {
+        tx.execute(
+            "UPDATE daily SET outcome=?,seconds=? WHERE day=? AND outcome IS NULL",
+            params![a.outcome, a.seconds, day],
+        )?;
+    }
     tx.commit()?;
     Ok(())
+}
+
+#[derive(Clone)]
+pub struct Daily {
+    pub puzzle: Puzzle,
+    /// Outcome and seconds of the first attempt.
+    pub result: Option<(String, u64)>,
+}
+#[derive(Clone)]
+pub struct Overview {
+    pub today: i64,
+    /// `today` as day and month, for display.
+    pub date: String,
+    /// Unix time when `today` ends in the local time zone.
+    pub until: i64,
+    pub goal: u32,
+    pub progress: Progress,
+    /// Pass it to the next [`overview`], which then reads only newer attempts.
+    pub history: History,
+    pub daily: Option<Daily>,
+}
+
+pub const DEFAULT_GOAL: u32 = 10;
+pub fn set_goal(dir: &Path, solves: u32) -> Result<()> {
+    profile(dir)?.execute("INSERT OR REPLACE INTO goal VALUES (1,?)", [solves])?;
+    Ok(())
+}
+
+/// Local day number of a Unix time, with the instants where that day starts and ends.
+const DAY: &str =
+    "SELECT CAST(julianday(?1,'unixepoch','localtime','start of day')+0.5 AS INTEGER),
+    unixepoch(?1,'unixepoch','localtime','start of day','utc'),
+    unixepoch(?1,'unixepoch','localtime','start of day','+1 day','utc')";
+
+pub fn overview(library: &Path, dir: &Path, history: History) -> Result<Overview> {
+    let now: i64 = profile(dir)?.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+    overview_at(library, dir, history, now)
+}
+fn overview_at(library: &Path, dir: &Path, mut history: History, now: i64) -> Result<Overview> {
+    let mut db = profile(dir)?;
+    let (today, _, until): (i64, i64, i64) =
+        db.query_row(DAY, [now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let date = db.query_row(
+        "SELECT strftime('%d/%m',?,'unixepoch','localtime')",
+        [now],
+        |r| r.get(0),
+    )?;
+    let daily = daily(&db, library, today)?;
+    // The rating must match the last attempt read.
+    let tx = db.transaction()?;
+    fold(&tx, &mut history)?;
+    let progress = history.progress(score(&tx)?.rating, today);
+    let goal = tx
+        .query_row("SELECT solves FROM goal", [], |r| r.get(0))
+        .optional()?
+        .unwrap_or(DEFAULT_GOAL);
+    Ok(Overview {
+        today,
+        date,
+        until,
+        goal,
+        progress,
+        history,
+        daily,
+    })
+}
+
+/// Folds the attempts after `history.seq`. Attempts come in time order, so the
+/// time zone is only consulted when one falls outside the current day.
+fn fold(db: &Connection, history: &mut History) -> Result<()> {
+    let mut day_of = db.prepare(DAY)?;
+    let mut stmt = db.prepare(
+        "SELECT seq,played,outcome='Acerto',difficulty,delta FROM attempts WHERE seq>? ORDER BY seq",
+    )?;
+    let mut rows = stmt.query([history.seq])?;
+    let (mut day, mut start, mut end) = (0, 0, 0);
+    while let Some(r) = rows.next()? {
+        let played: i64 = r.get(1)?;
+        if !(start..end).contains(&played) {
+            (day, start, end) =
+                day_of.query_row([played], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        }
+        history.add(r.get(0)?, day, r.get(2)?, r.get(3)?, r.get(4)?);
+    }
+    Ok(())
+}
+
+/// The puzzle is stored on first use, so replacing the library keeps it.
+fn daily(db: &Connection, library: &Path, today: i64) -> Result<Option<Daily>> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM daily WHERE day=?)",
+        [today],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        let (total, _) = metadata(library)?;
+        if total == 0 {
+            return Ok(None);
+        }
+        let (target, pivot) = daily_target(today, total as i64);
+        let row = nearest(&open(library)?, target, pivot, &recent(db)?)?;
+        // Another window may have chosen it first.
+        db.execute(
+            "INSERT OR IGNORE INTO daily(day,puzzle,fen,moves,rating,themes) VALUES (?,?,?,?,?,?)",
+            params![today, row.id, row.fen, row.moves, row.rating, row.themes],
+        )?;
+    }
+    let (row, result) = db.query_row(
+        "SELECT puzzle,fen,moves,rating,themes,outcome,seconds FROM daily WHERE day=?",
+        [today],
+        |r| {
+            let outcome: Option<String> = r.get(5)?;
+            let seconds: Option<u64> = r.get(6)?;
+            Ok((
+                Row {
+                    id: r.get(0)?,
+                    fen: r.get(1)?,
+                    moves: r.get(2)?,
+                    rating: r.get(3)?,
+                    themes: r.get(4)?,
+                },
+                outcome.zip(seconds),
+            ))
+        },
+    )?;
+    Ok(row.parse().map(|puzzle| Daily { puzzle, result }))
 }
 
 pub const PAGE_SIZE: usize = 20;
@@ -171,14 +327,19 @@ pub fn history(dir: &Path, page: usize) -> Result<Vec<Attempt>> {
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-pub fn progress(dir: &Path) -> Result<(Score, Vec<String>)> {
-    let db = profile(dir)?;
-    let mut stmt = db.prepare("SELECT puzzle FROM attempts ORDER BY seq DESC LIMIT 100")?;
-    let mut recent = stmt
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    recent.reverse();
-    let score = db
+fn recent(db: &Connection) -> Result<Recent> {
+    let mut stmt = db.prepare(
+        "SELECT puzzle FROM (SELECT seq,puzzle FROM attempts ORDER BY seq DESC LIMIT ?) ORDER BY seq",
+    )?;
+    let mut rows = stmt.query([Recent::SIZE])?;
+    let mut recent = Recent::default();
+    while let Some(r) = rows.next()? {
+        recent.push(r.get_ref(0)?.as_str()?);
+    }
+    Ok(recent)
+}
+fn score(db: &Connection) -> Result<Score> {
+    Ok(db
         .query_row("SELECT rating,xp,tries FROM profile WHERE id=1", [], |r| {
             Ok(Score {
                 rating: r.get(0)?,
@@ -187,8 +348,11 @@ pub fn progress(dir: &Path) -> Result<(Score, Vec<String>)> {
             })
         })
         .optional()?
-        .unwrap_or_default();
-    Ok((score, recent))
+        .unwrap_or_default())
+}
+pub fn progress(dir: &Path) -> Result<(Score, Recent)> {
+    let db = profile(dir)?;
+    Ok((score(&db)?, recent(&db)?))
 }
 
 #[test]
@@ -210,12 +374,149 @@ fn attempts_survive_reopen_and_page_in_reverse_order() {
                 xp: 140,
                 date: String::new(),
             },
+            None,
         )
         .unwrap();
     }
     let (score, recent) = progress(dir.path()).unwrap();
     assert_eq!(score.tries, 21);
-    assert_eq!(recent.last().unwrap(), "21");
+    assert!(recent.newest(1).contains("21") && recent.contains("0"));
     assert_eq!(history(dir.path(), 0).unwrap()[0].id, "21");
     assert_eq!(history(dir.path(), 1).unwrap().len(), 2);
+}
+
+#[cfg(test)]
+fn library(dir: &Path, name: &str, ids: std::ops::Range<usize>) -> std::path::PathBuf {
+    let path = dir.join(name);
+    build(
+        &path,
+        "test",
+        |insert| {
+            for i in ids.clone() {
+                insert.execute((
+                    i.to_string(),
+                    "5rk1/1p3ppp/pq3b2/8/8/1P1Q1N2/P4PPP/3R2K1 w - - 2 27",
+                    "d3d6 f8d8 d6d8 f6d8",
+                    1200 + i as i32 % 600,
+                    "",
+                ))?;
+            }
+            Ok(ids.len())
+        },
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    path
+}
+#[cfg(test)]
+fn attempt(id: &str, outcome: &str) -> Attempt {
+    Attempt {
+        id: id.into(),
+        difficulty: 1500,
+        outcome: outcome.into(),
+        seconds: 7,
+        delta: 10,
+        xp: 100,
+        date: String::new(),
+    }
+}
+
+#[test]
+fn daily_puzzle_survives_a_new_library_and_records_the_first_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let noon = 1_790_000_000;
+    let old = library(dir.path(), "old", 0..500);
+    let first = overview_at(&old, dir.path(), History::default(), noon).unwrap();
+    assert!((noon + 1..=noon + 90_000).contains(&first.until));
+    let id = first.daily.unwrap().puzzle.id;
+    let new = library(dir.path(), "new", 1000..1500);
+    let again = overview_at(&new, dir.path(), History::default(), noon).unwrap();
+    assert_eq!(again.daily.unwrap().puzzle.id, id);
+
+    let day = Some(first.today);
+    record(dir.path(), Score::default(), &attempt(&id, "Erro"), day).unwrap();
+    record(dir.path(), Score::default(), &attempt(&id, "Acerto"), day).unwrap();
+    let done = overview_at(&new, dir.path(), History::default(), noon)
+        .unwrap()
+        .daily
+        .unwrap();
+    assert_eq!(done.result, Some(("Erro".into(), 7)));
+
+    let next = overview_at(&new, dir.path(), History::default(), first.until).unwrap();
+    assert_eq!(next.today, first.today + 1);
+    let next = next.daily.unwrap();
+    assert!(next.result.is_none() && next.puzzle.id != id);
+    assert!(
+        overview_at(
+            &dir.path().join("none"),
+            dir.path(),
+            History::default(),
+            noon + 900_000
+        )
+        .unwrap()
+        .daily
+        .is_none()
+    );
+}
+
+#[test]
+fn a_profile_from_the_first_version_gains_goals_and_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Connection::open(dir.path().join("puzzle-progress.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE profile(id INTEGER PRIMARY KEY,rating INTEGER,xp INTEGER,tries INTEGER);
+        CREATE TABLE attempts(seq INTEGER PRIMARY KEY,puzzle TEXT NOT NULL,difficulty INTEGER NOT NULL,outcome TEXT NOT NULL,seconds INTEGER NOT NULL,delta INTEGER NOT NULL,xp INTEGER NOT NULL,played INTEGER DEFAULT(unixepoch()));
+        INSERT INTO profile VALUES (1,1530,260,3);
+        INSERT INTO attempts(puzzle,difficulty,outcome,seconds,delta,xp) VALUES
+        ('a',1510,'Acerto',4,24,130),('b',1620,'Acerto',4,26,130),('c',1500,'Dica',4,-20,0);",
+    )
+    .unwrap();
+    drop(db);
+    let lib = library(dir.path(), "lib", 0..10);
+    let o = overview(&lib, dir.path(), History::default()).unwrap();
+    assert_eq!(o.goal, DEFAULT_GOAL);
+    assert_eq!((o.progress.solved_today, o.progress.best_streak), (2, 2));
+    assert_eq!(o.progress.best_rating, Some(1550));
+    assert_eq!(o.progress.hardest, Some(1620));
+    let mut won = attempt("d", "Acerto");
+    won.difficulty = 1700;
+    let score = Score {
+        rating: 1560,
+        xp: 260,
+        tries: 4,
+    };
+    record(dir.path(), score, &won, None).unwrap();
+    let more = overview(&lib, dir.path(), o.history).unwrap();
+    let full = overview(&lib, dir.path(), History::default()).unwrap();
+    assert_eq!(more.progress, full.progress);
+    assert_eq!((more.history.seq, more.progress.solved_today), (4, 3));
+    assert_eq!(more.progress.hardest, Some(1700));
+    set_goal(dir.path(), 20).unwrap();
+    assert_eq!(
+        overview(&lib, dir.path(), History::default()).unwrap().goal,
+        20
+    );
+    assert_eq!(progress(dir.path()).unwrap().0.xp, 260);
+}
+
+#[test]
+#[ignore = "measures the scan of a long history"]
+fn overview_of_a_long_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path(), "lib", 0..10);
+    profile(dir.path())
+        .unwrap()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100000)
+            INSERT INTO attempts(puzzle,difficulty,outcome,seconds,delta,xp,played)
+            SELECT i,1500,iif(i%4,'Acerto','Erro'),5,1,100,unixepoch()-(100000-i)*400 FROM n;",
+        )
+        .unwrap();
+    let start = std::time::Instant::now();
+    let o = overview(&lib, dir.path(), History::default()).unwrap();
+    println!("100k attempts: {:?}, {:?}", start.elapsed(), o.progress);
+    record(dir.path(), Score::default(), &attempt("x", "Acerto"), None).unwrap();
+    let start = std::time::Instant::now();
+    overview(&lib, dir.path(), o.history).unwrap();
+    println!("one more: {:?}", start.elapsed());
 }

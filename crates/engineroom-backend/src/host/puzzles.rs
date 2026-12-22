@@ -1,8 +1,9 @@
 //! Blocking operations for the dedicated desktop puzzle workers.
 pub use super::puzzle_store::{
-    Attempt, PAGE_SIZE, Result, history, metadata, next, progress, record,
+    Attempt, DEFAULT_GOAL, Daily, Overview, PAGE_SIZE, Result, history, metadata, next, overview,
+    progress, record, set_goal,
 };
-pub use engineroom_application::puzzles::{Puzzle, Score};
+pub use engineroom_application::puzzles::{History, Level, Progress, Puzzle, Recent, Score};
 use std::{
     io::Read,
     path::Path,
@@ -201,7 +202,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("db");
         assert_eq!(initialize(&db).unwrap(), (SIZE, true));
-        assert_eq!(next(&db, 1500, &[]).unwrap().line.len() % 2, 1);
+        assert_eq!(
+            next(&db, 1500, &Recent::default()).unwrap().line.len() % 2,
+            1
+        );
         let file = dir.path().join("local.csv.zst");
         let csv = "PuzzleId,FEN,Moves,Rating,Themes,NewColumn\n0000D,5rk1/1p3ppp/pq3b2/8/8/1P1Q1N2/P4PPP/3R2K1 w - - 2 27,d3d6 f8d8 d6d8 f6d8,1460,advantage,extra\n";
         let import = |stop| {
@@ -223,7 +227,7 @@ mod tests {
         .unwrap();
         assert!(import(false).is_err());
         assert_eq!(metadata(&db).unwrap().0, 1);
-        assert_eq!(next(&db, 1500, &[]).unwrap().id, "0000D");
+        assert_eq!(next(&db, 1500, &Recent::default()).unwrap().id, "0000D");
     }
     #[test]
     #[ignore = "downloads the entire Lichess database"]
@@ -233,6 +237,6 @@ mod tests {
         let run = || update(&db, None, &AtomicUsize::new(0), &AtomicBool::new(false));
         assert!(run().unwrap().unwrap() > 1_000_000);
         assert!(run().unwrap().is_none());
-        assert!(next(&db, 1500, &[]).is_ok());
+        assert!(next(&db, 1500, &Recent::default()).is_ok());
     }
 }

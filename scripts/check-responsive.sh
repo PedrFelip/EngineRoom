@@ -13,7 +13,7 @@ run_app() {
 }
 for size in 720x560 900x700 1024x768 1440x1080; do
   run_app --size "$size" --snap "artifacts/home-$size.png" --tree "artifacts/home-$size.json" --scale 1
-  for scene in puzzles review settings settings-analysis manual play-game; do
+  for scene in puzzles puzzles-home review settings settings-analysis manual play-game; do
     run_app --scene "$scene" --size "$size" --snap "artifacts/$scene-$size.png" --tree "artifacts/$scene-$size.json" --scale 1
   done
 done

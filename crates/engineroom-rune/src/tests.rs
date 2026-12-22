@@ -2151,3 +2151,33 @@ fn entering_a_variation_late_in_a_long_game_reveals_its_move() {
         "{key} {cell:?} lies within the move list {viewport:?}"
     );
 }
+
+#[test]
+fn puzzle_shortcuts_survive_the_pressed_button_leaving() {
+    let mut rt = runtime();
+    rt.state.page = Page::Puzzles;
+    rt.state.puzzles = crate::puzzles::Training::fixture();
+    rt.frame(1.0 / 60.0);
+    let key = |text: &str| rune::KeyEvent {
+        key: rune::Key::Text(text.into()),
+        mods: Default::default(),
+    };
+    tap(&mut rt, "puzzle-adaptive");
+    rt.key(key("h"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.puzzles.round.hint, 1, "focus left with the button");
+    tap(&mut rt, "puzzle-reveal");
+    assert!(rt.state.puzzles.round.done());
+    rt.key(key("f"));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.puzzles.round.flipped);
+    // Commands stay with their page and leave modified keys alone.
+    let mut ctrl = key("f");
+    ctrl.mods.ctrl = true;
+    rt.key(ctrl);
+    assert!(!rt.state.puzzles.round.flipped);
+    rt.state.page = Page::Settings;
+    rt.frame(1.0 / 60.0);
+    rt.key(key("f"));
+    assert!(!rt.state.puzzles.round.flipped);
+}

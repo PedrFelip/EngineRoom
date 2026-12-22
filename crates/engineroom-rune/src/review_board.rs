@@ -139,7 +139,7 @@ impl State {
     }
     pub fn position(&self) -> &Chess {
         if self.page == Page::Puzzles
-            && let Some(p) = &self.puzzles.current
+            && let Some(p) = &self.puzzles.round.current
         {
             return &p.position;
         }

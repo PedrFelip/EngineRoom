@@ -115,7 +115,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     })
 }
 fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
-    if !matches!(s.page, Page::Review | Page::Play)
+    if !matches!(s.page, Page::Review | Page::Play | Page::Puzzles)
         || (s.page == Page::Play && s.play.game().is_none())
         || s.review.settings_open
         || s.sessions.folder_editor.is_some()
@@ -124,8 +124,15 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
         || key.mods.ctrl
         || key.mods.alt
         || key.mods.logo
-        || matches!(tx.focused(), Some("review-sidebar-grip" | "sidebar-grip"))
     {
+        return false;
+    }
+    // Puzzles use no arrows, so a focused grip keeps its keys. Rune moves focus
+    // there when the pressed button leaves the page.
+    if s.page == Page::Puzzles {
+        return !tx.key_repeat() && s.puzzles.key(&key.key, s.preferences.reduced_motion);
+    }
+    if matches!(tx.focused(), Some("review-sidebar-grip" | "sidebar-grip")) {
         return false;
     }
     match &key.key {
@@ -196,6 +203,35 @@ fn spec() -> AppSpec<State> {
             ("puzzles", |s| {
                 s.page = Page::Puzzles;
                 s.puzzles = puzzles::Training::fixture();
+                s.puzzles.open_adaptive();
+            }),
+            ("puzzles-home", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture_with_progress();
+            }),
+            ("puzzles-home-light", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture_with_progress();
+                s.preferences.appearance = Appearance::Light;
+            }),
+            ("puzzles-home-new", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture();
+            }),
+            ("puzzles-daily", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture();
+                s.puzzles.open_daily();
+            }),
+            ("puzzles-progress", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture_with_progress();
+                s.puzzles.open_adaptive();
+            }),
+            ("puzzles-library", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture();
+                s.puzzles.show_library();
             }),
             ("play", |s| s.page = Page::Play),
             ("play-special", |s| {
@@ -687,9 +723,8 @@ fn spec() -> AppSpec<State> {
                 | s.tick(now)
                 | s.poll_bridge()
                 | s.updater.poll(tx);
-            let training =
-                s.page == Page::Puzzles && !s.puzzles.history_open && !s.puzzles.library_open;
-            let motion = &mut s.puzzles.motion;
+            let training = s.page == Page::Puzzles && s.puzzles.training();
+            let motion = &mut s.puzzles.round.motion;
             let animating = motion.tick(now, training, s.preferences.reduced_motion);
             let changed = changed | animating;
             if animating {
