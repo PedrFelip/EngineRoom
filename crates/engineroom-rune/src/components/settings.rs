@@ -114,7 +114,7 @@ fn shortcuts(k: &Kit) -> El {
     } else {
         &["Ctrl", "B"]
     };
-    let rows: [(&str, &str, &[&str]); 10] = [
+    let rows: [(&str, &str, &[&str]); 17] = [
         (
             "Lance anterior",
             "Volta um lance na revisão ou na partida.",
@@ -156,6 +156,41 @@ fn shortcuts(k: &Kit) -> El {
             "Opções da sessão",
             "Abre o menu da sessão ou pasta focada.",
             &["Shift", "F10"],
+        ),
+        (
+            "Treino adaptativo",
+            "Começa ou continua o treino na tela de puzzles.",
+            &["1"],
+        ),
+        (
+            "Puzzle diário",
+            "Abre o puzzle do dia na tela de puzzles.",
+            &["2"],
+        ),
+        (
+            "Dica do puzzle",
+            "Mostra a peça e depois o destino. Conta como erro.",
+            &["H"],
+        ),
+        (
+            "Solução do puzzle",
+            "Mostra os lances restantes. Conta como erro.",
+            &["S"],
+        ),
+        (
+            "Próximo puzzle",
+            "Avança depois de concluir. R revê os lances.",
+            &["N"],
+        ),
+        (
+            "Avanço automático",
+            "Liga ou desliga o avanço ao acertar um puzzle.",
+            &["A"],
+        ),
+        (
+            "Voltar aos puzzles",
+            "Sai do treino e pausa o relógio.",
+            &["Esc"],
         ),
     ];
     let mut content = col().w_full();

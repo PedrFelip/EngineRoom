@@ -23,6 +23,22 @@ arquivo compactado para renovar os 100 mil exercícios. Uma falha mantém
 a seleção anterior. Bibliotecas importadas e a base completa só mudam
 por ação do usuário.
 
+A tela inicial reúne as modalidades, o nível, a meta diária e os recordes:
+
+- **Treino adaptativo** (tecla `1` ou `Enter`) começa ou continua de onde parou.
+- **Puzzle diário** (tecla `2`) escolhe um exercício entre 1200 e 1800 por dia
+  local, quando a biblioteca tem essa faixa. Ele fica salvo e não muda se a
+  biblioteca for trocada. Só a primeira tentativa vale rating e XP.
+- **Meta de hoje** conta os acertos do dia. Escolha 5, 10, 20 ou 30.
+- **Níveis** vêm do XP total. O primeiro exige 500 XP e cada um pede 250 a mais.
+- **Recordes pessoais** são calculados das tentativas já gravadas, inclusive as
+  anteriores a esta versão.
+
+Durante o treino, use `H` para dica, `S` para solução, `N` para o próximo,
+`R` para rever os lances, `F` para virar o tabuleiro, `A` para o avanço
+automático e `Esc` para voltar. Na promoção, `1` a `4` escolhem dama, torre,
+bispo ou cavalo. Trocar de modalidade preserva o puzzle de cada uma.
+
 A seleção acompanha o rating de puzzles e evita os últimos 100 exercícios, inclusive entre sessões,
 quando há opções suficientes. Resolva sem errar para ganhar 100 XP e até
 50 XP de velocidade. O tempo-alvo é de 15 segundos por lance seu.
