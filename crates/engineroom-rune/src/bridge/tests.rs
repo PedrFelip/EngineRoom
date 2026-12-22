@@ -671,7 +671,7 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     state.click_square(52); // e2
     state.click_square(36); // e4
     assert!(state.active_variation().is_some());
-    while state.displayed_classification().is_none() || state.data().live_positions.is_empty() {
+    while state.displayed_classification().is_none() || state.data().live_results.is_empty() {
         state.poll_bridge();
         assert!(
             state.review_error().is_none(),
@@ -703,7 +703,11 @@ fn real_stockfish_state_displays_live_lines_and_variation_feedback() {
     state.go_to(2);
     state.poll_bridge();
     let latest_fen = core::fen(state.position());
-    while !state.data().live_positions.contains_key(&latest_fen) {
+    while state
+        .data()
+        .live_analysis(state.data().position_id())
+        .is_none()
+    {
         state.poll_bridge();
         assert!(
             state.live_error().is_none(),

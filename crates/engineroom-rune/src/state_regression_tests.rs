@@ -200,7 +200,8 @@ fn fatal_and_session_closed_lifecycle_errors_still_close_the_session() {
         state.data_mut().session.open("live".into());
         state.data_mut().session.acquired("live");
         state.data_mut().real_progress = Some((1, 9));
-        state.data_mut().live_key = Some("fen:None:1:true".into());
+        let key = super::council_regressions::live_key(&state);
+        state.data_mut().live_key = Some(key);
         let error = ReviewError::new(code, "analyze", "fatal");
         assert!(
             state.apply_lifecycle(crate::bridge::BridgeLifecycle::Error {

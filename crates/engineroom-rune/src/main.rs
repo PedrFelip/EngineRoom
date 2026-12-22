@@ -12,6 +12,7 @@ mod fixtures;
 mod game;
 mod layout;
 mod play;
+mod positions;
 mod preference_migration;
 mod preferences;
 mod puzzle_motion;

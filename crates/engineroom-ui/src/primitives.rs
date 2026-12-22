@@ -6,6 +6,11 @@ use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Kit, Switch};
 /// Standard vertical rhythm between page-level blocks.
 pub const PAGE_GAP: f32 = 24.0;
 
+/// Viewports of rows a virtual list builds beyond each edge, and how close the
+/// view gets to that margin before it moves. Rune's default of two viewports
+/// builds five screens of rows on every commit to show one.
+pub const LIST_OVERSCAN: (f32, f32) = (0.5, 0.25);
+
 /// Size of the muted subtitle rendered under a page heading.
 pub const SUBTITLE_SIZE: f32 = 13.0;
 

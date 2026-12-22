@@ -6,6 +6,7 @@ use crate::{
 };
 use rune::{Color, El, LineCap, Phase, Shape, col, el, oklch, row};
 use rune_kit::Kit;
+use shakmaty::{Color as Side, Position};
 /// Smoothstep samples between two evaluations; the curve passes through each one.
 const SMOOTH_STEPS: usize = 8;
 
@@ -225,12 +226,8 @@ impl Evaluation {
 }
 
 /// Normalize a side-to-move engine score to White's perspective.
-fn white_cp(fen: &str, cp: i32) -> i32 {
-    if fen.split_whitespace().nth(1) == Some("b") {
-        cp.saturating_neg()
-    } else {
-        cp
-    }
+fn white_cp(turn: Side, cp: i32) -> i32 {
+    turn.fold_wb(cp, cp.saturating_neg())
 }
 
 /// Evaluation from the frame's already-resolved analysis (no new lookup).
@@ -268,7 +265,7 @@ fn evaluation_from(
             .as_ref()
             .is_some_and(|search| search.purpose == "playback");
     Evaluation::Scored {
-        white_cp: white_cp(&analysis.fen, analysis.cp),
+        white_cp: white_cp(s.position().turn(), analysis.cp),
         preliminary,
     }
 }
@@ -535,9 +532,10 @@ pub fn chart(s: &State, k: &Kit) -> El {
                         .child(legend("Pretas", Color::BLACK)),
                 )
                 .child(ui::mono(
-                    positions
-                        .get(s.ply())
-                        .map_or_else(|| "—".into(), |p| score(white_cp(&p.fen, p.cp))),
+                    positions.get(s.ply()).map_or_else(
+                        || "—".into(),
+                        |p| score(white_cp(s.game().positions()[s.ply()].turn(), p.cp)),
+                    ),
                     13.0,
                     k.c.text_base,
                 )),
@@ -585,7 +583,7 @@ pub fn chart(s: &State, k: &Kit) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{Curve, Evaluation, SMOOTH_STEPS, score, white_cp};
+    use super::{Curve, Evaluation, SMOOTH_STEPS, Side, score, white_cp};
 
     #[test]
     fn score_distinguishes_advantage_and_mate() {
@@ -598,14 +596,8 @@ mod tests {
 
     #[test]
     fn evaluation_is_always_reported_from_whites_perspective() {
-        let fen = "8/8/8/8/8/8/8/K6k w - - 0 1";
-        assert_eq!(white_cp(fen, -142), -142);
-        assert_eq!(white_cp("8/8/8/8/8/8/8/K6k b - - 0 1", -142), 142);
-        assert_eq!(
-            white_cp("malformed", 88),
-            88,
-            "an unknown side keeps the score rather than inventing one"
-        );
+        assert_eq!(white_cp(Side::White, -142), -142);
+        assert_eq!(white_cp(Side::Black, -142), 142);
     }
 
     #[test]

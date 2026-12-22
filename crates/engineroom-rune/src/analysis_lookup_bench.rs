@@ -94,8 +94,8 @@ fn analysis_lookup_bench() {
         black_box(state.candidate_previews().len());
     }
 
-    bench_time("bench:current_fen", N, || {
-        black_box(state.current_fen());
+    bench_time("bench:position_id", N, || {
+        black_box(state.data().position_id());
     });
     bench_time("bench:position_analysis", N, || {
         black_box(state.position_analysis().map(|a| a.cp));

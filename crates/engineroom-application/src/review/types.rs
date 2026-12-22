@@ -461,7 +461,7 @@ pub struct LiveRequest {
     #[serde(default)]
     pub source_analysis: Option<PositionAnalysis>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSettings {
     pub search_seconds: u32,

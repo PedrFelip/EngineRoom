@@ -1558,7 +1558,7 @@ fn drop_under_load_finishes_bounded_and_shuts_down_every_port() {
                 id: id.into(),
                 request_id: 1,
                 request: request.clone(),
-                settings: settings.clone(),
+                settings,
             })
             .expect("analyze");
     }

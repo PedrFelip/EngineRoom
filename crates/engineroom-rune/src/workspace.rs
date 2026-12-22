@@ -6,7 +6,12 @@
 //! so selecting a running review only changes its key and cached slot
 //! and background events route directly to the owning entry.
 use super::{Profile, ReviewTab, State};
-use crate::{features::board::BoardView, game::Game, variation::Variations};
+use crate::{
+    features::board::BoardView,
+    game::Game,
+    positions::{LiveKey, LiveResults},
+    variation::Variations,
+};
 use engineroom_backend::review::types::{ReviewConfig, ReviewResult};
 
 /// Engine session IDs are process-local and must change on every reopen,
@@ -89,12 +94,11 @@ pub(crate) struct ReviewData {
     pub real_progress: Option<(usize, usize)>,
     pub bridge_error: Option<String>,
     pub session: crate::review_session::ReviewSession,
-    pub live_positions:
-        std::collections::HashMap<String, engineroom_backend::review::types::PositionAnalysis>,
+    pub live_results: LiveResults,
     pub live_running: bool,
     pub live_during_review: bool,
     pub live_error: Option<String>,
-    pub live_key: Option<String>,
+    pub live_key: Option<LiveKey>,
     pub profile: Profile,
     pub depth: usize,
     pub manual_time: bool,
@@ -114,7 +118,7 @@ impl Default for ReviewData {
             real_progress: None,
             bridge_error: None,
             session: Default::default(),
-            live_positions: Default::default(),
+            live_results: Default::default(),
             live_running: false,
             live_during_review: false,
             live_error: None,
@@ -146,12 +150,12 @@ impl ReviewData {
         if variation.cursor == 0 {
             return None;
         }
+        // The backend echoes this back untouched. Arena nodes are never
+        // recycled, so the node alone tells replaced branches apart.
         Some(format!(
-            "{}:{}:{}:{}",
-            i,
+            "{i}:{}:{}",
             variation.cursor,
-            self.variations.node(i, variation.cursor - 1).fen,
-            self.variations.current(i).fen
+            self.variations.node_index(i, variation.cursor)
         ))
     }
 
@@ -186,10 +190,10 @@ impl ReviewData {
     /// must also halt visible playback (only the active review may do so).
     pub(crate) fn stop_live_with_error(&mut self, error: String) -> bool {
         self.live_running = false;
-        if let Some(key) = &mut self.live_key
-            && let Some(prefix) = key.strip_suffix(":true")
-        {
-            *key = format!("{prefix}:false");
+        // Playback stops with the search: the paused key must match the
+        // failed request, or the next poll would immediately retry it.
+        if let Some(key) = &mut self.live_key {
+            key.settings.fast_pass = false;
         }
         self.live_error = Some(error);
         true
@@ -297,15 +301,10 @@ impl WorkspaceReview {
             }
             Event::LiveCompleted { analysis, .. } => {
                 self.data.live_running = false;
-                let replace = self
-                    .data
-                    .live_positions
-                    .get(&analysis.fen)
-                    .is_none_or(|old| crate::state::prefer_live(old, &analysis));
-                if replace {
-                    self.data
-                        .live_positions
-                        .insert(analysis.fen.clone(), analysis);
+                // Only the latest request is accepted, and it is the one
+                // that set the key.
+                if let Some(key) = self.data.live_key {
+                    self.data.record_live(key.position, analysis);
                 }
                 (false, false)
             }
@@ -860,7 +859,7 @@ impl WorkspaceReview {
                 real_progress: progress,
                 bridge_error: None,
                 session: Default::default(),
-                live_positions: Default::default(),
+                live_results: Default::default(),
                 live_running: false,
                 live_during_review: false,
                 live_error: None,

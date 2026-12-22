@@ -610,7 +610,7 @@ impl Branches {
 /// One row of the move list: a line of up to two moves, or the variations
 /// branching at a ply. Rows are derived in one pass into one contiguous
 /// buffer; only the rows near the viewport are built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum MoveRow {
     /// The variations rooted at this ply.
     Branches(usize),
@@ -684,6 +684,8 @@ const MOVE_ROW_HEIGHT: f32 = 40.0;
 pub(super) fn move_list(s: &State, k: &Kit) -> El {
     let rows: Rc<[MoveRow]> = move_rows(s).into();
     let keys = rows.clone();
+    // Rune only asks for every row's key when the rows themselves change.
+    let version = rows.clone();
     let kit = Rc::new(k.clone());
     col()
         .key("move-list")
@@ -705,6 +707,8 @@ pub(super) fn move_list(s: &State, k: &Kit) -> El {
                 None => el(),
             },
         )
+        .virtual_rows_version(&version)
+        .virtual_overscan(ui::LIST_OVERSCAN.0, ui::LIST_OVERSCAN.1)
 }
 
 fn branch_row(s: &State, k: &Kit, root: usize) -> El {

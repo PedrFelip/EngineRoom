@@ -6,7 +6,10 @@ use crate::{
     state::{ImportSource, Page, Profile, ReviewTab, SettingsSection, WorkspaceReview},
     variation::Variations,
 };
-use engineroom_backend::review::types::{Classification, ReviewConfig};
+use engineroom_backend::review::{
+    core,
+    types::{Classification, ReviewConfig},
+};
 use serde::{Deserialize, Serialize};
 use shakmaty::{CastlingMode, Chess, Color, Position, fen::Fen, uci::UciMove};
 use std::{
@@ -73,7 +76,7 @@ impl SavedVariation {
         Self {
             root_ply: v.root_ply,
             branch_from: v.branch_from,
-            fen: lines.node(i, 0).fen.clone(),
+            fen: core::fen(&lines.node(i, 0).position),
             moves,
             cursor: v.cursor,
             classifications,
@@ -101,7 +104,7 @@ impl SavedVariation {
             .map_err(|e| e.to_string())?;
         let (i, start) = if let Some((parent, split)) = self.branch_from {
             if self.root_ply != previous[parent].root_ply
-                || self.fen != previous.node(parent, 0).fen
+                || self.fen != core::fen(&previous.node(parent, 0).position)
                 || split > self.moves.len()
                 || self.moves[..split]
                     .iter()

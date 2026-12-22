@@ -154,14 +154,6 @@ impl State {
             None => &data.game.positions()[data.ply],
         }
     }
-    /// FEN of the current position from the flat mainline/variation arrays.
-    pub(crate) fn current_fen(&self) -> &str {
-        let data = self.data();
-        match data.active_variation {
-            Some(i) => &data.variations.current(i).fen,
-            None => data.game.fen(data.ply),
-        }
-    }
     pub fn visible_variation_cursor(&self) -> Option<(usize, usize)> {
         self.data().visible_variation_cursor()
     }
@@ -213,6 +205,7 @@ impl State {
                     .map(review_data::squares)
             })
     }
+    #[cfg(test)]
     pub(super) fn variation_node_id(&self) -> Option<String> {
         self.data().variation_node_id()
     }

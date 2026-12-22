@@ -210,7 +210,8 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                             .and_then(|&index| s.history.items.get(index))
                             .map_or_else(el, |game| entry(s, game, &kit))
                     },
-                ),
+                )
+                .virtual_overscan(ui::LIST_OVERSCAN.0, ui::LIST_OVERSCAN.1),
         );
     }
     if s.history.cursor.is_some() {

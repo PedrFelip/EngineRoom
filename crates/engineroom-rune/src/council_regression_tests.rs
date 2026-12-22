@@ -1,6 +1,29 @@
 //! Regressions found by earlier Council reviews of the review state.
 use super::review_analysis::prefer_incoming;
 use super::*;
+
+fn record_live(state: &mut State, analysis: engineroom_backend::review::types::PositionAnalysis) {
+    let id = state.data().position_id();
+    state.data_mut().record_live(id, analysis);
+}
+
+/// An accepted live request for the visible position.
+pub(super) fn live_key(state: &State) -> crate::positions::LiveKey {
+    crate::positions::LiveKey {
+        position: state.data().position_id(),
+        variation: None,
+        enabled: true,
+        settings: engineroom_backend::review::types::LiveSettings {
+            search_seconds: 1,
+            lines: 3,
+            threads_auto: true,
+            threads: 1,
+            memory_mb: 512,
+            move_feedback_enabled: true,
+            fast_pass: false,
+        },
+    }
+}
 #[test]
 fn classification_arriving_at_branch_origin_updates_its_visible_ancestor() {
     let mut state = State::fixture();
@@ -43,16 +66,13 @@ fn mainline_repeated_fen_uses_its_ply_and_live_candidate_policy() {
     live.depth += 1;
     live.cp = 99;
     live.lines[0].cp = 99;
-    state
-        .data_mut()
-        .live_positions
-        .insert(live.fen.clone(), live);
+    record_live(&mut state, live);
     assert_eq!(state.position_analysis().unwrap().cp, 99);
     assert_eq!(state.candidates()[0].cp, 99);
     let position = state.position().clone();
     state.data_mut().variations.root(1, position);
     state.data_mut().active_variation = Some(0);
-    state.data_mut().live_positions.clear();
+    state.data_mut().live_results.clear();
     assert_eq!(state.position_analysis().unwrap().cp, 42);
     assert_eq!(state.candidates()[0].cp, 42);
 }
@@ -98,10 +118,7 @@ fn candidate_chances_come_from_the_same_analysis_as_the_lines() {
     let mut live = original.clone();
     live.lines.truncate(1);
     live.depth += 10;
-    state
-        .data_mut()
-        .live_positions
-        .insert(live.fen.clone(), live);
+    record_live(&mut state, live);
     let candidates = state.candidates();
     assert_eq!(candidates.len(), original.lines.len());
     assert_eq!(candidates[1].win_pct, original.lines[1].win_pct);
@@ -111,14 +128,14 @@ fn live_error_pauses_playback_and_retains_the_failed_request_key() {
     let mut state = State::fixture();
     state.review.playing = true;
     state.data_mut().live_running = true;
-    state.data_mut().live_key = Some("position:settings:true".into());
+    let mut key = live_key(&state);
+    key.settings.fast_pass = true;
+    state.data_mut().live_key = Some(key);
     state.stop_live_with_error("motor indisponível".into());
     assert!(!state.review.playing);
     assert!(!state.live_running());
-    assert_eq!(
-        state.data().live_key.as_deref(),
-        Some("position:settings:false")
-    );
+    key.settings.fast_pass = false;
+    assert_eq!(state.data().live_key, Some(key));
     assert_eq!(state.live_error().as_deref(), Some("motor indisponível"));
 }
 #[test]
@@ -129,10 +146,7 @@ fn stronger_evaluations_and_variation_feedback_remain_separate() {
     let mut weaker = original.clone();
     weaker.depth = original.depth.saturating_sub(1);
     weaker.cp = 999;
-    state
-        .data_mut()
-        .live_positions
-        .insert(weaker.fen.clone(), weaker);
+    record_live(&mut state, weaker);
     assert_eq!(state.position_analysis().unwrap().cp, original.cp);
     let mut playback = original.clone();
     playback.search = Some(Search {
@@ -228,10 +242,7 @@ fn frame_analysis_shares_one_resolution_with_position_and_candidate_policies() {
     live.lines.truncate(1);
     live.depth += 10;
     live.cp = 777;
-    state
-        .data_mut()
-        .live_positions
-        .insert(live.fen.clone(), live.clone());
+    record_live(&mut state, live.clone());
     let frame = FrameAnalysis::new(&state);
     assert_eq!(
         frame.position().unwrap().cp,
@@ -255,7 +266,10 @@ fn frame_analysis_shares_one_resolution_with_position_and_candidate_policies() {
     // Borrowed results are the very entries in the state, not copies.
     assert!(std::ptr::eq(
         frame.position().unwrap(),
-        state.data().live_positions.get(&live.fen).unwrap()
+        state
+            .data()
+            .live_analysis(state.data().position_id())
+            .unwrap()
     ));
 }
 
@@ -293,40 +307,4 @@ fn frame_last_move_comes_from_packed_moves_without_san_reparse() {
             castle.game().packed_move(14).unwrap()
         ))
     );
-}
-
-#[test]
-fn cached_fen_matches_serialized_position_across_mainline_and_variations() {
-    let mut state = State::fixture();
-    for ply in 0..=state.game().moves.len() {
-        state.go_to(ply);
-        assert_eq!(
-            state.current_fen(),
-            engineroom_backend::review::core::fen(state.position()),
-            "mainline ply {ply}"
-        );
-    }
-    state.go_to(1);
-    state.explore_candidate();
-    let index = state.active_variation().expect("fixture has a candidate");
-    for cursor in 0..state.variations()[index].len() {
-        state.data_mut().variations[index].cursor = cursor;
-        assert_eq!(
-            state.current_fen(),
-            engineroom_backend::review::core::fen(state.position()),
-            "variation cursor {cursor}"
-        );
-    }
-    let mut setup = State::fixture();
-    setup.data_mut().game =
-        crate::game::parse("[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *")
-            .expect("FEN setup PGN");
-    for ply in 0..=setup.game().moves.len() {
-        setup.go_to(ply);
-        assert_eq!(
-            setup.current_fen(),
-            engineroom_backend::review::core::fen(setup.position()),
-            "FEN setup ply {ply}"
-        );
-    }
 }
