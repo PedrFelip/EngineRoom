@@ -12,3 +12,6 @@ pub mod imports;
 pub use engineroom_application::puzzles;
 pub mod review;
 pub mod runtime;
+pub mod play {
+    pub use engineroom_application::play::{AidPosition, MAX_ELO, MIN_ELO, Opponent};
+}

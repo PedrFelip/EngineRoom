@@ -44,10 +44,14 @@ impl Drop for Backend {
         // `shutdown_timeout` final; o `Drop` de cada porta mata o processo
         // de forma síncrona, sem deixar órfãos.
         runtime.block_on(async move {
+            let standby = inner.standby.clone();
             let engine = async move {
                 for task in probe.into_iter().chain(play) {
                     task.await_task().await;
                 }
+                // Play jobs park their engine on completion: terminate it
+                // only after every job handed its process back.
+                standby.close().await;
             };
             let export_tasks = async move {
                 for task in exports {

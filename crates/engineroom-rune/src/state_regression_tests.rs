@@ -466,6 +466,7 @@ fn begin_fixture_export(state: &mut State) -> u64 {
             crate::features::export::Snapshot {
                 pgn,
                 review: Box::new(review),
+                policy: Default::default(),
             },
         ),
         "fixture export must start"
@@ -592,6 +593,7 @@ fn closing_review_cancels_queued_export_without_showing_outcome() {
             path: blocker_path.clone(),
             pgn: long_pgn,
             review: long_review,
+            policy: Default::default(),
         })
         .expect("blocker export queued");
 
@@ -692,6 +694,7 @@ fn closing_review_while_export_dialog_open_keeps_slot_until_answer_arrives() {
             crate::features::export::Snapshot {
                 pgn: "1. e4 *".into(),
                 review: Box::new(crate::fixtures::result()),
+                policy: Default::default(),
             },
         ),
         "a stale dialog answer must not be reusable by a new export"
@@ -715,6 +718,7 @@ fn closing_review_while_export_dialog_open_keeps_slot_until_answer_arrives() {
             crate::features::export::Snapshot {
                 pgn: "1. e4 *".into(),
                 review: Box::new(crate::fixtures::result()),
+                policy: Default::default(),
             },
         ),
         "slot is free once the abandoned dialog answered"

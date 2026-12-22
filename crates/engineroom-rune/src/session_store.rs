@@ -43,6 +43,10 @@ pub(crate) struct ReviewView {
     pub profile: Profile,
     pub depth: usize,
     pub manual_time: bool,
+    /// Player whose moves the critical list and training use. Sessions
+    /// saved before it existed restore the board-bottom suggestion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<engineroom_backend::review::types::LearningFocus>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SavedReview {

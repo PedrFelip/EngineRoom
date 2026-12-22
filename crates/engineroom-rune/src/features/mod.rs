@@ -12,3 +12,4 @@ pub(crate) mod navigation;
 pub(crate) mod review;
 pub(crate) mod sessions;
 pub(crate) mod settings;
+pub(crate) mod training;

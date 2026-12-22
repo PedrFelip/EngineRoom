@@ -252,6 +252,7 @@ fn live(fen: &str) -> (LiveRequest, LiveSettings) {
             variation_node_id: None,
             source_fen: None,
             source_analysis: None,
+            search_moves: Vec::new(),
         },
         LiveSettings {
             search_seconds: 1,
@@ -987,15 +988,45 @@ fn file_queue_reads_and_reports_missing_files() {
     assert!(matches!(seen.files[1], Err(BackendError::File(_))));
 }
 
+fn play_move(request: u64) -> Command {
+    Command::PlayMove {
+        request,
+        opponent: crate::play::Opponent::Draw,
+        moves: vec![],
+    }
+}
+
+fn play_aid(request: u64) -> Command {
+    Command::PlayAid {
+        request,
+        positions: vec![(
+            0,
+            crate::play::AidPosition::Fen(core::fen(&shakmaty::Chess::default())),
+        )],
+    }
+}
+
 #[test]
 fn play_jobs_publish_unless_cancelled_and_drop_awaits_them() {
-    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let (started, rx) = mpsc::channel();
+    let stopped = Arc::new(AtomicUsize::new(0));
+    let (backend, wake) = make_backend(
+        Arc::new(WaitingProbe {
+            started,
+            stopped: stopped.clone(),
+        }),
+        None,
+    );
     let mut seen = Seen::default();
-    backend.spawn_play_move(1, |_factory, _cancel| async move { Ok("e2e4".to_string()) });
-    backend.spawn_play_move(2, |_factory, cancel| async move {
-        cancel.cancelled().await;
-        Ok("d2d4".to_string())
-    });
+    backend
+        .send(Command::PlayAid {
+            request: 1,
+            positions: vec![(3, crate::play::AidPosition::DecidedDraw)],
+        })
+        .unwrap();
+    backend.send(play_move(2)).unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    backend.send(play_aid(2)).unwrap();
     backend.send(Command::CancelPlay(2)).expect("cancel play");
     wait_for(
         &wake,
@@ -1004,9 +1035,9 @@ fn play_jobs_publish_unless_cancelled_and_drop_awaits_them() {
         |s| {
             s.data
                 .iter()
-                .any(|e| matches!(e, DataEvent::PlayMove(1, Ok(m)) if m == "e2e4"))
+                .any(|e| matches!(e, DataEvent::PlayAid(1, Ok(scores)) if scores == &[(3,0)]))
         },
-        "uncancelled move",
+        "uncancelled aid",
     );
     // Observe all publications, including those in the first drain. The
     // supervisor removes the cancelled job once it has finished.
@@ -1020,29 +1051,24 @@ fn play_jobs_publish_unless_cancelled_and_drop_awaits_them() {
         !seen
             .data
             .iter()
-            .any(|e| matches!(e, DataEvent::PlayMove(2, _))),
-        "cancelled play job must not publish"
+            .any(|e| matches!(e, DataEvent::PlayMove(2, _) | DataEvent::PlayAid(2, _))),
+        "neither the cancelled move nor its duplicate aid may publish"
     );
 
-    let stopped = Arc::new(AtomicUsize::new(0));
-    let stopped_job = stopped.clone();
-    backend.spawn_play_aid(3, move |_factory, cancel| async move {
-        cancel.cancelled().await;
-        stopped_job.fetch_add(1, Ordering::SeqCst);
-        Ok(Vec::new())
-    });
+    assert_eq!(stopped.load(Ordering::SeqCst), 1);
+    backend.send(play_aid(3)).unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
     let handle = backend.handle();
     drop(backend);
     assert_eq!(
         stopped.load(Ordering::SeqCst),
-        1,
+        2,
         "drop must cancel and await the in-flight play job"
     );
-    handle.spawn_play_move(4, |_factory, _cancel| async move { Ok("e2e4".into()) });
-    assert!(
-        handle.inner.play_tasks.is_closed(),
-        "no job starts after shutdown"
-    );
+    assert!(matches!(
+        handle.send(play_move(4)),
+        Err(BackendError::Closed)
+    ));
 }
 
 #[test]
@@ -1176,6 +1202,7 @@ fn export_command(id: u64, path: std::path::PathBuf) -> Command {
         path,
         pgn: "1. e4 e5 *".into(),
         review: sample_review(),
+        policy: Default::default(),
     }
 }
 
@@ -1194,16 +1221,10 @@ fn export_event(
 
 #[test]
 fn panicking_play_jobs_publish_task_failed() {
-    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let (backend, wake) = make_backend(Arc::new(PanickingFactory), None);
     let mut seen = Seen::default();
-    backend.spawn_play_move(
-        10,
-        |_factory, _cancel| async move { panic!("boom no lance") },
-    );
-    backend.spawn_play_aid(
-        11,
-        |_factory, _cancel| async move { panic!("boom no auxílio") },
-    );
+    backend.send(play_move(10)).unwrap();
+    backend.send(play_aid(11)).unwrap();
     wait_for(
         &wake,
         &backend,
@@ -1342,6 +1363,7 @@ fn export_review_mismatch_publishes_structured_error() {
             path: path.clone(),
             pgn: "1. d4 d5 *".into(),
             review: sample_review(),
+            policy: Default::default(),
         })
         .expect("export");
     wait_for(
@@ -1359,6 +1381,109 @@ fn export_review_mismatch_publishes_structured_error() {
         "incompatibilidade publicada",
     );
     assert!(!path.exists());
+}
+
+fn worksheet_policy() -> crate::export::ExportPolicy {
+    crate::export::ExportPolicy {
+        annotations: crate::export::Annotations::Luau(crate::export::LuauPolicy::Custom {
+            source: "return { annotations = { { ply = 2, commentBefore = 'Qual o lance?' } } }"
+                .into(),
+            engine_lines: false,
+        }),
+        focus_side: crate::review::types::FocusSide::Black,
+    }
+}
+
+#[test]
+fn luau_export_and_preview_run_on_the_export_queue_and_agree() {
+    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let mut seen = Seen::default();
+    let path = temp_pgn_path("luau");
+    backend
+        .send(Command::PreviewAnnotations {
+            request_id: 9,
+            pgn: "1. e4 e5 *".into(),
+            review: sample_review(),
+            policy: worksheet_policy(),
+        })
+        .expect("preview");
+    backend
+        .send(Command::ExportPgn {
+            request_id: 4,
+            path: path.clone(),
+            pgn: "1. e4 e5 *".into(),
+            review: sample_review(),
+            policy: worksheet_policy(),
+        })
+        .expect("export");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| {
+            matches!(export_event(s, 4), Some(Ok(_)))
+                && s.data
+                    .iter()
+                    .any(|event| matches!(event, DataEvent::AnnotationPreview { .. }))
+        },
+        "prévia e exportação Luau concluídas",
+    );
+    let preview = seen
+        .data
+        .iter()
+        .find_map(|event| match event {
+            DataEvent::AnnotationPreview {
+                request_id: 9,
+                result: Ok(annotated),
+            } => Some(annotated),
+            _ => None,
+        })
+        .expect("preview answered under its request ID");
+    let written = std::fs::read_to_string(&path).expect("exported file");
+    assert_eq!(written, preview.pgn, "file is the previewed PGN");
+    assert!(written.contains("{Qual o lance?} e5"), "{written}");
+    assert_eq!(
+        preview.plies[1].comment_before.as_deref(),
+        Some("Qual o lance?")
+    );
+    std::fs::remove_file(&path).expect("cleanup");
+}
+
+#[test]
+fn failing_luau_preview_reports_a_structured_script_error() {
+    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let mut seen = Seen::default();
+    backend
+        .send(Command::PreviewAnnotations {
+            request_id: 1,
+            pgn: "1. e4 e5 *".into(),
+            review: sample_review(),
+            policy: crate::export::ExportPolicy {
+                annotations: crate::export::Annotations::Luau(crate::export::LuauPolicy::Custom {
+                    source: "while true do end".into(),
+                    engine_lines: false,
+                }),
+                focus_side: Default::default(),
+            },
+        })
+        .expect("preview");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| {
+            s.data.iter().any(|event| {
+                matches!(
+                    event,
+                    DataEvent::AnnotationPreview {
+                        request_id: 1,
+                        result: Err(BackendError::Export(crate::export::ExportError::Limit(_))),
+                    }
+                )
+            })
+        },
+        "limite da prévia publicado",
+    );
 }
 
 fn gated_export_backend(ignore_cancel: bool) -> (Backend, mpsc::Receiver<()>, Arc<ExportGate>) {
@@ -1473,6 +1598,7 @@ fn export_mailbox_cancel_replaces_the_queued_start() {
             path: temp_pgn_path("merge"),
             pgn: "1. e4 e5 *".into(),
             review: sample_review(),
+            policy: Default::default(),
         })
         .expect("start");
     mailbox
@@ -1569,18 +1695,8 @@ fn drop_under_load_finishes_bounded_and_shuts_down_every_port() {
     }
 
     // Partidas em andamento aguardando cancelamento.
-    backend.spawn_play_move(20, |factory, cancel| async move {
-        let mut port = factory.acquire(&cancel).await?;
-        port.shutdown().await;
-        cancel.cancelled().await;
-        Ok("e2e4".to_string())
-    });
-    backend.spawn_play_aid(21, |factory, cancel| async move {
-        let mut port = factory.acquire(&cancel).await?;
-        port.shutdown().await;
-        cancel.cancelled().await;
-        Ok(Vec::new())
-    });
+    backend.send(play_move(20)).unwrap();
+    backend.send(play_aid(21)).unwrap();
     // Exportação em andamento, bloqueada no gate cooperativo.
     let export_path = temp_pgn_path("load");
     backend
@@ -1633,8 +1749,20 @@ fn drop_with_stuck_blocking_export_respects_the_grace_deadline() {
 
 #[test]
 fn drop_bounds_an_engine_job_that_ignores_cancellation() {
-    let (backend, _wake) = make_backend(Arc::new(NoEngine), None);
-    backend.spawn_play_move(1, |_factory, _cancel| std::future::pending());
+    struct StuckFactory(mpsc::Sender<()>);
+    impl EngineFactory for StuckFactory {
+        fn acquire<'a>(&'a self, _: &'a Cancellation) -> Task<'a, Result<Box<dyn EnginePort>>> {
+            self.0.send(()).unwrap();
+            Box::pin(std::future::pending())
+        }
+    }
+    let (started, acquired) = mpsc::channel();
+    let (backend, _wake) = make_backend(Arc::new(StuckFactory(started)), None);
+    backend.send(play_move(1)).unwrap();
+    // Cancellation before acquisition would bypass the uncooperative factory.
+    acquired
+        .recv_timeout(Duration::from_secs(5))
+        .expect("acquisition started");
     let started = std::time::Instant::now();
     drop(backend);
     let elapsed = started.elapsed();

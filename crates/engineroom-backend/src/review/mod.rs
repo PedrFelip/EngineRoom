@@ -4,7 +4,7 @@
 //! (SQLite repository, Stockfish process factory) are in
 //! [`host::adapters`](crate::host::adapters).
 pub use engineroom_application::review::{
-    adaptive, core, engine, pipeline, scoring, session, types,
+    adaptive, core, engine, pipeline, scoring, session, standby, training, types,
 };
 pub mod repository {
     pub use engineroom_application::review::repository::{

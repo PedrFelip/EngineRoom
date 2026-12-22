@@ -294,6 +294,7 @@ async fn live(config: &ReviewConfig, db: &TempDb, counters: &mut Counters) -> Re
             variation_node_id: Some("strobe-node".into()),
             source_fen: game.fens.first().cloned(),
             source_analysis: None,
+            search_moves: Vec::new(),
         };
     let settings = LiveSettings {
         search_seconds: 1,
@@ -371,6 +372,7 @@ async fn session_compare(
             variation_node_id: None,
             source_fen: None,
             source_analysis: None,
+            search_moves: Vec::new(),
         },
         LiveSettings {
             search_seconds: 1,

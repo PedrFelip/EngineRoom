@@ -12,7 +12,7 @@ use crate::{
     positions::{LiveKey, LiveResults},
     variation::Variations,
 };
-use engineroom_backend::review::types::{ReviewConfig, ReviewResult};
+use engineroom_backend::review::types::{LearningFocus, ReviewConfig, ReviewResult};
 
 /// Engine session IDs are process-local and must change on every reopen,
 /// even for the same workspace key and within the same frame.
@@ -102,6 +102,8 @@ pub(crate) struct ReviewData {
     pub profile: Profile,
     pub depth: usize,
     pub manual_time: bool,
+    /// Player whose moves the critical list, training and Luau exports use.
+    pub focus: LearningFocus,
 }
 
 impl Default for ReviewData {
@@ -126,6 +128,7 @@ impl Default for ReviewData {
             profile: Profile::Fast,
             depth: 20,
             manual_time: false,
+            focus: LearningFocus::default(),
         }
     }
 }
@@ -140,6 +143,7 @@ impl ReviewData {
                 flipped,
                 ..BoardView::default()
             },
+            focus: crate::features::training::suggested_focus(flipped),
             ..Self::default()
         }
     }
@@ -220,6 +224,12 @@ impl ReviewData {
             self.profile as u8,
             self.depth,
             self.manual_time,
+        )
+            .hash(hash);
+        (
+            self.focus.side as u8,
+            self.focus.identity as u8,
+            self.focus.explicit,
         )
             .hash(hash);
         self.variations.revision().hash(hash);
@@ -643,6 +653,9 @@ impl State {
         &mut self,
         envelope: engineroom_backend::review::types::Envelope,
     ) -> bool {
+        if self.route_training_envelope(&envelope) {
+            return true;
+        }
         let Some(halt) = self.workspace.route_envelope(envelope) else {
             return false;
         };
@@ -791,6 +804,7 @@ impl WorkspaceReview {
                 profile: self.data.profile,
                 depth: self.data.depth,
                 manual_time: self.data.manual_time,
+                focus: Some(self.data.focus),
             },
         }
     }
@@ -867,6 +881,9 @@ impl WorkspaceReview {
                 profile: saved.view.profile,
                 depth: saved.view.depth,
                 manual_time: saved.view.manual_time,
+                focus: saved.view.focus.unwrap_or_else(|| {
+                    crate::features::training::suggested_focus(saved.view.flipped)
+                }),
             },
         })
     }

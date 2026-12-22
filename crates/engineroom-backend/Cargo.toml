@@ -1,6 +1,6 @@
 [package]
 name = "engineroom-backend"
-version = "3.3.0"
+version = "3.4.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
@@ -18,6 +18,8 @@ shakmaty = "0.30"
 tempfile = "3"
 zstd = "0.13"
 csv = "1"
+# Luau is vendored by mlua's `luau` feature (luau0-src); no system Lua is needed.
+mlua = { version = "0.12.2", features = ["luau"] }
 
 # shakmaty also lets examples generate a chess-legal PV from the FEN.
 

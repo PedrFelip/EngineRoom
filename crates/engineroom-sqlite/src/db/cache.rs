@@ -114,7 +114,7 @@ impl<'a> Cache<'a> {
         value: u32,
         multipv: u32,
     ) -> rusqlite::Result<Option<CachedPosition>> {
-        let mut stmt = self.conn.prepare(Self::lookup_sql(mode))?;
+        let mut stmt = self.conn.prepare_cached(Self::lookup_sql(mode))?;
         Self::query_with_stmt(&mut stmt, fen, value, multipv)
     }
 
@@ -128,7 +128,7 @@ impl<'a> Cache<'a> {
         value: u32,
         multipv: u32,
     ) -> rusqlite::Result<Vec<Option<CachedPosition>>> {
-        let mut stmt = self.conn.prepare(Self::lookup_sql(mode))?;
+        let mut stmt = self.conn.prepare_cached(Self::lookup_sql(mode))?;
         fens.iter()
             .map(|fen| Self::query_with_stmt(&mut stmt, fen, value, multipv))
             .collect()
@@ -196,7 +196,7 @@ impl<'a> Cache<'a> {
     ) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         {
-            let mut stmt = tx.prepare(INSERT_SQL)?;
+            let mut stmt = tx.prepare_cached(INSERT_SQL)?;
             for (entry, multipv) in entries {
                 stmt.execute(rusqlite::params![
                     entry.fen,

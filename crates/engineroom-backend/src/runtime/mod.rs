@@ -13,9 +13,8 @@
 //! ([`Command`], [`Query`], [`BackendEvent`], [`BackendError`]): commands
 //! and queries are accepted or rejected without blocking, and every outcome
 //! comes back from a single [`BackendHandle::drain`]. Hosts inject a
-//! [`Wake`] callback, the engine factory/repository ports, and play jobs as
-//! closures that receive the factory and a
-//! [`Cancellation`](crate::review::engine::Cancellation). Replacing the
+//! [`Wake`] callback and the engine factory/repository ports. Play requests
+//! use [`Command::PlayMove`] and [`Command::PlayAid`]. Replacing the
 //! history backend only requires passing a different [`Library`] port;
 //! session handling never observes it.
 //!
@@ -73,6 +72,7 @@ use crate::{
         engine::EngineFactory,
         repository::Repository,
         session::{Resources, ReviewSessions, SchedulerMode},
+        standby::Standby,
         types::ReviewConfig,
     },
 };
@@ -123,6 +123,9 @@ pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// process is killed synchronously by its port's `Drop`, so closing the
 /// app never hangs and never leaves an orphan process.
 pub const ENGINE_SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
+/// How long Play keeps an idle engine for its next request. Other owners
+/// evict it on demand, so this only bounds the memory of an idle process.
+pub const PLAY_ENGINE_IDLE: Duration = Duration::from_secs(120);
 
 /// Dependencies injected by the host when creating a [`Backend`].
 pub struct Config {
@@ -178,7 +181,11 @@ struct Inner {
     scheduler: SchedulerMode,
     engine_slots: usize,
     runtime: tokio::runtime::Handle,
+    /// Lease factory for sessions and probes; evicts the idle Play engine.
     factory: Arc<dyn EngineFactory>,
+    /// Lease factory for Play jobs; parks their engine between requests.
+    play_factory: Arc<dyn EngineFactory>,
+    standby: Arc<Standby>,
     wake: Wake,
     sessions: Mailbox<SessionIntent>,
     imports: Mailbox<ImportIntent>,
@@ -307,11 +314,15 @@ impl Backend {
             engine_slots,
         } = config;
         let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+        let standby = Standby::new(factory, PLAY_ENGINE_IDLE);
+        let factory = standby.evicting();
         let inner = Arc::new(Inner {
             scheduler,
             engine_slots,
             runtime: runtime.handle().clone(),
             factory: factory.clone(),
+            play_factory: standby.reusing(),
+            standby,
             wake,
             sessions: Mailbox::new(Queue::Sessions, SESSION_CAPACITY),
             imports: Mailbox::new(Queue::Imports, IMPORT_CAPACITY),
@@ -413,6 +424,12 @@ impl BackendHandle {
             Command::ClearCache => inner.history.push(HistoryIntent::ClearCache),
             Command::ClearHistory => inner.history.push(HistoryIntent::ClearHistory),
             Command::StartProbe => self.start_probe(),
+            Command::PlayMove {
+                request,
+                opponent,
+                moves,
+            } => self.start_move(request, opponent, moves),
+            Command::PlayAid { request, positions } => self.start_aid(request, positions),
             Command::CancelPlay(request) => {
                 self.cancel_play(request);
                 Ok(())
@@ -422,11 +439,13 @@ impl BackendHandle {
                 path,
                 pgn,
                 review,
+                policy,
             } => inner.exports.push(ExportIntent::Start {
                 request_id,
                 path,
                 pgn,
                 review,
+                policy,
             }),
             Command::RecordPuzzle {
                 score,
@@ -443,6 +462,20 @@ impl BackendHandle {
                 inner.puzzle_updates.cancel(&());
                 Ok(())
             }
+            Command::PreviewAnnotations {
+                request_id,
+                pgn,
+                review,
+                policy,
+            } => inner.exports.push(ExportIntent::Preview {
+                request_id,
+                pgn,
+                review,
+                policy,
+            }),
+            Command::LoadLuauScript { request_id, path } => inner
+                .exports
+                .push(ExportIntent::LoadScript { request_id, path }),
             Command::CancelExport { request_id } => {
                 // Sinaliza já: uma exportação em execução confere o
                 // cancelamento antes de persistir. O intento enfileirado

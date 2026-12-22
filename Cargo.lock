@@ -542,6 +542,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bstr"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a680398c10c7bc0488067c4612226ea905a85f607134b69f3068d505d58c4214"
+dependencies = [
+ "memchr",
+ "serde_core",
+]
+
+[[package]]
 name = "btoi"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1136,6 +1146,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
+name = "either"
+version = "1.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
 name = "embed-resource"
 version = "3.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1171,7 +1187,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engineroom-application"
-version = "3.3.0"
+version = "3.4.1"
 dependencies = [
  "fixedbitset",
  "pgn-reader",
@@ -1183,13 +1199,14 @@ dependencies = [
 
 [[package]]
 name = "engineroom-backend"
-version = "3.3.0"
+version = "3.4.1"
 dependencies = [
  "csv",
  "engineroom-application",
  "engineroom-metrics",
  "engineroom-sqlite",
  "engineroom-uci",
+ "mlua",
  "pgn-reader",
  "reqwest 0.12.28",
  "serde",
@@ -1202,11 +1219,11 @@ dependencies = [
 
 [[package]]
 name = "engineroom-metrics"
-version = "3.3.0"
+version = "3.4.1"
 
 [[package]]
 name = "engineroom-rune"
-version = "3.3.0"
+version = "3.4.1"
 dependencies = [
  "blake3",
  "directories",
@@ -1236,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "engineroom-sqlite"
-version = "3.3.0"
+version = "3.4.1"
 dependencies = [
  "engineroom-application",
  "rusqlite",
@@ -1249,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "engineroom-uci"
-version = "3.3.0"
+version = "3.4.1"
 dependencies = [
  "blake3",
  "engineroom-application",
@@ -1260,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "engineroom-ui"
-version = "3.3.0"
+version = "3.4.1"
 dependencies = [
  "rune",
  "rune-kit",
@@ -2333,10 +2350,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "luau0-src"
+version = "0.24.1+luau748"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab2f621c6f730cd6bce953ba86144e1c3acd1e7b4f0032bfac14d31ea2c9fb34"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
+
+[[package]]
+name = "maybe-dangling"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59dbb09ed53f8e4f314e353dc6c1853ae5b4c480a668a422657804a544ea9f65"
 
 [[package]]
 name = "memchr"
@@ -2400,6 +2432,35 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mlua"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9d9ed6deb2d17dbd89b71140f7fb8c6a3e5d897cd1bbc82ffaec1658bed6983"
+dependencies = [
+ "bstr",
+ "either",
+ "libc",
+ "maybe-dangling",
+ "mlua-sys",
+ "num-traits",
+ "parking_lot",
+ "rustc-hash 2.1.4",
+]
+
+[[package]]
+name = "mlua-sys"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8db86de232224cf3909104dd1a2b46eaf94f0f31e137dd15f1ff185a1e54a31f"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "luau0-src",
+ "pkg-config",
 ]
 
 [[package]]

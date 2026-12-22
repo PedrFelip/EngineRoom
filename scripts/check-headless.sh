@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p artifacts
 python3 scripts/test-headless-report.py
+python3 scripts/test-training-check.py
 cargo build --locked
 binary="target/debug/engineroom-rune"
 # Debug builds report unkeyed sibling shifts on stderr; any one fails the check.
@@ -18,6 +19,42 @@ done
 run_app --scene puzzles --script scripts/puzzle-hints.json --at 1 --snap artifacts/hint.png --tree artifacts/hint.json --scale 1
 run_app --scene puzzles-home-new --script scripts/puzzle-keys.json --at 1.6 --snap artifacts/puzzle-keys.png --tree artifacts/puzzle-keys.json --scale 1
 run_app --scene puzzles --script scripts/puzzles.json --at 1 --tree artifacts/puzzles-solved.json --scale 1
+# Find the Best Move: every phase at both sizes.
+for scene in training training-evaluating training-feedback training-feedback-miss training-feedback-close training-revealed training-summary training-identity training-empty; do
+  for size in 720x560 1440x1080; do
+    run_app --scene "$scene" --size "$size" --snap "artifacts/$scene-$size.png" --tree "artifacts/$scene-$size.json" --scale 1
+  done
+done
+# Review -> Worksheet preview swap: no review surface may crossfade in.
+for checkpoint in 0.3 0.45 0.55 0.7 0.9 1.3 2.0; do
+  run_app --scene summary --size 1440x1080 --script scripts/preview-transition.json --at "$checkpoint" --snap "artifacts/preview-transition-$checkpoint.png" --tree "artifacts/preview-transition-$checkpoint.json" --scale 1
+done
+python3 scripts/check-preview-transition.py
+# Entry -> reveal -> next -> exit. Checkpoints land inside each finite
+# transition and after it settles, so the piece is seen interpolating.
+for checkpoint in 0.75 0.95 1.0 1.35 1.9 2.0 2.2 2.75 2.95 3.0 3.35 4.0; do
+  run_app --scene training-ready --size 1440x1080 --script scripts/training.json --at "$checkpoint" --snap "artifacts/training-interaction-$checkpoint.png" --tree "artifacts/training-interaction-$checkpoint.json" --scale 1
+done
+# The same flow from the compact Lances panel at the 720x560 minimum.
+for checkpoint in 0.7 0.95 1.0 1.3 1.7 1.9 2.0 2.2 2.75 3.0 3.2 4.0; do
+  run_app --scene training-ready --size 720x560 --script scripts/training-compact.json --at "$checkpoint" --snap "artifacts/training-compact-interaction-$checkpoint.png" --tree "artifacts/training-compact-interaction-$checkpoint.json" --scale 1
+done
+# Right pane toggle, resize and preservation while training.
+for checkpoint in 2.05 3.1 3.5 4.1 4.8; do
+  run_app --scene training-ready --size 1440x1080 --script scripts/training-sidebar.json --at "$checkpoint" --snap "artifacts/training-sidebar-$checkpoint.png" --tree "artifacts/training-sidebar-$checkpoint.json" --scale 1
+done
+for checkpoint in 2.0 2.6 3.2 4.2; do
+  run_app --scene training-ready --size 720x560 --script scripts/training-sidebar-compact.json --at "$checkpoint" --snap "artifacts/training-sidebar-compact-$checkpoint.png" --tree "artifacts/training-sidebar-compact-$checkpoint.json" --scale 1
+done
+python3 scripts/check-training-sidebar.py
+# Inline Luau annotation preview: every state at both sizes.
+for scene in preview-coach preview-worksheet preview-loading preview-error preview-empty preview-exporting preview-export-error; do
+  for size in 720x560 1440x1080; do
+    run_app --scene "$scene" --size "$size" --snap "artifacts/$scene-$size.png" --tree "artifacts/$scene-$size.json" --scale 1
+  done
+done
+python3 scripts/check-preview.py
+python3 scripts/check-training.py
 run_app --scene review --script scripts/review.json --at 3.8 --snap artifacts/interaction.png --tree artifacts/interaction.json --scale 1
 run_app --script scripts/settings.json --at 4 --snap artifacts/settings-interaction.png --tree artifacts/settings-interaction.json --scale 1
 run_app --script scripts/import.json --at 3.8 --snap artifacts/import.png --tree artifacts/import.json --scale 1

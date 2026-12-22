@@ -10,6 +10,13 @@ use super::State;
 use crate::bridge::{BackendError, BackendEvent, BridgeLifecycle, DataEvent};
 use engineroom_backend::review::types::Envelope;
 
+fn play_message(error: BackendError) -> String {
+    match error {
+        BackendError::Review(error) => error.message,
+        other => other.to_string(),
+    }
+}
+
 /// Events of one poll in the order they are applied.
 #[derive(Default)]
 pub(super) struct Routed {
@@ -65,6 +72,11 @@ impl State {
             .dialog
             .as_ref()
             .map_or_else(Vec::new, |dialog| dialog.drain());
+        let scripts = self
+            .export
+            .script_dialog
+            .as_ref()
+            .map_or_else(Vec::new, |dialog| dialog.drain());
         let routed = Routed::split(events);
         for event in routed.immediate {
             changed |= self.apply_immediate(event);
@@ -77,6 +89,10 @@ impl State {
             self.apply_export_pick(result);
             changed = true;
         }
+        for result in scripts {
+            self.apply_script_pick(result);
+            changed = true;
+        }
         // Each session event goes straight to the entry owning its session,
         // active or in the background, with no state swapping.
         for event in routed.lifecycle {
@@ -85,6 +101,7 @@ impl State {
         for envelope in routed.reviews {
             changed |= self.apply_review_envelope(envelope);
         }
+        self.sync_training_errors();
         self.sync_live();
         changed
     }
@@ -113,6 +130,14 @@ impl State {
                 self.export
                     .finish(request_id, result.map(|_| ()).map_err(message));
             }
+            DataEvent::AnnotationPreview { request_id, result } => {
+                self.export
+                    .preview_finished(request_id, result.map_err(message));
+            }
+            DataEvent::LuauScript { request_id, result } => {
+                self.export
+                    .script_loaded(request_id, result.map_err(message));
+            }
             DataEvent::Probe(result) => {
                 self.engine_probe = match result {
                     Ok(name) => crate::engine_probe::Status::Success(name),
@@ -120,10 +145,10 @@ impl State {
                 };
             }
             DataEvent::PlayAid(request, result) => {
-                self.receive_play_aid(request, result.map_err(message))
+                self.receive_play_aid(request, result.map_err(play_message))
             }
             DataEvent::PlayMove(request, result) => {
-                self.receive_play_move(request, result.map_err(message))
+                self.receive_play_move(request, result.map_err(play_message))
             }
             DataEvent::Deleted(id, result) => {
                 self.history.apply_deleted(id, result.map_err(message));
@@ -207,4 +232,19 @@ mod tests {
             event: engineroom_backend::review::types::Event::LiveStarted { fen: String::new() },
         }));
     }
+}
+
+#[test]
+fn play_errors_hide_operation_names_but_preserve_runtime_messages() {
+    use engineroom_backend::review::types::{ReviewError, ReviewErrorCode};
+    let error = ReviewError::new(
+        ReviewErrorCode::InvalidPayload,
+        "play.input",
+        "FEN inválida.",
+    );
+    assert_eq!(play_message(BackendError::Review(error)), "FEN inválida.");
+    assert_eq!(
+        play_message(BackendError::Closed),
+        BackendError::Closed.to_string()
+    );
 }

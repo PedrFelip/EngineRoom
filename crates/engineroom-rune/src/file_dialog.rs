@@ -100,6 +100,22 @@ impl FileDialog {
         })
     }
 
+    /// Starts a worker whose requests pick a local Luau annotation policy.
+    ///
+    /// # Errors
+    /// Returns an error if the worker thread cannot be started.
+    pub fn luau_script(wake: impl Fn() + Send + Sync + 'static) -> io::Result<Self> {
+        Self::with_picker(wake, || {
+            Box::pin(async {
+                Ok(rfd::AsyncFileDialog::new()
+                    .add_filter("Luau", &["luau"])
+                    .pick_file()
+                    .await
+                    .map(|file| file.path().to_owned()))
+            })
+        })
+    }
+
     fn with_picker(
         wake: impl Fn() + Send + Sync + 'static,
         picker: impl Fn() -> DialogFuture + Send + Sync + 'static,

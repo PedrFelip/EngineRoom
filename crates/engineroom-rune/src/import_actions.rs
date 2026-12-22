@@ -105,10 +105,22 @@ impl State {
         if let Some(game) = self.import.chess.games.get(index) {
             let players = [game.white.username.clone(), game.black.username.clone()];
             let pgn = game.pgn.clone();
+            let searched = self.import.chess.searched_username.clone();
             self.import.pgn.replace_text(pgn);
             self.cancel_chesscom();
             self.prepare();
             if self.page == Page::Configure {
+                // Verified provenance: this PGN came from a search for
+                // `searched`. Only a unique exact match to one PGN player
+                // identifies the user; otherwise the suggestion stays.
+                let data = self.data_mut();
+                let (white, black) = (data.game.white.clone(), data.game.black.clone());
+                crate::features::training::infer_chesscom_focus(
+                    &mut data.focus,
+                    &searched,
+                    &white,
+                    &black,
+                );
                 let key = crate::avatar::game_key(&self.import.pgn.text);
                 if let Some(avatars) = &mut self.avatars {
                     for (side, name) in players.iter().enumerate() {

@@ -4,6 +4,8 @@ pub mod history;
 pub mod home;
 pub mod icons;
 pub mod pieces;
+pub mod player;
+pub mod preview;
 pub mod review;
 pub mod review_analysis;
 pub mod review_feedback;
@@ -11,6 +13,7 @@ pub mod review_graph;
 pub mod review_summary;
 pub mod settings;
 pub mod shell;
+pub mod training;
 pub mod ui;
 
 pub mod play;

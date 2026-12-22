@@ -8,7 +8,7 @@
 //! [`ImportError`](crate::imports::ImportError)) until the host presents
 //! them; `Display` renders the user-facing Portuguese message.
 use crate::{
-    export::ExportError,
+    export::{ExportError, ExportPolicy, luau::Annotated},
     imports,
     review::types::{Envelope, LiveRequest, LiveSettings, ReviewConfig, ReviewError, ReviewResult},
 };
@@ -59,6 +59,18 @@ pub enum Command {
     ClearHistory,
     /// Starts the engine probe unless one is already running.
     StartProbe,
+    /// Plays from the initial board with the full move history. Moves and aids
+    /// share one request ID space. Duplicate in-flight IDs are ignored.
+    PlayMove {
+        request: u64,
+        opponent: crate::play::Opponent,
+        moves: Vec<shakmaty::Move>,
+    },
+    /// Scores the requested plies from White's perspective.
+    PlayAid {
+        request: u64,
+        positions: Vec<(usize, crate::play::AidPosition)>,
+    },
     /// Cancels the play job registered under this request ID.
     CancelPlay(u64),
     /// Generates the annotated PGN of `review` and writes it to `path` on
@@ -72,7 +84,24 @@ pub enum Command {
         path: PathBuf,
         pgn: String,
         review: Box<ReviewResult>,
+        /// Annotation policy; Luau policies run sandboxed on the export queue.
+        policy: ExportPolicy,
     },
+    /// Runs a Luau annotation policy in memory for a preview, on the export
+    /// queue and never writing a file; answered by
+    /// [`DataEvent::AnnotationPreview`]. A preview still queued when a newer
+    /// one arrives is superseded and gets no answer, so hosts keep only the
+    /// latest `request_id`. The standard policy has no preview.
+    PreviewAnnotations {
+        request_id: u64,
+        pgn: String,
+        review: Box<ReviewResult>,
+        policy: ExportPolicy,
+    },
+    /// Reads a user `.luau` policy (at most
+    /// [`MAX_SCRIPT_BYTES`](crate::export::luau::MAX_SCRIPT_BYTES)) on the
+    /// export queue; answered by [`DataEvent::LuauScript`].
+    LoadLuauScript { request_id: u64, path: PathBuf },
     /// Cancels the export registered under this request ID: a queued export
     /// is discarded (and acknowledged as [`BackendError::Cancelled`])
     /// without writing its file, and a running one is stopped before its
@@ -184,6 +213,16 @@ pub enum DataEvent {
         request_id: u64,
         result: Result<PathBuf, BackendError>,
     },
+    /// Outcome of [`Command::LoadLuauScript`]: the script source.
+    LuauScript {
+        request_id: u64,
+        result: Result<String, BackendError>,
+    },
+    /// Outcome of [`Command::PreviewAnnotations`].
+    AnnotationPreview {
+        request_id: u64,
+        result: Result<Box<Annotated>, BackendError>,
+    },
     Storage(Result<StorageStats, BackendError>),
     /// Outcome of a clear; `true` for history, `false` for the cache.
     Cleared(Result<(), BackendError>, bool),
@@ -289,8 +328,6 @@ pub enum BackendError {
     Review(ReviewError),
     /// The file could not be read.
     File(String),
-    /// Failure reported by a host-supplied job (for example, play jobs).
-    Job(String),
     /// The puzzle library or progress could not be read, saved or replaced.
     Puzzle(String),
     /// A PGN export failed while generating or writing the file.
@@ -311,9 +348,7 @@ impl std::fmt::Display for BackendError {
             Self::Unavailable(Service::Puzzles) => f.write_str("Puzzles indisponíveis"),
             Self::SessionExists => f.write_str("Uma sessão com este identificador já está aberta."),
             Self::Review(error) => error.fmt(f),
-            Self::File(message) | Self::Job(message) | Self::Puzzle(message) => {
-                f.write_str(message)
-            }
+            Self::File(message) | Self::Puzzle(message) => f.write_str(message),
             Self::Export(error) => error.fmt(f),
             Self::Cancelled => f.write_str("Operação cancelada."),
             Self::TaskFailed(kind) => {

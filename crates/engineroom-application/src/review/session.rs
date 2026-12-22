@@ -145,6 +145,9 @@ impl ReviewSessions {
         settings: LiveSettings,
     ) -> Result<()> {
         validation::validate_live(&settings)?;
+        if !request.search_moves.is_empty() {
+            super::engine::comparison_multipv(&request.search_moves)?;
+        }
         update(
             self.get(session_id, owner)?.as_ref(),
             request_id,
