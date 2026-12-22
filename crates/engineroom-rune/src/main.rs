@@ -747,9 +747,10 @@ fn spec() -> AppSpec<State> {
                 return changed;
             }
             let changed = changed
-                | s.puzzles.poll(s.page == Page::Puzzles, tx)
+                | s.connect_puzzles()
                 | s.tick(now)
                 | s.poll_bridge()
+                | s.puzzles.poll(s.page == Page::Puzzles, tx)
                 | s.updater.poll(tx);
             let training = s.page == Page::Puzzles && s.puzzles.training();
             let motion = &mut s.puzzles.round.motion;

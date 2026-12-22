@@ -16,7 +16,7 @@
 //!   terminal `Completed` / fatal `Error`) is always delivered, and
 //!   envelopes are only removed or appended, so sequence numbers stay
 //!   increasing.
-use super::api::{BackendError, BackendEvent, DataEvent, Lifecycle, Queue};
+use super::api::{BackendError, BackendEvent, DataEvent, Lifecycle, PuzzleEvent, Queue};
 use crate::{
     imports,
     review::types::{Envelope, Event},
@@ -176,6 +176,11 @@ impl<T: Intent> Mailbox<T> {
         self.notify.notify_one();
     }
 
+    /// Whether shutdown began. Admitted intents may still be queued.
+    pub(crate) fn is_closed(&self) -> bool {
+        lock(&self.state).closed
+    }
+
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         lock(&self.state).items.len()
@@ -246,7 +251,17 @@ impl Outbox {
         lock(&self.state).imports.push_back(event);
     }
     pub(crate) fn push_data(&self, event: DataEvent) {
-        lock(&self.state).data.push_back(event);
+        let data = &mut lock(&self.state).data;
+        // Only the latest import progress matters to a slow host.
+        if let (
+            Some(DataEvent::Puzzle(PuzzleEvent::UpdateProgress(queued))),
+            DataEvent::Puzzle(PuzzleEvent::UpdateProgress(newest)),
+        ) = (data.back_mut(), &event)
+        {
+            *queued = *newest;
+            return;
+        }
+        data.push_back(event);
     }
     pub(crate) fn push_file(&self, result: Result<String, BackendError>) {
         lock(&self.state).files.push_back(result);

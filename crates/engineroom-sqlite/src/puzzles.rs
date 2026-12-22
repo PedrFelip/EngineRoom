@@ -1,5 +1,8 @@
 //! Build a disposable database alongside the live one. Only publish a closed file.
-use engineroom_application::puzzles::{History, Progress, Puzzle, Recent, Score, daily_target};
+use engineroom_application::puzzles::{
+    Attempt, DEFAULT_GOAL, Daily, History, Overview, PAGE_SIZE, Puzzle, Recent, Score, StoreResult,
+    daily_target,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
     fs::File,
@@ -7,7 +10,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+type Result<T> = StoreResult<T>;
 
 fn open(path: &Path) -> Result<Connection> {
     Ok(Connection::open_with_flags(
@@ -141,16 +144,6 @@ pub fn next(path: &Path, rating: i32, recent: &Recent) -> Result<Puzzle> {
         .ok_or_else(|| "Não foi possível ler uma solução válida".into())
 }
 
-#[derive(Clone)]
-pub struct Attempt {
-    pub id: String,
-    pub difficulty: i32,
-    pub outcome: String,
-    pub seconds: u64,
-    pub delta: i32,
-    pub xp: i64,
-    pub date: String,
-}
 fn profile(dir: &Path) -> Result<Connection> {
     let db = Connection::open(dir.join("puzzle-progress.sqlite3"))?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS profile(id INTEGER PRIMARY KEY,rating INTEGER,xp INTEGER,tries INTEGER);
@@ -182,27 +175,6 @@ pub fn record(dir: &Path, s: Score, a: &Attempt, daily: Option<i64>) -> Result<(
     Ok(())
 }
 
-#[derive(Clone)]
-pub struct Daily {
-    pub puzzle: Puzzle,
-    /// Outcome and seconds of the first attempt.
-    pub result: Option<(String, u64)>,
-}
-#[derive(Clone)]
-pub struct Overview {
-    pub today: i64,
-    /// `today` as day and month, for display.
-    pub date: String,
-    /// Unix time when `today` ends in the local time zone.
-    pub until: i64,
-    pub goal: u32,
-    pub progress: Progress,
-    /// Pass it to the next [`overview`], which then reads only newer attempts.
-    pub history: History,
-    pub daily: Option<Daily>,
-}
-
-pub const DEFAULT_GOAL: u32 = 10;
 pub fn set_goal(dir: &Path, solves: u32) -> Result<()> {
     profile(dir)?.execute("INSERT OR REPLACE INTO goal VALUES (1,?)", [solves])?;
     Ok(())
@@ -308,7 +280,6 @@ fn daily(db: &Connection, library: &Path, today: i64) -> Result<Option<Daily>> {
     Ok(row.parse().map(|puzzle| Daily { puzzle, result }))
 }
 
-pub const PAGE_SIZE: usize = 20;
 pub fn history(dir: &Path, page: usize) -> Result<Vec<Attempt>> {
     let db = profile(dir)?;
     let mut stmt=db.prepare("SELECT puzzle,difficulty,outcome,seconds,delta,xp,strftime('%d/%m/%Y %H:%M',played,'unixepoch','localtime') FROM attempts ORDER BY seq DESC LIMIT ? OFFSET ?")?;

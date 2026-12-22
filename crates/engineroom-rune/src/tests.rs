@@ -1,6 +1,6 @@
 use super::*;
 use rune::{Env, Runtime};
-fn runtime() -> Runtime<State> {
+pub(crate) fn runtime() -> Runtime<State> {
     let mut rt = rune::App::new(spec()).headless_runtime(
         (1220.0, 900.0),
         Env {

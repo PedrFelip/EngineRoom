@@ -8,5 +8,7 @@ pub mod db;
 pub mod export;
 pub mod host;
 pub mod imports;
+/// Puzzle domain: positions, score, progress and the store port.
+pub use engineroom_application::puzzles;
 pub mod review;
 pub mod runtime;

@@ -4,7 +4,7 @@ use crate::{
     puzzles::{GOALS, Mode, Screen, Training, signed},
     state::{FrameAnalysis, State},
 };
-use engineroom_backend::host::puzzles::Level;
+use engineroom_backend::puzzles::Level;
 use rune::{Color, El, col, el, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl};
 use shakmaty::Role;
@@ -834,7 +834,7 @@ fn theme(tag: &str) -> Option<&'static str> {
 }
 
 fn history(s: &State, k: &Kit, layout: Layout) -> El {
-    use engineroom_backend::host::puzzles::PAGE_SIZE;
+    use engineroom_backend::puzzles::PAGE_SIZE;
     let t = &s.puzzles;
     let back = back_button(k);
     let mut body = col()

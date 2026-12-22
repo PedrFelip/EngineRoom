@@ -1678,3 +1678,5 @@ fn export_panic_publishes_a_single_task_failed() {
     }
     assert!(!path.exists());
 }
+
+mod puzzles;

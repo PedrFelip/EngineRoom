@@ -58,8 +58,10 @@ ao sair da página.
   versões durante a atualização.
 
 A biblioteca (`puzzles.sqlite3`) e o progresso (`puzzle-progress.sqlite3`)
-ficam separados no diretório de dados. O primeiro lance do CSV é do adversário.
-A sessão usa as respostas gravadas e aceita qualquer mate imediato.
+ficam separados no diretório de dados. O backend acessa os dois em uma fila
+própria e termina de salvar as tentativas pendentes ao fechar o aplicativo.
+O primeiro lance do CSV é do adversário. A sessão usa as respostas gravadas e
+aceita qualquer mate imediato.
 
 ## Executar
 

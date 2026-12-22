@@ -1,19 +1,72 @@
-//! Blocking operations for the dedicated desktop puzzle workers.
-pub use super::puzzle_store::{
-    Attempt, DEFAULT_GOAL, Daily, Overview, PAGE_SIZE, Result, history, metadata, next, overview,
-    progress, record, set_goal,
+//! Puzzle store of the desktop host: the SQLite files in the data directory
+//! plus the downloads and imports that build a new library.
+use super::puzzle_store::{self, metadata};
+use engineroom_application::puzzles::{
+    Attempt, History, Loaded, Overview, Puzzle, PuzzleStore, Recent, Score, StoreResult as Result,
+    UpdateSource,
 };
-pub use engineroom_application::puzzles::{History, Level, Progress, Puzzle, Recent, Score};
 use std::{
     io::Read,
-    path::Path,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
-pub fn update(
+/// `puzzles.sqlite3` (library) and `puzzle-progress.sqlite3` (profile) in
+/// one directory.
+pub(super) struct PuzzleFiles {
+    dir: PathBuf,
+    library: PathBuf,
+}
+impl PuzzleFiles {
+    pub(super) fn new(dir: PathBuf) -> Self {
+        let library = dir.join("puzzles.sqlite3");
+        Self { dir, library }
+    }
+}
+impl PuzzleStore for PuzzleFiles {
+    fn load(&self) -> Result<Loaded> {
+        let (total, starter) = initialize(&self.library)?;
+        let (score, recent) = puzzle_store::progress(&self.dir)?;
+        Ok(Loaded {
+            total,
+            starter,
+            score,
+            recent,
+        })
+    }
+    fn next(&self, rating: i32, recent: &Recent) -> Result<Puzzle> {
+        puzzle_store::next(&self.library, rating, recent)
+    }
+    fn overview(&self, history: History) -> Result<Overview> {
+        puzzle_store::overview(&self.library, &self.dir, history)
+    }
+    fn history(&self, page: usize) -> Result<Vec<Attempt>> {
+        puzzle_store::history(&self.dir, page)
+    }
+    fn record(&self, score: Score, attempt: &Attempt, daily: Option<i64>) -> Result<()> {
+        puzzle_store::record(&self.dir, score, attempt, daily)
+    }
+    fn set_goal(&self, solves: u32) -> Result<()> {
+        puzzle_store::set_goal(&self.dir, solves)
+    }
+    fn update(
+        &self,
+        source: &UpdateSource,
+        progress: &dyn Fn(usize),
+        cancel: &AtomicBool,
+    ) -> Result<Option<usize>> {
+        match source {
+            UpdateSource::Starter => refresh(&self.library, progress, cancel),
+            UpdateSource::Lichess => update(&self.library, None, progress, cancel),
+            UpdateSource::File(file) => update(&self.library, Some(file), progress, cancel),
+        }
+    }
+}
+
+fn update(
     path: &Path,
     source: Option<&Path>,
-    count: &AtomicUsize,
+    progress: &dyn Fn(usize),
     cancel: &AtomicBool,
 ) -> Result<Option<usize>> {
     let mut etag = String::new();
@@ -37,7 +90,7 @@ pub fn update(
         etag = tag;
         Box::new(zstd::Decoder::new(response)?)
     };
-    prepare(path, &etag, input, count, cancel).map(Some)
+    prepare(path, &etag, input, progress, cancel).map(Some)
 }
 
 const PREFIX: &str = "starter-v2:";
@@ -45,7 +98,7 @@ const STARTER: &str = r#"starter-v2:"6b0f3441-128994a6""#;
 const SIZE: usize = 100_000;
 
 /// Check only the packaged selection. User imports and full libraries are opt-in.
-pub fn refresh(path: &Path, count: &AtomicUsize, cancel: &AtomicBool) -> Result<Option<usize>> {
+fn refresh(path: &Path, progress: &dyn Fn(usize), cancel: &AtomicBool) -> Result<Option<usize>> {
     let (_, tag) = metadata(path)?;
     let Some(old) = tag.strip_prefix(PREFIX) else {
         return Ok(None);
@@ -69,7 +122,7 @@ pub fn refresh(path: &Path, count: &AtomicUsize, cancel: &AtomicBool) -> Result<
             path,
             &format!("{PREFIX}{new}"),
             zstd::Decoder::new(response.take(32 * 1024 * 1024))?,
-            count,
+            progress,
             cancel,
         )?)
     } else {
@@ -78,7 +131,7 @@ pub fn refresh(path: &Path, count: &AtomicUsize, cancel: &AtomicBool) -> Result<
     std::fs::write(stamp, [])?;
     Ok(result)
 }
-pub fn initialize(path: &Path) -> Result<(usize, bool)> {
+fn initialize(path: &Path) -> Result<(usize, bool)> {
     let (total, tag) = metadata(path)?;
     if total > 0 && tag != "starter-v1" {
         return Ok((total, tag.starts_with(PREFIX)));
@@ -87,7 +140,7 @@ pub fn initialize(path: &Path) -> Result<(usize, bool)> {
         path,
         STARTER,
         zstd::Decoder::new(include_bytes!("starter.csv.zst").as_slice())?,
-        &AtomicUsize::new(0),
+        &|_| {},
         &AtomicBool::new(false),
     )?;
     Ok((total, true))
@@ -97,7 +150,7 @@ fn prepare(
     path: &Path,
     etag: &str,
     input: impl Read,
-    count: &AtomicUsize,
+    progress: &dyn Fn(usize),
     cancel: &AtomicBool,
 ) -> Result<usize> {
     let mut csv = csv::Reader::from_reader(input.take(4_000_000_001));
@@ -158,7 +211,7 @@ fn prepare(
                     break;
                 }
                 if n % 4096 == 0 {
-                    count.store(n, Ordering::Relaxed)
+                    progress(n)
                 }
             }
             if pack && n != SIZE {
@@ -167,7 +220,7 @@ fn prepare(
             if csv.position().byte() >= 4_000_000_000 {
                 return Err("Base excede 4 GB".into());
             }
-            count.store(n, Ordering::Relaxed);
+            progress(n);
             Ok(n)
         },
         cancel,
@@ -176,13 +229,13 @@ fn prepare(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{puzzle_store::next, *};
     #[test]
     #[ignore = "downloads a fresh selection from Lichess"]
     fn refresh_live_pack() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db");
-        let count = AtomicUsize::new(0);
+        let count = |_| {};
         let stop = AtomicBool::new(false);
         prepare(
             &path,
@@ -208,14 +261,7 @@ mod tests {
         );
         let file = dir.path().join("local.csv.zst");
         let csv = "PuzzleId,FEN,Moves,Rating,Themes,NewColumn\n0000D,5rk1/1p3ppp/pq3b2/8/8/1P1Q1N2/P4PPP/3R2K1 w - - 2 27,d3d6 f8d8 d6d8 f6d8,1460,advantage,extra\n";
-        let import = |stop| {
-            update(
-                &db,
-                Some(&file),
-                &AtomicUsize::new(0),
-                &AtomicBool::new(stop),
-            )
-        };
+        let import = |stop| update(&db, Some(&file), &|_| {}, &AtomicBool::new(stop));
         std::fs::write(&file, zstd::encode_all(csv.as_bytes(), 1).unwrap()).unwrap();
         assert_eq!(import(false).unwrap(), Some(1));
         assert_eq!(initialize(&db).unwrap(), (1, false));
@@ -234,7 +280,7 @@ mod tests {
     fn full_import() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("db");
-        let run = || update(&db, None, &AtomicUsize::new(0), &AtomicBool::new(false));
+        let run = || update(&db, None, &|_| {}, &AtomicBool::new(false));
         assert!(run().unwrap().unwrap() > 1_000_000);
         assert!(run().unwrap().is_none());
         assert!(next(&db, 1500, &Recent::default()).is_ok());

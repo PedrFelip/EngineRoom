@@ -1,7 +1,8 @@
 //! A Lichess line starts with the opponent's last move.
 use shakmaty::{CastlingMode, Chess, Move, Position, fen::Fen, uci::UciMove};
+use std::{path::PathBuf, sync::atomic::AtomicBool};
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Puzzle {
     pub id: String,
     pub rating: i32,
@@ -196,9 +197,120 @@ impl History {
     }
 }
 
-/// The last 100 puzzles as a flat ring of packed ids. It is `Copy`, so workers
-/// receive it without allocating.
-#[derive(Clone, Copy)]
+/// One recorded attempt, as listed in the history.
+#[derive(Clone, Debug)]
+pub struct Attempt {
+    pub id: String,
+    pub difficulty: i32,
+    pub outcome: String,
+    pub seconds: u64,
+    pub delta: i32,
+    pub xp: i64,
+    pub date: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Daily {
+    pub puzzle: Puzzle,
+    /// Outcome and seconds of the first attempt.
+    pub result: Option<(String, u64)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Overview {
+    pub today: i64,
+    /// `today` as day and month, for display.
+    pub date: String,
+    /// Unix time when `today` ends in the local time zone.
+    pub until: i64,
+    pub goal: u32,
+    pub progress: Progress,
+    /// Pass it to the next [`PuzzleStore::overview`], which then reads only
+    /// newer attempts.
+    pub history: History,
+    pub daily: Option<Daily>,
+}
+
+pub const DEFAULT_GOAL: u32 = 10;
+/// Attempts shown per history page. The store returns one more when there
+/// is a next page.
+pub const PAGE_SIZE: usize = 20;
+
+/// What a training session starts from.
+#[derive(Clone, Debug)]
+pub struct Loaded {
+    pub total: usize,
+    /// The library is the packaged selection, not a full or custom one.
+    pub starter: bool,
+    pub score: Score,
+    pub recent: Recent,
+}
+
+/// Where a new library comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateSource {
+    /// Refreshes the packaged selection, at most once a day.
+    Starter,
+    /// The complete Lichess database.
+    Lichess,
+    /// A CSV file, optionally compressed with Zstandard.
+    File(PathBuf),
+}
+
+pub type StoreResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Puzzle library and progress. Every method blocks on disk or network, so
+/// the runtime calls it outside the async workers.
+///
+/// [`Self::update`] may run at the same time as the other methods: it
+/// publishes a finished library atomically, and readers keep the old one
+/// until then.
+pub trait PuzzleStore: Send + Sync {
+    /// Prepares the packaged library on first use and reads the profile.
+    ///
+    /// # Errors
+    /// Returns an error if the library cannot be built or the profile read.
+    fn load(&self) -> StoreResult<Loaded>;
+    /// Picks a puzzle near `rating` that is not in `recent`.
+    ///
+    /// # Errors
+    /// Returns an error if the library has no playable puzzle.
+    fn next(&self, rating: i32, recent: &Recent) -> StoreResult<Puzzle>;
+    /// Reads the day, the goal and the progress since `history`.
+    ///
+    /// # Errors
+    /// Returns an error if the profile or the library cannot be read.
+    fn overview(&self, history: History) -> StoreResult<Overview>;
+    /// One page of attempts, newest first.
+    ///
+    /// # Errors
+    /// Returns an error if the profile cannot be read.
+    fn history(&self, page: usize) -> StoreResult<Vec<Attempt>>;
+    /// Saves the score and the attempt together. `daily` marks the puzzle of
+    /// that day.
+    ///
+    /// # Errors
+    /// Returns an error if nothing was saved.
+    fn record(&self, score: Score, attempt: &Attempt, daily: Option<i64>) -> StoreResult<()>;
+    /// # Errors
+    /// Returns an error if the goal was not saved.
+    fn set_goal(&self, solves: u32) -> StoreResult<()>;
+    /// Replaces the library and returns its size, or `None` when it is
+    /// already current. `progress` receives the validated puzzles so far.
+    ///
+    /// # Errors
+    /// Returns an error if `cancel` was set or the source is not usable. The
+    /// previous library is then intact.
+    fn update(
+        &self,
+        source: &UpdateSource,
+        progress: &dyn Fn(usize),
+        cancel: &AtomicBool,
+    ) -> StoreResult<Option<usize>>;
+}
+
+/// The last 100 puzzles as a flat ring of packed ids.
+#[derive(Clone, Copy, Debug)]
 pub struct Recent {
     ids: [u64; Self::SIZE],
     /// Ids ever pushed. The next slot is `count % SIZE`.

@@ -92,6 +92,7 @@ impl State {
     fn apply_immediate(&mut self, event: Immediate) -> bool {
         match event {
             Immediate::Import(event) => self.apply_import_event(event),
+            Immediate::Data(DataEvent::Puzzle(event)) => self.apply_puzzle_event(event),
             Immediate::Data(event) => {
                 self.apply_data_event(event);
                 true
@@ -137,6 +138,9 @@ impl State {
             }
             DataEvent::Game(result, reanalyze, request_id) => {
                 self.apply_history_load(request_id, result.map_err(message), reanalyze);
+            }
+            DataEvent::Puzzle(event) => {
+                self.apply_puzzle_event(event);
             }
         }
     }

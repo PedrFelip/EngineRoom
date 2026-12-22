@@ -2,6 +2,7 @@
 
 pub mod adapters;
 pub mod options;
+mod puzzles;
 pub mod resources;
 
 use std::{fmt, path::PathBuf, sync::Arc};
@@ -74,6 +75,7 @@ pub fn compose(options: HostOptions, wake: Wake) -> Result<Backend, HostError> {
     config.scheduler = options.scheduler;
     config.resources = resources::detect_resources();
     config.history = Some(history);
+    config.puzzles = Some(Arc::new(puzzles::PuzzleFiles::new(options.data_dir)));
     config.engine_slots = options.engine_slots;
     Backend::new(config).map_err(HostError::Runtime)
 }
@@ -111,4 +113,3 @@ mod tests {
         panic!("storage query did not complete");
     }
 }
-pub mod puzzles;

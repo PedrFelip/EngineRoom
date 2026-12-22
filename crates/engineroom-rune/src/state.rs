@@ -141,6 +141,8 @@ mod session_state;
 
 #[path = "event_routing.rs"]
 mod event_routing;
+#[path = "puzzle_actions.rs"]
+mod puzzle_actions;
 
 #[path = "session_transitions.rs"]
 mod session_transitions;

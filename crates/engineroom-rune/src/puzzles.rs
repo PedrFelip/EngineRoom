@@ -1,43 +1,39 @@
-//! State and effects for a local training session. Import and play run independently.
-use crate::audio::Sound;
-use engineroom_backend::host::puzzles::{
-    self, Daily, History, Level, Overview, Progress, Puzzle, Recent, Result, Score,
+//! State of a training session.
+//!
+//! Disk and network work belongs to the backend: this module sends typed
+//! commands and queries through its [`BackendHandle`] and applies the
+//! [`PuzzleEvent`]s that come back. It never touches a file or a thread.
+use crate::{audio::Sound, file_dialog::FileDialog};
+use engineroom_backend::{
+    puzzles::{
+        self, Daily, History, Level, Loaded, Overview, Progress, Puzzle, Recent, Score,
+        UpdateSource,
+    },
+    runtime::{BackendError, BackendHandle, Command, PuzzleEvent, Query, Service},
 };
 use shakmaty::{Position, Role, Square};
-use std::{
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
-    thread::{self, JoinHandle},
-    time::{Duration, Instant, SystemTime},
-};
+use std::time::{Duration, Instant, SystemTime};
 
-type Loaded = ((usize, bool), (Score, Recent));
 /// Wakes the page when a new day may have started.
 const NEW_DAY: rune::WakeKey = rune::WakeKey::new(0x7075_7a7a);
 pub const GOALS: [u32; 4] = [5, 10, 20, 30];
-type Job<T> = Option<JoinHandle<Result<T>>>;
-fn database() -> Result<PathBuf> {
-    let dir = crate::desktop_paths::data_dir()?;
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir.join("puzzles.sqlite3"))
-}
 fn unix_time() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
 }
-fn joined<T>(job: JoinHandle<Result<T>>) -> Result<T> {
-    job.join()
-        .unwrap_or_else(|_| Err("Falha na tarefa de puzzles".into()))
-}
-fn finished<T>(job: &mut Job<T>) -> Option<Result<T>> {
-    if !job.as_ref()?.is_finished() {
-        return None;
-    }
-    job.take().map(joined)
+
+/// Replacement of the library, from the file selection to the last event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Import {
+    Picking,
+    /// `automatic` is the silent refresh of the packaged selection.
+    Running {
+        automatic: bool,
+    },
+    Cancelling {
+        automatic: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -163,12 +159,12 @@ pub struct Training {
     /// The round of the other mode.
     parked: Round,
     pub overview: Option<Overview>,
-    overview_job: Job<Overview>,
-    /// Something changed while `overview_job` was reading.
+    reading_overview: bool,
+    /// Something changed after the overview was requested.
     stale: bool,
     pub page: usize,
     pub history: Vec<puzzles::Attempt>,
-    history_job: Job<Vec<puzzles::Attempt>>,
+    reading_history: bool,
     pub auto_next: bool,
     advance: Option<Instant>,
     pub attempts: u32,
@@ -185,14 +181,16 @@ pub struct Training {
     pub fetch_error: Option<String>,
     pub history_error: Option<String>,
     pub focus: Option<Focus>,
-    initialized: bool,
-    load: Job<Loaded>,
-    fetch: Job<Puzzle>,
-    automatic: bool,
-    save: Job<()>,
-    import: Job<Option<usize>>,
-    count: Arc<AtomicUsize>,
-    stop: Arc<AtomicBool>,
+    /// Set once, when the page is first shown.
+    backend: Option<BackendHandle>,
+    wake: Option<rune::Waker>,
+    started: bool,
+    loading: bool,
+    fetching: bool,
+    /// Writes not acknowledged yet.
+    saving: usize,
+    import: Option<Import>,
+    dialog: Option<FileDialog>,
 }
 impl Training {
     pub fn training(&self) -> bool {
@@ -324,30 +322,68 @@ impl Training {
         }
         true
     }
-    /// Queues a write after any pending one, so the last score always wins.
-    fn store(&mut self, work: impl FnOnce(&Path) -> Result<()> + Send + 'static) {
+    pub fn started(&self) -> bool {
+        self.started
+    }
+    /// Connects the session to the backend and loads the library.
+    pub fn start(&mut self, backend: BackendHandle, wake: Option<rune::Waker>) {
+        self.started = true;
+        self.backend = Some(backend);
+        self.wake = wake;
+        self.status.clear();
+        self.load();
+    }
+    /// There is no backend yet. Returns whether the message changed.
+    pub fn unavailable(&mut self, error: &str) -> bool {
+        let changed = self.status != error;
+        if changed {
+            self.status = error.into();
+        }
+        changed
+    }
+    fn send(&self, command: Command) -> Result<(), BackendError> {
+        self.backend
+            .as_ref()
+            .ok_or(BackendError::Unavailable(Service::Puzzles))?
+            .send(command)
+    }
+    fn query(&self, query: Query) -> Result<(), BackendError> {
+        self.backend
+            .as_ref()
+            .ok_or(BackendError::Unavailable(Service::Puzzles))?
+            .query(query)
+    }
+    fn load(&mut self) {
+        match self.query(Query::LoadPuzzles) {
+            Ok(()) => self.loading = true,
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+    /// The backend saves in submission order, so the last score always wins.
+    fn store(&mut self, command: Command) {
         if self.fixture {
             return;
         }
-        let before = self.save.take();
-        self.save = Some(thread::spawn(move || {
-            let before = before.map_or(Ok(()), joined);
-            work(database()?.parent().unwrap())?;
-            before
-        }));
+        match self.send(command) {
+            Ok(()) => self.saving += 1,
+            Err(e) => self.save_failed(&e),
+        }
+    }
+    fn save_failed(&mut self, error: &BackendError) {
+        self.status = format!("Erro ao salvar progresso: {error}");
     }
     pub fn set_goal(&mut self, solves: u32) {
         let Some(o) = &mut self.overview else { return };
         o.goal = solves;
         // Drop a reading that started with the previous goal.
         self.stale = true;
-        self.store(move |dir| puzzles::set_goal(dir, solves));
+        self.store(Command::SetPuzzleGoal(solves));
     }
     fn refresh(&mut self) {
         if self.fixture {
             return;
         }
-        if self.overview_job.is_some() {
+        if self.reading_overview {
             self.stale = true;
             return;
         }
@@ -356,10 +392,16 @@ impl Training {
             .overview
             .as_ref()
             .map_or_else(History::default, |o| o.history);
-        self.overview_job = Some(thread::spawn(move || {
-            let library = database()?;
-            puzzles::overview(&library, library.parent().unwrap(), history)
-        }));
+        match self.query(Query::PuzzleOverview(history)) {
+            Ok(()) => self.reading_overview = true,
+            Err(e) => self.overview_failed(&e),
+        }
+    }
+    fn overview_failed(&mut self, error: &BackendError) {
+        self.status = format!("Erro ao ler progresso: {error}");
+        if let Some(o) = &mut self.overview {
+            o.until = unix_time() + 60;
+        }
     }
     fn receive(&mut self, new: Overview) {
         if self.overview.as_ref().is_some_and(|old| {
@@ -379,7 +421,7 @@ impl Training {
         self.round.notice.push_str(text);
     }
     pub fn show_history(&mut self, page: usize) {
-        if self.history_job.is_some() || self.save.is_some() {
+        if self.loading_history() {
             return;
         }
         self.advance = None;
@@ -391,12 +433,13 @@ impl Training {
             self.history = self.fixture_history();
             return;
         }
-        self.history_job = Some(thread::spawn(move || {
-            puzzles::history(database()?.parent().unwrap(), page)
-        }));
+        match self.query(Query::PuzzleHistory { page }) {
+            Ok(()) => self.reading_history = true,
+            Err(e) => self.history_error = Some(e.to_string()),
+        }
     }
     pub fn loading_history(&self) -> bool {
-        self.history_job.is_some() || self.save.is_some()
+        self.reading_history || self.saving > 0
     }
     pub fn toggle_auto(&mut self) {
         self.auto_next = !self.auto_next;
@@ -470,7 +513,7 @@ impl Training {
                 }),
             }),
             fixture: true,
-            initialized: true,
+            started: true,
             total: 100_000,
             starter: true,
             ..Default::default()
@@ -537,47 +580,88 @@ impl Training {
         t
     }
     pub fn busy(&self) -> bool {
-        self.load.is_some() || self.import.is_some()
+        self.loading || self.import.is_some()
     }
     pub fn importing(&self) -> bool {
         self.import.is_some()
     }
     pub fn waiting(&self) -> bool {
-        self.fetch.is_some() || self.save.is_some()
+        self.fetching || self.saving > 0
     }
     pub fn cancel(&mut self) {
-        self.status = "Cancelando importação…".into();
-        self.stop.store(true, Ordering::Relaxed)
+        match self.import {
+            Some(Import::Picking) => {
+                // Dropping the worker closes the pending selection.
+                self.dialog = None;
+                self.import = None;
+                self.status = "Seleção cancelada".into();
+            }
+            Some(Import::Running { automatic }) => {
+                self.import = Some(Import::Cancelling { automatic });
+                self.status = "Cancelando importação…".into();
+                if let Err(e) = self.send(Command::CancelPuzzleUpdate) {
+                    self.status = e.to_string();
+                }
+            }
+            Some(Import::Cancelling { .. }) | None => {}
+        }
     }
     pub fn update(&mut self, local: bool) {
-        if self.busy() {
+        if self.busy() || self.fixture {
             return;
         }
-        self.automatic = false;
-        self.status = if local {
-            "Selecione o arquivo…"
+        if local {
+            self.pick();
         } else {
-            "Consultando o Lichess…"
+            self.status = "Consultando o Lichess…".into();
+            self.replace_library(UpdateSource::Lichess);
         }
-        .into();
-        self.stop = Arc::default();
-        self.count = Arc::default();
-        let stop = self.stop.clone();
-        let count = self.count.clone();
-        self.import = Some(thread::spawn(move || {
-            let file = if local {
-                let Some(file) = rfd::FileDialog::new()
-                    .add_filter("Lichess", &["csv", "zst"])
-                    .pick_file()
-                else {
-                    return Err("Seleção cancelada".into());
-                };
-                Some(file)
-            } else {
+    }
+    fn replace_library(&mut self, source: UpdateSource) {
+        let automatic = source == UpdateSource::Starter;
+        self.import = match self.send(Command::UpdatePuzzles(source)) {
+            Ok(()) => Some(Import::Running { automatic }),
+            Err(e) => {
+                self.status = e.to_string();
                 None
-            };
-            puzzles::update(&database()?, file.as_deref(), &count, &stop)
-        }));
+            }
+        };
+    }
+    fn request_file(&mut self) -> Result<(), String> {
+        if self.dialog.is_none() {
+            let wake = self.wake.clone().ok_or("indisponível")?;
+            self.dialog = Some(FileDialog::puzzles(move || wake()).map_err(|e| e.to_string())?);
+        }
+        let dialog = self.dialog.as_ref().ok_or("indisponível")?;
+        dialog.request().map_err(|e| e.to_string())
+    }
+    fn pick(&mut self) {
+        match self.request_file() {
+            Ok(()) => {
+                self.import = Some(Import::Picking);
+                self.status = "Selecione o arquivo…".into();
+            }
+            Err(e) => self.status = format!("Seletor de arquivos: {e}"),
+        }
+    }
+    fn poll_pick(&mut self) -> bool {
+        let picks = self
+            .dialog
+            .as_ref()
+            .map_or_else(Vec::new, |dialog| dialog.drain());
+        let changed = !picks.is_empty();
+        for pick in picks {
+            self.import = None;
+            match pick {
+                Ok(Some(file)) => {
+                    self.status = "Lendo o arquivo…".into();
+                    self.replace_library(UpdateSource::File(file));
+                }
+                Ok(None) => self.status = "Seleção cancelada".into(),
+                Err(e) => self.status = format!("Seletor de arquivos: {e}"),
+            }
+        }
+        changed
     }
     pub fn next(&mut self) {
         if self.waiting() {
@@ -601,9 +685,13 @@ impl Training {
             recent.push(&daily.puzzle.id);
         }
         let rating = self.score.rating;
-        self.fetch = Some(thread::spawn(move || {
-            puzzles::next(&database()?, rating, &recent)
-        }));
+        match self.query(Query::NextPuzzle {
+            rating,
+            recent: Box::new(recent),
+        }) {
+            Ok(()) => self.fetching = true,
+            Err(e) => self.fetch_error = Some(e.to_string()),
+        }
     }
     fn present(&mut self, p: Puzzle) {
         self.advance = None;
@@ -614,115 +702,106 @@ impl Training {
             self.focus = Some(Focus::Clear);
         }
     }
-    pub fn poll(&mut self, visible: bool, tx: &mut rune::Tx) -> bool {
-        let mut changed = false;
-        if visible && !self.initialized {
-            self.initialized = true;
-            self.load = Some(thread::spawn(|| {
-                let path = database()?;
-                Ok((
-                    puzzles::initialize(&path)?,
-                    puzzles::progress(path.parent().unwrap())?,
-                ))
-            }));
-            changed = true;
-        }
-        if let Some(result) = finished(&mut self.load) {
-            match result {
-                Ok(((total, starter), (score, recent))) => {
-                    self.recent = recent;
-                    self.starter = starter;
-                    self.total = total;
-                    self.score = score;
-                    self.refresh();
-                    self.next();
-                    if starter && !self.fixture {
-                        self.automatic = true;
-                        let count = self.count.clone();
-                        let stop = self.stop.clone();
-                        self.import = Some(thread::spawn(move || {
-                            puzzles::refresh(&database()?, &count, &stop)
-                        }));
-                    }
-                }
-                Err(e) => self.status = e.to_string(),
-            }
-            changed = true;
-        }
-        if let Some(result) = finished(&mut self.save) {
-            if let Err(e) = result {
-                self.status = format!("Erro ao salvar progresso: {e}")
-            }
-            self.refresh();
-            changed = true;
-        }
-        if let Some(result) = finished(&mut self.import) {
-            self.status = match result {
-                Ok(Some(n)) => {
-                    self.starter = self.automatic;
-                    self.total = n;
-                    if self.adaptive().current.is_some() {
-                        self.refresh();
-                    } else {
-                        self.initialized = false;
-                        tx.wake_after(Duration::ZERO);
-                    }
-                    "Base preparada".into()
-                }
-                Ok(None) if self.automatic => String::new(),
-                Err(_) if self.automatic => {
-                    "Atualização adiada. A biblioteca offline continua disponível.".into()
-                }
-                Ok(None) => "A base já está atualizada".into(),
-                Err(e) => e.to_string(),
-            };
-            changed = true;
-        } else if visible && self.importing() && !self.stop.load(Ordering::Relaxed) {
-            let n = self.count.load(Ordering::Relaxed);
-            if n > 0 {
-                let status = format!("Preparando a base · {n} puzzles validados");
-                changed |= status != self.status;
-                self.status = status;
-            }
-        }
-        if let Some(result) = finished(&mut self.fetch) {
-            match result {
-                Ok(p) => {
-                    self.present(p);
-                }
-                Err(e) => self.fetch_error = Some(e.to_string()),
-            }
-            changed = true;
-        }
-        if let Some(result) = finished(&mut self.history_job) {
-            match result {
-                Ok(rows) => self.history = rows,
-                Err(e) => self.history_error = Some(e.to_string()),
-            }
-            changed = true;
-        }
-        if let Some(result) = finished(&mut self.overview_job) {
-            if self.stale {
-                // A pending save refreshes once it is written.
-                if self.save.is_none() {
-                    self.refresh();
-                }
-            } else {
+    /// Applies one backend result.
+    pub fn apply(&mut self, event: PuzzleEvent) {
+        match event {
+            PuzzleEvent::Loaded(result) => {
+                self.loading = false;
                 match result {
-                    Ok(overview) => self.receive(overview),
-                    Err(e) => {
-                        self.status = format!("Erro ao ler progresso: {e}");
-                        if let Some(o) = &mut self.overview {
-                            o.until = unix_time() + 60;
-                        }
+                    Ok(loaded) => self.loaded(*loaded),
+                    Err(e) => self.status = e.to_string(),
+                }
+            }
+            PuzzleEvent::Next(result) => {
+                self.fetching = false;
+                match result {
+                    Ok(p) => self.present(*p),
+                    Err(e) => self.fetch_error = Some(e.to_string()),
+                }
+            }
+            PuzzleEvent::Overview(result) => {
+                self.reading_overview = false;
+                if self.stale {
+                    // A pending save refreshes once it is written.
+                    if self.saving == 0 {
+                        self.refresh();
+                    }
+                } else {
+                    match result {
+                        Ok(overview) => self.receive(*overview),
+                        Err(e) => self.overview_failed(&e),
                     }
                 }
             }
-            changed = true;
+            PuzzleEvent::History { page, result } => {
+                self.reading_history = false;
+                if page == self.page {
+                    match result {
+                        Ok(rows) => self.history = rows,
+                        Err(e) => self.history_error = Some(e.to_string()),
+                    }
+                }
+            }
+            PuzzleEvent::Saved(result) => {
+                self.saving = self.saving.saturating_sub(1);
+                if let Err(e) = result {
+                    self.save_failed(&e);
+                }
+                if self.saving == 0 {
+                    self.refresh();
+                }
+            }
+            PuzzleEvent::UpdateProgress(n) => {
+                if matches!(self.import, Some(Import::Running { .. })) {
+                    self.status = format!("Preparando a base · {n} puzzles validados");
+                }
+            }
+            PuzzleEvent::Updated(result) => self.updated(result),
         }
+    }
+    fn loaded(&mut self, loaded: Loaded) {
+        self.recent = loaded.recent;
+        self.starter = loaded.starter;
+        self.total = loaded.total;
+        self.score = loaded.score;
+        self.refresh();
+        self.next();
+        if self.starter && self.import.is_none() {
+            self.replace_library(UpdateSource::Starter);
+        }
+    }
+    fn updated(&mut self, result: Result<Option<usize>, BackendError>) {
+        let automatic = matches!(
+            self.import.take(),
+            Some(Import::Running { automatic: true } | Import::Cancelling { automatic: true })
+        );
+        self.status = match result {
+            Ok(Some(n)) => {
+                self.starter = automatic;
+                self.total = n;
+                if self.adaptive().current.is_some() {
+                    self.refresh();
+                } else {
+                    self.load();
+                }
+                "Base preparada".into()
+            }
+            Ok(None) if automatic => String::new(),
+            Err(_) if automatic => {
+                "Atualização adiada. A biblioteca offline continua disponível.".into()
+            }
+            Ok(None) => "A base já está atualizada".into(),
+            Err(BackendError::Cancelled) => "Importação cancelada".into(),
+            Err(e) => e.to_string(),
+        };
+    }
+    /// Advances the clocks of the page. Backend results come through
+    /// [`Self::apply`], and the backend wakes the window for them.
+    pub fn poll(&mut self, visible: bool, tx: &mut rune::Tx) -> bool {
+        let mut changed = self.poll_pick();
         if visible
             && !self.fixture
-            && self.overview_job.is_none()
+            && !self.reading_overview
             && let Some(o) = &self.overview
         {
             let left = o.until - unix_time();
@@ -760,19 +839,6 @@ impl Training {
         }
         if !training {
             round.pause();
-        }
-        if self.busy()
-            || self.waiting()
-            || self.history_job.is_some()
-            || self.overview_job.is_some()
-        {
-            tx.wake_after(Duration::from_millis(
-                if self.importing() && !self.waiting() {
-                    250
-                } else {
-                    40
-                },
-            ))
         }
         changed && visible
     }
@@ -831,7 +897,11 @@ impl Training {
             date: String::new(),
         };
         let day = self.round.day;
-        self.store(move |dir| puzzles::record(dir, score, &attempt, day));
+        self.store(Command::RecordPuzzle {
+            score,
+            attempt,
+            daily: day,
+        });
     }
     pub fn replay(&mut self) {
         self.advance = None;
@@ -1216,10 +1286,10 @@ mod tests {
     fn fixtures_never_start_disk_work() {
         let mut t = Training::fixture_with_progress();
         t.show_history(0);
-        assert!(t.history_job.is_none() && !t.history.is_empty());
+        assert!(!t.reading_history && !t.history.is_empty());
         t.set_goal(20);
         t.refresh();
         t.next();
-        assert!(!t.waiting() && t.overview_job.is_none());
+        assert!(!t.waiting() && !t.reading_overview);
     }
 }

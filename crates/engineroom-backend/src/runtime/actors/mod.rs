@@ -13,4 +13,5 @@ pub(super) mod exports;
 pub(super) mod files;
 pub(super) mod history;
 pub(super) mod imports;
+pub(super) mod puzzles;
 pub(super) mod sessions;
