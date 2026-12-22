@@ -1,0 +1,41 @@
+"""Check the puzzle hub, its modes and its keyboard shortcuts."""
+import json
+from pathlib import Path
+
+ARTIFACTS = Path(__file__).resolve().parent.parent / "artifacts"
+
+
+def load(name):
+    tree = json.loads((ARTIFACTS / f"{name}.json").read_text())
+    assert not tree["warnings"], (name, tree["warnings"])
+    keys = {e["key"] for e in tree["elements"] if "key" in e}
+    texts = {e["text"] for e in tree["elements"] if e.get("text")}
+    return keys, texts
+
+
+for name in ("puzzles-home", "puzzles-home-light", "puzzles-home-new"):
+    keys, texts = load(name)
+    assert {"puzzle-adaptive", "puzzle-daily", "puzzle-goal", "puzzle-records"} <= keys, name
+    assert "chessboard" not in keys, name
+    new = name == "puzzles-home-new"
+    assert ("Nível 1" if new else "Nível 8") in texts, name
+    assert ("0 / 10 acertos" if new else "7 / 10 acertos") in texts, name
+    assert ("Resolver puzzle" if new else "Rever puzzle") in texts, name
+
+keys, texts = load("puzzles-progress")
+assert {"chessboard", "puzzle-auto", "puzzle-home"} <= keys
+assert {"Treino adaptativo", "Nível 8", "Meta de hoje"} <= texts
+
+keys, texts = load("puzzles-daily")
+assert "chessboard" in keys and "puzzle-auto" not in keys
+assert "Puzzle diário" in texts
+
+keys, _ = load("puzzles-library")
+assert {"puzzle-home", "puzzle-update", "puzzle-import"} <= keys
+
+# "2" opens the daily puzzle, "H" asks for a hint and "S" shows the solution.
+keys, texts = load("puzzle-keys")
+assert {"puzzle-next", "puzzle-replay"} <= keys
+assert {"Puzzle diário", "Puzzle concluído"} <= texts
+assert any(t.startswith("Solução · ") for t in texts)
+print("puzzles: hub, modes and shortcuts OK")
