@@ -1,6 +1,7 @@
 //! A Lichess line starts with the opponent's last move.
 use shakmaty::{CastlingMode, Chess, Move, Position, fen::Fen, uci::UciMove};
 
+#[derive(Clone)]
 pub struct Puzzle {
     pub id: String,
     pub rating: i32,
@@ -96,9 +97,257 @@ impl Score {
     }
 }
 
+/// Each level costs 250 XP more than the previous one, starting at 500.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Level {
+    pub number: i64,
+    /// XP earned inside this level.
+    pub earned: i64,
+    /// XP this level takes to complete.
+    pub cost: i64,
+}
+impl Level {
+    pub fn of(xp: i64) -> Self {
+        let mut level = Self {
+            number: 1,
+            earned: xp.max(0),
+            cost: 500,
+        };
+        while level.earned >= level.cost {
+            level.earned -= level.cost;
+            level.number += 1;
+            level.cost += 250;
+        }
+        level
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub solved_today: u32,
+    /// Consecutive days with an attempt. Today only breaks it once it is over.
+    pub days: u32,
+    pub best_days: u32,
+    pub best_streak: u32,
+    pub best_day: u32,
+    pub best_rating: Option<i32>,
+    pub hardest: Option<i32>,
+}
+
+/// Running totals over the append-only attempts, oldest first. Each attempt is
+/// folded once, so a new one never needs the previous ones again.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct History {
+    /// Sequence number of the last folded attempt.
+    pub seq: i64,
+    day: i64,
+    days: u32,
+    best_days: u32,
+    streak: u32,
+    best_streak: u32,
+    solved: u32,
+    best_day: u32,
+    /// Rating change since the first attempt, and its highest point.
+    change: i32,
+    peak: Option<i32>,
+    hardest: Option<i32>,
+}
+impl History {
+    /// `day` is a local day number and `seq` starts at one.
+    pub fn add(&mut self, seq: i64, day: i64, won: bool, difficulty: i32, delta: i32) {
+        if self.seq == 0 || day != self.day {
+            self.days = if self.seq != 0 && day == self.day + 1 {
+                self.days + 1
+            } else {
+                1
+            };
+            self.best_days = self.best_days.max(self.days);
+            self.solved = 0;
+            self.day = day;
+        }
+        self.seq = seq;
+        self.change += delta;
+        self.peak = self.peak.max(Some(self.change));
+        if won {
+            self.streak += 1;
+            self.solved += 1;
+            self.best_streak = self.best_streak.max(self.streak);
+            self.best_day = self.best_day.max(self.solved);
+            self.hardest = self.hardest.max(Some(difficulty));
+        } else {
+            self.streak = 0;
+        }
+    }
+    /// `rating` is the one after the last folded attempt.
+    pub fn progress(&self, rating: i32, today: i64) -> Progress {
+        Progress {
+            solved_today: if self.day == today { self.solved } else { 0 },
+            days: if (today - 1..=today).contains(&self.day) {
+                self.days
+            } else {
+                0
+            },
+            best_days: self.best_days,
+            best_streak: self.best_streak,
+            best_day: self.best_day,
+            best_rating: self.peak.map(|peak| rating - self.change + peak),
+            hardest: self.hardest,
+        }
+    }
+}
+
+/// The last 100 puzzles as a flat ring of packed ids. It is `Copy`, so workers
+/// receive it without allocating.
+#[derive(Clone, Copy)]
+pub struct Recent {
+    ids: [u64; Self::SIZE],
+    /// Ids ever pushed. The next slot is `count % SIZE`.
+    count: usize,
+}
+impl Default for Recent {
+    fn default() -> Self {
+        Self {
+            ids: [0; Self::SIZE],
+            count: 0,
+        }
+    }
+}
+impl Recent {
+    pub const SIZE: usize = 100;
+    /// Lichess ids have five ASCII characters and fit whole. Longer ones, from
+    /// other files, are hashed with the top bit set, which ASCII never uses.
+    /// A collision there only skips one candidate.
+    fn pack(id: &str) -> u64 {
+        if id.len() <= 8 {
+            id.bytes().fold(0, |n, b| n << 8 | u64::from(b))
+        } else {
+            let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325, |n: u64, b| {
+                (n ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+            hash | 1 << 63
+        }
+    }
+    pub fn push(&mut self, id: &str) {
+        self.ids[self.count % Self::SIZE] = Self::pack(id);
+        self.count += 1;
+    }
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids[..self.count.min(Self::SIZE)].contains(&Self::pack(id))
+    }
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+    /// Only the last `limit` ids, for libraries smaller than the ring.
+    #[must_use]
+    pub fn newest(&self, limit: usize) -> Self {
+        let kept = self.count.min(Self::SIZE).min(limit);
+        let mut newest = Self::default();
+        for i in self.count - kept..self.count {
+            newest.ids[newest.count] = self.ids[i % Self::SIZE];
+            newest.count += 1;
+        }
+        newest
+    }
+}
+
+/// Difficulty and position in the library for the puzzle of a day.
+/// The same day and library always give the same pair.
+pub fn daily_target(day: i64, total: i64) -> (i32, i64) {
+    // SplitMix64 spreads consecutive days over the whole library.
+    let mut z = (day as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    (
+        1200 + (z % 601) as i32,
+        ((z >> 16) % total.max(1) as u64) as i64,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn levels_get_longer_and_start_at_one() {
+        let of = |xp| {
+            let l = Level::of(xp);
+            (l.number, l.earned, l.cost)
+        };
+        assert_eq!(of(-5), (1, 0, 500));
+        assert_eq!(of(499), (1, 499, 500));
+        assert_eq!(of(500), (2, 0, 750));
+        assert_eq!(of(1250), (3, 0, 1000));
+    }
+    #[test]
+    fn records_and_days_come_from_the_history() {
+        assert_eq!(
+            History::default().progress(1500, 10),
+            Progress::default(),
+            "no attempts, no records"
+        );
+        // Rating goes 1500 → 1520 → 1540 → 1525 → 1545 → 1535.
+        let mut h = History::default();
+        for (seq, (day, won, delta)) in [
+            (6, true, 20),
+            (6, true, 20),
+            (9, false, -15),
+            (10, true, 20),
+            (10, false, -10),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            h.add(seq as i64 + 1, day, won, 1500 + delta, delta);
+        }
+        let p = h.progress(1535, 10);
+        assert_eq!(
+            p,
+            Progress {
+                solved_today: 1,
+                days: 2,
+                best_days: 2,
+                best_streak: 2,
+                best_day: 2,
+                best_rating: Some(1545),
+                hardest: Some(1520),
+            }
+        );
+        let tomorrow = h.progress(1535, 11);
+        assert_eq!((tomorrow.days, tomorrow.solved_today), (2, 0));
+        assert_eq!(h.progress(1535, 12).days, 0);
+        // A rating that only fell peaks after the first attempt, not before it.
+        let mut h = History::default();
+        h.add(1, 1, false, 1500, -26);
+        h.add(2, 1, false, 1500, -28);
+        assert_eq!(h.progress(1446, 1).best_rating, Some(1474));
+    }
+    #[test]
+    fn recent_ids_wrap_and_keep_only_the_newest() {
+        let mut r = Recent::default();
+        assert!(r.is_empty() && !r.contains(""));
+        for i in 0..150 {
+            r.push(&format!("{i:05}"));
+        }
+        assert!(!r.contains("00049") && r.contains("00050") && r.contains("00149"));
+        let newest = r.newest(2);
+        assert!(!newest.contains("00147"));
+        assert!(newest.contains("00148") && newest.contains("00149"));
+        assert!(r.newest(0).is_empty());
+        r.push("um-id-bem-comprido-1");
+        assert!(r.contains("um-id-bem-comprido-1") && !r.contains("um-id-bem-comprido-2"));
+    }
+    #[test]
+    fn daily_target_is_stable_and_varies() {
+        assert_eq!(daily_target(20, 100), daily_target(20, 100));
+        let days: std::collections::HashSet<_> =
+            (0..100).map(|d| daily_target(d, 100_000)).collect();
+        assert_eq!(days.len(), 100);
+        assert!(
+            days.iter()
+                .all(|(r, n)| (1200..=1800).contains(r) && (0..100_000).contains(n))
+        );
+        daily_target(1, 0);
+    }
     #[test]
     fn line_and_speed() {
         let mut p = Puzzle::parse(
