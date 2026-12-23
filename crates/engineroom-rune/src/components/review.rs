@@ -435,28 +435,37 @@ pub(super) fn workspace(
         ))
         .child(playback(s, k))
 }
+/// Compact strip above the move list: pick a side, jump to its critical moments
+/// or train them. The Resumo tab explains the training in full.
 fn learning(s: &State, k: &Kit) -> El {
-    let filter = player::selector(s.data(), k, "learning-filter", "Escolher jogador");
-    let mut items = col().gap(8.0).child(filter);
+    let mut items = col()
+        .key("learning")
+        .role("group")
+        .label("Aprenda com os erros")
+        .gap(10.0)
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    player::side_selector(s.data(), k, "learning-filter", "Escolher jogador")
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .children(player::training_shortcut(s.data(), k)),
+        );
     let critical: Vec<usize> = (1..=s.game().moves.len())
         .filter(|&p| s.critical_matches(p))
         .collect();
-    items = items.child(
-        ui::label(
-            if critical.is_empty() {
-                "Nenhum momento crítico neste filtro".to_string()
-            } else {
-                format!(
-                    "{} momentos críticos · clique para ver no tabuleiro",
-                    critical.len()
-                )
-            },
-            12.0,
-            k.c.text_muted,
-        )
-        .wrap()
-        .w_full(),
-    );
+    items = items.child(ui::label(
+        match critical.len() {
+            0 => "Nenhum momento crítico deste lado".to_owned(),
+            1 => "1 momento crítico".to_owned(),
+            count => format!("{count} momentos críticos"),
+        },
+        12.0,
+        k.c.text_muted,
+    ));
     let mut moves = row().gap(6.0).flex_wrap();
     for ply in critical {
         let notation = &s.game().moves[ply - 1];
@@ -479,14 +488,7 @@ fn learning(s: &State, k: &Kit) -> El {
             ),
         );
     }
-    items = items.child(moves);
-    items = items.child(player::training_entry(
-        s.data(),
-        k,
-        "start-training",
-        "start-training-opposite",
-    ));
-    ui::section("Aprenda com os erros", items, k)
+    items.child(moves).child(ui::rule(k))
 }
 fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option<El> {
     if indices.is_empty() {

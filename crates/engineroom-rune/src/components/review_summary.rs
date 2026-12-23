@@ -157,7 +157,7 @@ pub fn view(s: &State, k: &Kit) -> El {
         }
         return col()
             .gap(16.0)
-            .child(training_card(data, k))
+            .child(accuracy(result.accuracy.white, result.accuracy.black, k))
             .child(review_graph::chart(
                 review_graph::Chart {
                     positions: &result.positions,
@@ -168,8 +168,8 @@ pub fn view(s: &State, k: &Kit) -> El {
                 },
                 k,
             ))
+            .child(training_card(data, k))
             .child(export_card(s, k))
-            .child(accuracy(result.accuracy.white, result.accuracy.black, k))
             .child(ui::section(
                 "Qualidade dos lances · Brancas / Pretas",
                 counts,

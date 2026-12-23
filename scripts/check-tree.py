@@ -4,7 +4,7 @@ from pathlib import Path
 
 ARTIFACTS = Path(__file__).resolve().parent.parent / "artifacts"
 SCENES = (
-    "home", "configure", "manual", "review", "opening", "summary", "history",
+    "home", "configure", "manual", "review", "opening", "summary", "history", "history-list",
     "settings", "settings-light", "settings-analysis", "settings-storage",
     "interaction", "settings-interaction", "import", "compact", "page-navigation",
 )

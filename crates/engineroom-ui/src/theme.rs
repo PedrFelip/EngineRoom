@@ -45,12 +45,12 @@ pub fn kit(theme: Theme) -> Kit {
     ) = if dark {
         (
             "#242421", "#191917", "#1f1f1d", "#30302c", "#393933", "#494940", "#eeede7", "#bdbbb2",
-            "#aaa89f", "#dedbd0", "#41413a", "#a5a398",
+            "#aaa89f", "#a9bd87", "#41413a", "#a5a398",
         )
     } else {
         (
             "#ffffff", "#fafaf9", "#ffffff", "#f5f5f4", "#e7e5e4", "#d6d3d1", "#0c0a09", "#6b5f58",
-            "#6b5f58", "#292524", "#d6d3d1", "#78716c",
+            "#6b5f58", "#4d6136", "#d6d3d1", "#78716c",
         )
     };
     let color = |value| hex(value).expect("valid EngineRoom palette color");

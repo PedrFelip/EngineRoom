@@ -13,8 +13,10 @@ use rune::{El, GrowthSpec, col, el, row};
 use std::rc::Rc;
 
 /// Estimated height of an unvisited entry; measured rows keep their own.
-const ENTRY_HEIGHT: f32 = 214.0;
-use rune_kit::{Badge, Button, ButtonVariant, ControlSize, Kit, TextInput};
+const ENTRY_HEIGHT: f32 = 100.0;
+use rune_kit::{
+    Badge, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput,
+};
 
 pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     let empty_library = show_empty_history(
@@ -172,11 +174,11 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     if s.history.total > 0 {
         content = content.child(
             ui::label(
-                format!(
-                    "{} correspondentes entre {} de {} revisões carregadas",
+                count_label(
+                    &s.history.filter.text,
                     filtered.len(),
                     s.history.items.len(),
-                    s.history.total
+                    s.history.total,
                 ),
                 12.0,
                 k.c.text_muted,
@@ -193,7 +195,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
             col()
                 .key("history-list")
                 .w_full()
-                .gap(ui::PAGE_GAP)
+                .gap(8.0)
                 .growth(GrowthSpec::default())
                 .virtual_rows(
                     filtered.len(),
@@ -240,103 +242,117 @@ fn entry(s: &State, game: &GameSummary, k: &Kit) -> El {
         }
         _ => format!("Profundidade · {}", game.depth),
     };
-    let entry = col()
-        .w_full()
-        .gap(14.0)
+    let summary = col()
+        .grow(1.0)
+        .min_w(240.0)
+        .gap(6.0)
         .child(
             row()
                 .w_full()
-                .flex_wrap()
                 .center_y()
                 .gap(10.0)
                 .child(
                     ui::label(
                         format!("{} × {}", game.white, game.black),
-                        18.0,
+                        16.0,
                         k.c.text_base,
                     )
-                    .wrap()
-                    .grow(1.0)
-                    .min_w(180.0),
+                    .truncate()
+                    .min_w(0.0),
                 )
                 .child(Badge::new(&game.result).mono().build(k)),
         )
         .child(
             ui::label(
-                format!("{} meios-lances · {} (UTC)", game.plies, game.created_at),
+                format!(
+                    "{} · {} meios-lances",
+                    display_date(&game.created_at),
+                    game.plies
+                ),
                 12.0,
                 k.c.text_muted,
             )
             .wrap()
             .w_full(),
         )
-        .child(ui::rule(k))
         .child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .gap(20.0)
-                .child(
-                    col()
-                        .gap(4.0)
-                        .child(ui::label("Acurácia", 12.0, k.c.text_muted))
-                        .child(
-                            row()
-                                .flex_wrap()
-                                .center_y()
-                                .gap(14.0)
-                                .child(accuracy("Brancas", game.accuracy_white, true, k))
-                                .child(accuracy("Pretas", game.accuracy_black, false, k)),
-                        ),
-                )
-                .child(
-                    col()
-                        .gap(4.0)
-                        .child(ui::label("Análise", 12.0, k.c.text_muted))
-                        .child(
-                            ui::label(
-                                format!("{} · {} linhas", analysis, game.multipv),
-                                14.0,
-                                k.c.text_base,
-                            )
-                            .wrap(),
-                        ),
-                ),
+            ui::label(
+                format!("{analysis} · {} linhas", game.multipv),
+                12.0,
+                k.c.text_muted,
+            )
+            .wrap()
+            .w_full(),
+        );
+    let accuracies = col()
+        .role("group")
+        .label("Acurácia")
+        .w(132.0)
+        .gap(6.0)
+        .child(accuracy("Brancas", game.accuracy_white, true, k))
+        .child(accuracy("Pretas", game.accuracy_black, false, k));
+    let actions = row()
+        .gap(4.0)
+        .center_y()
+        .child(
+            Button::new("Abrir")
+                .control_size(ControlSize::ExtraLarge)
+                .build(k)
+                .key(format!("open-{id}"))
+                .label("Abrir revisão")
+                .on_press(move |s: &mut State| s.history_open(id, false)),
         )
         .child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .gap(8.0)
-                .child(
-                    Button::new("Abrir revisão")
-                        .control_size(ControlSize::ExtraLarge)
-                        .variant(ButtonVariant::Contrast)
-                        .build(k)
-                        .key(format!("open-{id}"))
-                        .on_press(move |s: &mut State| s.history_open(id, false)),
-                )
-                .child(
-                    Button::new("Reanalisar")
-                        .control_size(ControlSize::ExtraLarge)
-                        .build(k)
-                        .key(format!("reanalyze-{id}"))
-                        .on_press(move |s: &mut State| s.history_open(id, true)),
-                )
-                .child(
-                    Button::new("Excluir")
-                        .control_size(ControlSize::ExtraLarge)
-                        .variant(ButtonVariant::Ghost)
-                        .build(k)
-                        .key(format!("delete-{id}"))
-                        .disabled(s.history.delete_pending)
-                        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                            s.request_history_delete(id);
-                            tx.scroll_into_view("history-delete-confirm");
-                        }),
-                ),
+            Button::new("Reanalisar")
+                .control_size(ControlSize::ExtraLarge)
+                .variant(ButtonVariant::Ghost)
+                .build(k)
+                .key(format!("reanalyze-{id}"))
+                .on_press(move |s: &mut State| s.history_open(id, true)),
+        )
+        .child(
+            ui::icon_feedback(
+                IconButton::new(&super::icons::TRASH)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .control_size(ControlSize::ExtraLarge)
+                    .label("Excluir")
+                    .help("Excluir revisão")
+                    .disabled(s.history.delete_pending)
+                    .build(k),
+                k,
+            )
+            .key(format!("delete-{id}"))
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                s.request_history_delete(id);
+                tx.scroll_into_view("history-delete-confirm");
+            }),
         );
-    ui::group(entry, k)
+    ui::group(
+        row()
+            .w_full()
+            .flex_wrap()
+            .center_y()
+            .gap(16.0)
+            .child(summary)
+            .child(accuracies)
+            .child(actions),
+        k,
+    )
+}
+
+/// `2026-11-10 14:32:08` (UTC, as stored) as `10/11/2026 14:32 UTC`.
+/// Anything else is shown as it came.
+fn display_date(stored: &str) -> String {
+    let date = stored.get(..10).and_then(|date| {
+        let mut parts = date.split('-');
+        let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
+        (year.len() == 4 && parts.next().is_none()).then(|| format!("{day}/{month}/{year}"))
+    });
+    match (date, stored.get(11..16)) {
+        (Some(date), Some(time)) => format!("{date} {time} UTC"),
+        (Some(date), None) => date,
+        (None, _) => stored.to_owned(),
+    }
 }
 
 /// Cancels the pending delete confirmation and returns focus to its entry's
@@ -365,9 +381,21 @@ fn accuracy(label: &str, value: f64, white: bool, k: &Kit) -> El {
         )
         .child(ui::label(
             format!("{label} {value:.1}%"),
-            14.0,
+            13.0,
             k.c.text_base,
         ))
+}
+
+/// How many reviews are listed, out of what is loaded and saved.
+fn count_label(query: &str, matching: usize, loaded: usize, total: i64) -> String {
+    let reviews = |one: bool| if one { "revisão" } else { "revisões" };
+    if !query.trim().is_empty() {
+        format!("{matching} de {loaded} {} na busca", reviews(loaded == 1))
+    } else if (loaded as i64) < total {
+        format!("{loaded} de {total} revisões carregadas")
+    } else {
+        format!("{total} {}", reviews(total == 1))
+    }
 }
 
 fn show_empty_history(connected: bool, empty: bool, loading: bool, error: bool) -> bool {
@@ -695,6 +723,29 @@ mod tests {
         rt.state.history.filter.replace_text("");
         rt.state.history.apply_deleted(3, Ok(()));
         assert_eq!(shown(&mut rt), [2, 1]);
+    }
+
+    #[test]
+    fn count_describes_search_and_partial_pages() {
+        use super::count_label;
+        assert_eq!(count_label("", 1, 1, 1), "1 revisão");
+        assert_eq!(
+            count_label(" ", 100, 100, 400),
+            "100 de 400 revisões carregadas"
+        );
+        assert_eq!(
+            count_label("ana", 2, 100, 400),
+            "2 de 100 revisões na busca"
+        );
+    }
+
+    #[test]
+    fn stored_dates_read_in_local_order() {
+        use super::display_date;
+        assert_eq!(display_date("2026-11-10 14:32:08"), "10/11/2026 14:32 UTC");
+        assert_eq!(display_date("2026-11-10T14:32:08Z"), "10/11/2026 14:32 UTC");
+        assert_eq!(display_date("2026-11-10"), "10/11/2026");
+        assert_eq!(display_date("sem data"), "sem data");
     }
 
     #[test]

@@ -51,7 +51,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.page == Page::Review || (s.page == Page::Play && s.play.game().is_some()) {
             review_size
         } else {
-            cx.layout_size("page-body").unwrap_or([984.0, 836.0])
+            cx.layout_size("page-body").unwrap_or(review_size)
         },
     )
     .with_inspector_width(s.review_sidebar.width());
@@ -826,6 +826,49 @@ fn spec() -> AppSpec<State> {
                 s.engine_probe = engine_probe::Status::Success(Some("Stockfish 19".into()));
             }),
             ("history", |s| s.page = Page::History),
+            ("history-list", |s| {
+                s.page = Page::History;
+                let games = [
+                    ("José Silva", "Ana Costa", "1-0", "auto-deep", 91.4, 78.2),
+                    (
+                        "Marina Alves",
+                        "José Silva",
+                        "1/2-1/2",
+                        "auto-fast",
+                        84.0,
+                        85.3,
+                    ),
+                    (
+                        "José Silva",
+                        "Rafael Nogueira de Albuquerque",
+                        "0-1",
+                        "manual",
+                        62.7,
+                        88.9,
+                    ),
+                ];
+                s.history.items = (1..)
+                    .zip(games)
+                    .map(|(id, (white, black, result, analysis, w, b))| {
+                        engineroom_backend::db::games::GameSummary {
+                            id,
+                            white: white.into(),
+                            black: black.into(),
+                            result: result.into(),
+                            plies: 48,
+                            engine_tier: "custom".into(),
+                            mode: engineroom_backend::db::mode::Mode::Depth,
+                            analysis_kind: analysis.into(),
+                            depth: 20,
+                            multipv: 2,
+                            accuracy_white: w,
+                            accuracy_black: b,
+                            created_at: format!("2026-11-1{id} 14:32:08"),
+                        }
+                    })
+                    .collect();
+                s.history.total = 3;
+            }),
             ("history-search-delete", |s| {
                 s.page = Page::History;
                 s.history

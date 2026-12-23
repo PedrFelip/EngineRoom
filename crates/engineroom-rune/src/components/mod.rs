@@ -5,6 +5,7 @@ pub mod home;
 pub mod icons;
 pub mod pieces;
 pub mod player;
+pub mod position_preview;
 pub mod preview;
 pub mod review;
 pub mod review_analysis;

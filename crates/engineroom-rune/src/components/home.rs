@@ -1,5 +1,5 @@
 //! Import and configure flows, composed from Rune controls.
-use super::ui;
+use super::{position_preview, ui};
 use crate::{
     game,
     layout::Layout,
@@ -8,39 +8,80 @@ use crate::{
 use rune::{El, ScrollSpec, col, el, icon, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, TextArea, TextInput};
 
+/// Where the user is in the two-step import flow.
 fn steps(configure: bool, k: &Kit) -> El {
+    let step = |number: &str, title: &str, done: bool, current: bool| {
+        let (fill, ink) = if current {
+            (k.c.bg_accent, k.c.text_inverse)
+        } else {
+            (k.c.layer_02, k.c.text_muted)
+        };
+        let marker = el().size(20.0, 20.0).radius(10.0).fill(fill).center();
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(if done {
+                marker.child(icon(&super::icons::CHECK, 12.0).color(ink).a11y_hidden())
+            } else {
+                marker.child(ui::label(number, 12.0, ink))
+            })
+            .child(ui::label(
+                title,
+                12.0,
+                if current {
+                    k.c.text_base
+                } else {
+                    k.c.text_muted
+                },
+            ))
+    };
     row()
-        .gap(14.0)
+        .gap(12.0)
         .center_y()
-        .child(ui::label(
-            if configure {
-                "✓  Partida importada"
-            } else {
-                "●  01  Importar partida"
-            },
-            12.0,
-            if configure {
-                k.c.text_muted
-            } else {
-                k.c.text_base
-            },
-        ))
-        .child(ui::label("/", 12.0, k.c.text_faint))
-        .child(ui::label(
-            if configure {
-                "●  02  Configurar análise"
-            } else {
-                "02  Configurar análise"
-            },
-            12.0,
-            if configure {
-                k.c.text_base
-            } else {
-                k.c.text_muted
-            },
-        ))
+        .child(step("1", "Importar partida", configure, !configure))
+        .child(el().size(24.0, 1.0).fill(k.c.border_base).a11y_hidden())
+        .child(step("2", "Configurar análise", false, configure))
+}
+
+/// The game the import form currently describes, and whether to show it from
+/// Black's side because the searched player had Black.
+fn previewed_game(s: &State, chess_selected: Option<usize>) -> Option<(game::Game, bool)> {
+    match s.import.source {
+        ImportSource::Paste => game::parse(&s.import.pgn.text).ok().map(|g| (g, false)),
+        ImportSource::ChessCom => {
+            let game = s.import.chess.games.get(chess_selected?)?;
+            let user = s.import.chess.username.text.trim();
+            let black = game.black.username.eq_ignore_ascii_case(user);
+            game::parse(&game.pgn).ok().map(|g| (g, black))
+        }
+        ImportSource::File => None,
+    }
+}
+
+fn import_preview(s: &State, chess_selected: Option<usize>, size: f32, k: &Kit) -> El {
+    match previewed_game(s, chess_selected).filter(|(game, _)| !game.moves.is_empty()) {
+        Some((game, flipped)) => position_preview::game(
+            &game,
+            flipped,
+            size,
+            &format!(
+                "Posição final · {} · {} meios-lances",
+                game.event,
+                game.moves.len()
+            ),
+            k,
+        ),
+        None => position_preview::game(
+            &game::Game::empty(),
+            false,
+            size,
+            "A posição final aparece aqui quando você escolher uma partida.",
+            k,
+        ),
+    }
 }
 pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
+    let board_size = position_preview::board_size(layout);
     let mut editor_kit = k.clone();
     editor_kit.ty.ui = k.ty.mono;
     let editor = TextArea::new(&s.import.pgn)
@@ -96,6 +137,8 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         el()
     } else {
         match game::parse(&s.import.pgn.text) {
+            // The board beside the form already names the game.
+            Ok(_) if board_size.is_some() => el(),
             Ok(game) => col()
                 .gap(6.0)
                 .w_full()
@@ -589,7 +632,8 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         },
         ImportSource::File => content,
     };
-    ui::page("import-page", content, layout.padding(), 800.0)
+    let preview = board_size.map(|size| (size, import_preview(s, chess_selected_visible, size, k)));
+    position_preview::page("import-page", content, 800.0, preview, layout)
 }
 
 pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
@@ -688,7 +732,16 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
             k,
         ));
     }
-    ui::page(
+    let preview = position_preview::board_size(layout).map(|size| {
+        let game = s.game();
+        let caption = format!(
+            "Posição final · {} · {} meios-lances",
+            game.event,
+            game.moves.len()
+        );
+        (size, position_preview::game(game, false, size, &caption, k))
+    });
+    position_preview::page(
         "configure-page",
         col()
             .gap(ui::PAGE_GAP)
@@ -699,43 +752,38 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
                 None,
                 k,
             ))
-            .child(ui::group(
-                col()
-                    .gap(10.0)
-                    .child(
-                        ui::label(
-                            format!("{} × {}", s.game().white, s.game().black),
-                            18.0,
-                            k.c.text_base,
+            // Beside the board, the player rows already name the game.
+            .children(preview.is_none().then(|| {
+                ui::group(
+                    col()
+                        .gap(10.0)
+                        .child(
+                            ui::label(
+                                format!("{} × {}", s.game().white, s.game().black),
+                                18.0,
+                                k.c.text_base,
+                            )
+                            .wrap()
+                            .w_full(),
                         )
-                        .wrap()
-                        .w_full(),
-                    )
-                    .child(
-                        ui::label(
-                            format!(
-                                "{}  ·  {} meios-lances",
-                                s.game().event,
-                                s.game().moves.len()
-                            ),
-                            12.0,
-                            k.c.text_muted,
-                        )
-                        .wrap()
-                        .w_full(),
-                    ),
-                k,
-            ))
-            .child(ui::section("Perfil de análise", settings, k))
-            .child(
-                ui::label(
-                    "Escolha o perfil para analisar a partida localmente com Stockfish.",
-                    12.0,
-                    k.c.text_muted,
+                        .child(
+                            ui::label(
+                                format!(
+                                    "{}  ·  {} meios-lances",
+                                    s.game().event,
+                                    s.game().moves.len()
+                                ),
+                                12.0,
+                                k.c.text_muted,
+                            )
+                            .wrap()
+                            .w_full(),
+                        ),
+                    k,
                 )
-                .wrap()
-                .w_full(),
-            )
+                .key("configure-game")
+            }))
+            .child(ui::section("Perfil de análise", settings, k))
             .child(ui::page_actions(
                 Some(
                     ui::button_icon("import-back", "Voltar", &super::icons::LEFT, k)
@@ -744,7 +792,8 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
                 ui::primary_button("start-review", "Iniciar análise", k)
                     .on_press(|s: &mut State| s.start_review()),
             )),
-        layout.padding(),
         800.0,
+        preview,
+        layout,
     )
 }

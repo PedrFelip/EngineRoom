@@ -452,12 +452,12 @@ pub fn player(
     let mut avatar = el()
         .size(avatar_size, avatar_size)
         .radius(if compact { 6.0 } else { 8.0 })
-        .fill(k.c.layer_01)
+        .fill(k.c.layer_02)
         .center();
     if let Some(image) = image.filter(|image| image.is_ready() && image.error().is_none()) {
         avatar = avatar.pixels_fit(image.pixels(), rune::SurfaceFit::Fill);
     } else {
-        avatar = avatar.child(label(fallback, 11.0, k.c.text_base));
+        avatar = avatar.child(label(fallback, 13.0, k.c.text_muted));
     }
     row()
         .w(size)

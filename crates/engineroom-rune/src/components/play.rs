@@ -1,12 +1,14 @@
 //! Games use the review workspace, move list, player rows, and inspector sizing.
-use super::{review, ui};
+use super::{position_preview, review, ui};
 use crate::{
     layout::Layout,
     play::{MAX_ELO, MIN_ELO, Match, PlaySetup, Side},
     state::State,
 };
 use rune::{El, ScrollSpec, col, el, icon, row};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Callout, Kit, SegmentedControl};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, Kit, SegmentedControl,
+};
 use shakmaty::Position;
 
 /// Quick strength choices for the normal game; the slider stays available for fine tuning.
@@ -16,6 +18,9 @@ const LEVELS: [(u32, &str); 4] = [
     (2500, "Difícil"),
     (3190, "Máximo"),
 ];
+
+/// Widest setup card; the strength slider derives its geometry from it.
+const CARD_WIDTH: f32 = 520.0;
 
 /// A persisted play-aid switch flip for the active setup form.
 type Toggle = fn(&mut State);
@@ -51,7 +56,8 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
     }
     let draw_mode = s.play.setup == PlaySetup::Draw;
     let compact = layout.compact_height();
-    let width = (layout.width - layout.padding() * 2.0).min(520.0);
+    let preview_size = position_preview::board_size(layout);
+    let width = (layout.width - layout.padding() * 2.0).min(CARD_WIDTH);
     // The shared card pads its content by 16 on each side.
     let slider_width = (width - 32.0).max(180.0);
     let (eval_change, feedback_change): (Toggle, Toggle) = if draw_mode {
@@ -126,7 +132,8 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
         })
         .build(k)
         .key("play-level");
-    ui::page(
+    let preview = preview_size.map(|size| (size, setup_preview(s, side, draw_mode, size, k)));
+    position_preview::page(
         "play-setup-page",
         col()
             .w_full()
@@ -149,24 +156,12 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
                 ui::group(
                     col()
                         .gap(if compact { 10.0 } else { 16.0 })
-                        .child(if draw_mode {
+                        .children(draw_mode.then(|| {
                             col().gap(8.0)
                                 .child(ui::label("Objetivo do adversário", 13.0, k.c.text_base).wrap().w_full())
                                 .child(ui::label("Regras normais de xadrez. O adversário avalia os lances legais e busca a avaliação mais próxima de 0,00, mesmo abrindo mão de vantagem. Isso não garante empate.", 13.0, k.c.text_muted).wrap().w_full())
-                        } else {
-                            row().w_full().child(
-                                ui::button_icon(
-                                    "play-special-modes",
-                                    "Modos especiais",
-                                    &super::icons::RIGHT,
-                                    k,
-                                )
-                                .on_press(|s: &mut State| {
-                                    s.play.setup = PlaySetup::SpecialModes
-                                }),
-                            )
-                        })
-                .child(ui::rule(k))
+                                .child(ui::rule(k))
+                        }))
                 .children((!draw_mode).then(|| {
                     col()
                         .gap(12.0)
@@ -252,10 +247,18 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
                 .key("play-setup-card"),
             )
             .child(ui::page_actions(
-                draw_mode.then(|| {
+                Some(if draw_mode {
                     ui::secondary_button(
                         "play-special-back",
                         "Voltar aos modos especiais",
+                        k,
+                    )
+                    .on_press(|s: &mut State| s.play.setup = PlaySetup::SpecialModes)
+                } else {
+                    ui::ghost_button(
+                        "play-special-modes",
+                        "Modos especiais",
+                        ControlSize::ExtraLarge,
                         k,
                     )
                     .on_press(|s: &mut State| s.play.setup = PlaySetup::SpecialModes)
@@ -269,9 +272,31 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
                     },
                 ),
             )),
-        layout.padding(),
-        520.0,
+        CARD_WIDTH,
+        preview,
+        layout,
     )
+}
+/// The starting position as the player will see it from the chosen side.
+fn setup_preview(s: &State, side: Side, draw_mode: bool, size: f32, k: &Kit) -> El {
+    let mut game = crate::game::Game::empty();
+    let opponent = if draw_mode {
+        "Stockfish".to_owned()
+    } else {
+        format!("Stockfish {}", s.play.rating)
+    };
+    let black = side == Side::Black;
+    let caption = match side {
+        Side::White => "Você joga de brancas e faz o primeiro lance.",
+        Side::Black => "Você joga de pretas. O Stockfish faz o primeiro lance.",
+        Side::Random => "Sua cor será sorteada ao iniciar a partida.",
+    };
+    (game.white, game.black) = if black {
+        (opponent, "Você".to_owned())
+    } else {
+        ("Você".to_owned(), opponent)
+    };
+    position_preview::game(&game, black, size, caption, k)
 }
 fn special_modes(k: &Kit, layout: Layout) -> El {
     ui::page(

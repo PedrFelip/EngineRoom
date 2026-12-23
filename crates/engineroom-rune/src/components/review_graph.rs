@@ -149,8 +149,8 @@ impl Advantage {
 
     fn visible(self) -> &'static str {
         match self {
-            Self::White => "Brancas",
-            Self::Black => "Pretas",
+            Self::White => "Brancas melhor",
+            Self::Black => "Pretas melhor",
             Self::Equal => "Equilíbrio",
         }
     }
@@ -614,7 +614,7 @@ mod tests {
             preliminary: false,
         };
         assert_eq!(white.value(), "+1.42");
-        assert_eq!(white.visible_status(), "Brancas");
+        assert_eq!(white.visible_status(), "Brancas melhor");
         assert_eq!(
             white.accessible_label(),
             "Avaliação +1.42, vantagem das brancas"
@@ -625,7 +625,7 @@ mod tests {
             preliminary: false,
         };
         assert_eq!(black.value(), "−1.42");
-        assert_eq!(black.visible_status(), "Pretas");
+        assert_eq!(black.visible_status(), "Pretas melhor");
         assert_eq!(
             black.accessible_label(),
             "Avaliação −1.42, vantagem das pretas"
@@ -636,7 +636,7 @@ mod tests {
             preliminary: true,
         };
         assert_eq!(mate.value(), "−M3");
-        assert_eq!(mate.visible_status(), "Pretas · preliminar");
+        assert_eq!(mate.visible_status(), "Pretas melhor · preliminar");
         assert_eq!(
             mate.accessible_label(),
             "Avaliação preliminar −M3, vantagem das pretas"
