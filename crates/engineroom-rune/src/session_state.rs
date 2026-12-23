@@ -86,16 +86,18 @@ impl State {
     }
     pub(crate) fn restore_workspace(&mut self, restored: Restored) {
         let Restored {
-            document: d,
+            globals,
+            session_order,
+            pgn,
             reviews,
             plays,
             draft,
         } = restored;
         self.workspace.reviews = Entries::restored(reviews);
         self.play.sessions = Entries::restored(plays);
-        self.sessions.order = d.session_order;
+        self.sessions.order = session_order;
         self.normalize_session_order();
-        if let Some(presentation) = d.globals.presentation {
+        if let Some(presentation) = globals.presentation {
             self.preferences.sessions = presentation;
         }
         self.workspace.next_key = self
@@ -109,40 +111,39 @@ impl State {
         self.workspace.active = None;
         self.play.active = None;
         self.page = Page::Home;
-        if let Some(key) = d.globals.active_play {
+        if let Some(key) = globals.active_play {
             self.activate_play(key);
         }
-        if let Some(key) = d.globals.active_review {
+        if let Some(key) = globals.active_review {
             self.activate_review(key);
         }
-        self.import.pgn.replace_text(d.pgn);
+        self.import.pgn.replace_text(pgn);
         self.history
             .filter
-            .replace_text(d.globals.draft_fields.history_filter);
+            .replace_text(globals.draft_fields.history_filter);
         self.import
             .chess
             .username
-            .replace_text(d.globals.draft_fields.chess_username);
+            .replace_text(globals.draft_fields.chess_username);
         self.import
             .chess
             .filter
-            .replace_text(d.globals.draft_fields.chess_filter);
-        self.import.chess.speed = d.globals.draft_fields.chess_speed.min(4);
-        self.play.rating = d
-            .globals
+            .replace_text(globals.draft_fields.chess_filter);
+        self.import.chess.speed = globals.draft_fields.chess_speed.min(4);
+        self.play.rating = globals
             .play_rating
             .clamp(crate::play::MIN_ELO, crate::play::MAX_ELO);
-        self.play.side = d.globals.play_side;
-        self.import.source = d.globals.import_source;
-        self.workspace.default_profile = d.globals.profile;
-        self.workspace.default_depth = d.globals.depth.clamp(1, 128);
-        self.workspace.default_manual_time = d.globals.manual_time;
-        self.sidebar.set_open(d.globals.sidebar.0);
-        self.sidebar.set_width(d.globals.sidebar.1);
-        self.review_sidebar.set_open(d.globals.inspector.0);
-        self.review_sidebar.set_width(d.globals.inspector.1);
-        self.section = d.globals.section;
-        self.previous_page = d.globals.previous_page;
+        self.play.side = globals.play_side;
+        self.import.source = globals.import_source;
+        self.workspace.default_profile = globals.profile;
+        self.workspace.default_depth = globals.depth.clamp(1, 128);
+        self.workspace.default_manual_time = globals.manual_time;
+        self.sidebar.set_open(globals.sidebar.0);
+        self.sidebar.set_width(globals.sidebar.1);
+        self.review_sidebar.set_open(globals.inspector.0);
+        self.review_sidebar.set_width(globals.inspector.1);
+        self.section = globals.section;
+        self.previous_page = globals.previous_page;
         if let Some(game) = draft {
             let flipped = self.workspace.draft.board.flipped;
             self.workspace.draft = crate::state::ReviewData::draft(game, flipped);
@@ -150,7 +151,7 @@ impl State {
         if self.previous_page == Page::Review && self.workspace.active.is_none() {
             self.previous_page = Page::Home;
         }
-        self.page = match d.globals.page {
+        self.page = match globals.page {
             Page::Review if self.workspace.active.is_none() => Page::Home,
             page => page,
         };
@@ -177,8 +178,7 @@ impl State {
                     match initial {
                         Ok(restored) => {
                             if let Some(restored) = restored {
-                                let has_presentation =
-                                    restored.document.globals.presentation.is_some();
+                                let has_presentation = restored.globals.presentation.is_some();
                                 self.restore_workspace(*restored);
                                 self.startup.submitted =
                                     has_presentation.then(|| self.workspace_stamp());
