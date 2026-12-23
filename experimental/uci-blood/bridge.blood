@@ -1,0 +1,94 @@
+/// Flat records and byte-slice adapters for C callers. No `@export` here: this package has no
+/// `ffi`, and an export would make its tests and builds fail. `bridge/abi.blood` has the exports.
+namespace uci.bridge
+
+/// Never returned on purpose: Blood's C entry returns zero when a call traps.
+pub const TRAPPED: i32 = 0
+pub const PARSED: i32 = 1
+pub const REJECTED: i32 = 2
+pub const BAD_UTF8: i32 = 3
+
+pub const HAS_NODES: u32 = 1
+pub const HAS_TIME: u32 = 2
+pub const HAS_PV: u32 = 4
+
+/// `score_kind`: 0 none, 1 centipawns, 2 mate. `bound`: 0 exact, 1 lower, 2 upper.
+@repr(C)
+@derive(Copy)
+pub struct InfoOut {
+    pub nodes: u64 = 0
+    pub time_ms: u64 = 0
+    pub pv_start: u64 = 0
+    pub pv_end: u64 = 0
+    pub score: i64 = 0
+    pub depth: u32 = 0
+    pub multipv: u32 = 0
+    pub score_kind: u32 = 0
+    pub bound: u32 = 0
+    pub present: u32 = 0
+    pub reserved: u32 = 0
+}
+
+/// An absent ponder is an empty span.
+@repr(C)
+@derive(Copy)
+pub struct BestMoveOut {
+    pub best_start: u64 = 0
+    pub best_end: u64 = 0
+    pub ponder_start: u64 = 0
+    pub ponder_end: u64 = 0
+}
+
+pub fn info(bytes: [u8], mut out: InfoOut) -> i32 {
+    out = InfoOut {}
+    // Copies the line: safe Blood cannot borrow a `[u8]` as `str`.
+    let line = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return BAD_UTF8 }
+    let .Some(i) = uci.parse_info(line) else { return REJECTED }
+    // The parser caps depth and rank at u32.
+    out.depth = i.depth.to_u32()
+    out.multipv = i.multipv.to_u32()
+    if i.score is .Some(score) {
+        match score {
+            .Cp(n) => {
+                out.score_kind = 1
+                out.score = n
+            }
+            .Mate(n) => {
+                out.score_kind = 2
+                out.score = n
+            }
+        }
+    }
+    out.bound = match i.bound {
+        .Exact => 0
+        .Lower => 1
+        .Upper => 2
+    }
+    if i.nodes is .Some(n) {
+        out.nodes = n
+        out.present |= HAS_NODES
+    }
+    if i.time_ms is .Some(n) {
+        out.time_ms = n
+        out.present |= HAS_TIME
+    }
+    if i.pv is .Some(span) {
+        out.pv_start = span.start
+        out.pv_end = span.end
+        out.present |= HAS_PV
+    }
+    PARSED
+}
+
+pub fn bestmove(bytes: [u8], mut out: BestMoveOut) -> i32 {
+    out = BestMoveOut {}
+    let line = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return BAD_UTF8 }
+    let .Some(m) = uci.parse_bestmove(line) else { return REJECTED }
+    out.best_start = m.best.start
+    out.best_end = m.best.end
+    if m.ponder is .Some(span) {
+        out.ponder_start = span.start
+        out.ponder_end = span.end
+    }
+    PARSED
+}

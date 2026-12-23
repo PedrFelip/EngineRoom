@@ -6,7 +6,7 @@ Run from this directory with Blood 0.0.20 and Cargo.
 blood test
 blood check
 blood lint
-ENGINE_ROOM_METRICS_OUT="$PWD/target/results.jsonl" cargo run --release
+./compare.sh
 ```
 
 Pass one complete engine line to `uci.parse_info` or `uci.parse_bestmove`.
@@ -22,12 +22,9 @@ scores and repeated or misplaced bounds are rejected. A valid best move survives
 a malformed suffix, with ponder omitted. Scores retain signed mate
 distances or centipawns. Bestmove accepts coordinate moves, 0000 and (none).
 
-The standalone Rust harness builds Blood and collects 100 paired samples
-after five warmups. Each case cycles through three lines (captured Stockfish headers and synthetic moves) for 4096
-parses. Blood times each loop and counts heap allocations across both loops.
-engineroom-metrics reports batch nanoseconds and combined allocation counts.
-Console ns/line figures divide each batch percentile by 4096. They describe
-batch throughput, not individual latency. JSONL output appends to the given file.
+The [benchmark and integration decision](RESULTS.md) explains the measured
+workloads, per-round results and limitations. The Linux x86-64-v3 comparison
+script uses engineroom-metrics and checks both runtimes for allocations.
 
 ## Differential replay
 

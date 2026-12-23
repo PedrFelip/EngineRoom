@@ -1,0 +1,6 @@
+Package {
+    name: "uci_c"
+    version: "0.1.0"
+    deps: [Dep { name: "uci" }]
+    ffi: Ffi { symbols: ["er_uci_*"] }
+}
