@@ -6,14 +6,33 @@ priv fn sample(best: bool, lines: [str]) -> u64 {
         let line = lines[i % lines.len()]
         if best {
             let .Some(m) = parse_bestmove(line) else { return 0 }
+            m.best.start.black_box()
             m.best.end.black_box()
+            if m.ponder is .Some(p) {
+                p.start.black_box()
+                p.end.black_box()
+            }
             m.ponder.is_some().black_box()
         } else {
             let .Some(h) = parse_info(line) else { return 0 }
             h.depth.black_box()
             h.multipv.black_box()
             h.pv.is_some().black_box()
-            h.score.is_some().black_box()
+            if h.pv is .Some(p) {
+                p.start.black_box()
+                p.end.black_box()
+            }
+            (h.nodes ?? 0).black_box()
+            (h.time_ms ?? 0).black_box()
+            (h.bound is .Lower).black_box()
+            (h.bound is .Upper).black_box()
+            if h.score is .Some(score) {
+                (score is .Mate(_)).black_box()
+                match score {
+                    .Mate(n) => n.black_box()
+                    .Cp(n) => n.black_box()
+                }
+            }
         }
     }
     std.perf.now_ns() - start
@@ -21,7 +40,7 @@ priv fn sample(best: bool, lines: [str]) -> u64 {
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        let headers = ["info depth 24 multipv 2 score cp -37 nodes 1234567 time 420 pv e2e4 e7e5", "info depth 32 seldepth 41 score mate 3 lowerbound nodes 5000000 pv g1f3 d7d5", "info depth 6 score cp 10 pv c2c4"]
+        let headers = ["info depth 14 seldepth 17 multipv 1 score cp 27 wdl 52 942 6 nodes 43275 nps 721250 hashfull 14 tbhits 0 time 60 pv e2e4 c7c5 g1f3 b8c6 c2c3 g8f6 e4e5 f6d5 d2d4 c5d4 c3d4 e7e6 b1c3 d7d6", "info depth 12 seldepth 19 multipv 4 score cp 16 wdl 34 956 10 nodes 107461 nps 918470 hashfull 25 tbhits 0 time 117 pv f1e2 g8f6 c2c3 g7g6 e1g1 f8g7", "info depth 5 seldepth 2 multipv 1 score mate 1 wdl 1000 0 0 nodes 132 nps 132000 hashfull 0 tbhits 0 time 1 pv f7g7"]
         let moves = ["bestmove e2e4 ponder e7e5", "bestmove 0000", "bestmove a7a8q"]
         for i in 0..105 {
             let before = std.perf.heap_allocs()

@@ -27,20 +27,65 @@ test "mate and bounds survive unknown fields" {
 }
 
 test "reject invalid headers" {
-    for line in ["", "information", "info depth", "info multipv 0", "info nodes 18446744073709551616", "info score cp NaN", "info score mate 2147483648", "info pv "] {
-        assert parse_info(line).is_none()
+    for line in ["", "information", "info depth", "info multipv 0", "info score cp NaN", "info score mate 2147483648"] {
+        assert checked_info(line).is_none()
     }
 }
 
 test "bestmove promotion and ponder" {
     let line = "bestmove e7e8q ponder a1b2"
-    let .Some(m) = parse_bestmove(line) else { assert false; return }
+    let .Some(m) = checked_bestmove(line) else { assert false; return }
     assert line[m.best.start..m.best.end] == "e7e8q"
     let .Some(p) = m.ponder else { assert false; return }
     assert line[p.start..p.end] == "a1b2"
-    assert parse_bestmove("bestmove 0000").is_some()
-    assert parse_bestmove("bestmove (none)").is_some()
-    for bad in ["bestmove", "bestmove e9e4", "bestmove e7e8k", "bestmove a1b2 ponder", "bestmove 0000 ponder e2e4"] {
-        assert parse_bestmove(bad).is_none()
+    assert checked_bestmove("bestmove 0000").is_some()
+    assert checked_bestmove("bestmove (none)").is_some()
+    for bad in ["bestmove", "bestmove e9e4", "bestmove e7e8k"] {
+        assert checked_bestmove(bad).is_none()
     }
+}
+
+test "numeric limits and malformed fields" {
+    let .Some(h) = parse_info("info depth 4294967295 multipv 4294967295 nodes 18446744073709551615 time 0 score cp -2147483648") else { assert false; return }
+    assert h.nodes == .Some(std.u64.MAX)
+    assert h.score is .Some(.Cp(-2147483648))
+    for part in ["depth 4294967296", "multipv 4294967296", "depth -1", "score cp -2147483649", "score cp 9223372036854775808", "score mate -9223372036854775809", "score cp --1", "score cp", "score xyz 1", "multipv"] {
+        assert checked_info("info $part").is_none()
+    }
+}
+
+test "invalid best moves cannot hide behind valid prefixes" {
+    for bad in ["a2a4x", "a8a9", "A2a4", "♞1"] {
+        assert checked_bestmove("bestmove $bad").is_none()
+    }
+}
+
+test "bounds require a single preceding score" {
+    for part in ["lowerbound", "upperbound score cp 42", "score cp 10 lowerbound upperbound", "score mate 1 lowerbound score cp 2"] {
+        assert checked_info("info $part").is_none()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn checked_bestmove(line: str) -> Option<BestMove> {
+    parse_bestmove(line)
+}
+
+test "bad optional fields preserve score and following keywords" {
+    for part in ["nodes 18446744073709551616", "time -1", "nodes 1x", "time 18446744073709551616", "nodes", "time"] {
+        let .Some(h) = checked_info("info $part score cp 12 pv ") else { assert false; return }
+        assert h.score is .Some(.Cp(12))
+        assert h.nodes.is_none() && h.time_ms.is_none() && h.pv.is_none()
+    }
+}
+
+test "malformed ponder cannot suppress search completion" {
+    for suffix in ["ponder 0000", "ponder a7a5 junk", "ponder", "ponder (none)", "foo"] {
+        let line = "bestmove e2e4 $suffix"
+        let .Some(m) = checked_bestmove(line) else { assert false; return }
+        assert line[m.best.start..m.best.end] == "e2e4"
+        assert m.ponder.is_none()
+    }
+    assert checked_bestmove("(none)").is_none()
+    assert checked_bestmove("bestmove (none) ponder (none)").is_some()
 }

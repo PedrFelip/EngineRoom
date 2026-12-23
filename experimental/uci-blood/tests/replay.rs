@@ -4,7 +4,7 @@ use std::process::Command;
 fn field(line: &str, key: &str) -> u64 {
     let mut words = line.split_ascii_whitespace();
     if words.any(|word| word == key) {
-        words.next().unwrap().parse().unwrap()
+        words.next().and_then(|n| n.parse().ok()).unwrap_or(0)
     } else {
         0
     }
@@ -21,7 +21,7 @@ fn stockfish_replay() {
             .unwrap()
             .success()
     );
-    for name in ["start", "multi", "mate", "terminal"] {
+    for name in ["start", "multi", "mate", "terminal", "bounds", "recovery"] {
         let path = format!("fixtures/{name}.uci");
         let input = std::fs::read_to_string(&path).unwrap();
         let output = Command::new(exe).arg(&path).output().unwrap();
@@ -35,10 +35,24 @@ fn stockfish_replay() {
             let context = format!("{path}:{} {line}", i + 1);
             let expected = if line.starts_with("bestmove ") {
                 moves += 1;
-                line.trim().to_owned()
+                if name == "recovery" {
+                    "bestmove e2e4".to_owned()
+                } else {
+                    line.trim().to_owned()
+                }
             } else if line.starts_with("info string ") {
                 assert!(parse_info(line).is_none(), "{context}");
                 "unscored".to_owned()
+            } else if name == "recovery" && parse_info(line).is_none() {
+                "invalid".to_owned()
+            } else if line.contains("upperbound") || line.contains("lowerbound") {
+                // Synthetic aspiration failures must not be published as exact scores.
+                assert!(parse_info(line).is_none(), "{context}");
+                match (name, i) {
+                    ("bounds", 0) => "upperbound 15 1 -29 400 3 a2a4".to_owned(),
+                    ("bounds", 1) => "lowerbound 15 1 99997 900 5 e2e4".to_owned(),
+                    _ => panic!("unexpected bound: {context}"),
+                }
             } else {
                 let raw = parse_info(line).expect(&context);
                 scores += 1;

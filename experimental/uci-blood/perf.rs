@@ -50,4 +50,5 @@ fn main() {
         "Max Blood heap allocations per paired batch: {}",
         allocs.max
     );
+    assert_eq!(allocs.max, 0, "Blood parser allocated during measurement");
 }

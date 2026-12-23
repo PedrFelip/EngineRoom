@@ -10,6 +10,9 @@ priv fn render(line: str) -> str {
     }
     let .Some(h) = uci.parse_info(line) else { return "invalid" }
     let .Some(score) = h.score else { return "unscored" }
+    if score is .Mate(distance) {
+        if distance < -100000 || distance > 100000 { return "invalid" }
+    }
     let cp = match score {
         .Cp(n) => n
         .Mate(n) => if n > 0 { 100000 - n } else { -100000 - n }

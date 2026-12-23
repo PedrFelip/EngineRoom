@@ -74,14 +74,21 @@ pub fn parse_info(line: str) -> Option<Info> {
                 info.multipv = n
             }
             "nodes" => {
-                info.nodes = number(line, mut pos)
-                if info.nodes.is_none() { return .None }
+                let cursor = pos
+                if number(line, mut cursor) is .Some(n) {
+                    info.nodes = .Some(n)
+                    pos = cursor
+                }
             }
             "time" => {
-                info.time_ms = number(line, mut pos)
-                if info.time_ms.is_none() { return .None }
+                let cursor = pos
+                if number(line, mut cursor) is .Some(n) {
+                    info.time_ms = .Some(n)
+                    pos = cursor
+                }
             }
             "score" => {
+                if info.score.is_some() { return .None }
                 let kind = next(line, mut pos)
                 let value = next(line, mut pos)
                 let n = std.num.parse_i64(line[value.start..value.end]) ?? 2147483648
@@ -91,14 +98,19 @@ pub fn parse_info(line: str) -> Option<Info> {
                     "mate" => info.score = .Some(.Mate(n))
                     _ => return .None
                 }
-                info.bound = .Exact
             }
-            "lowerbound" => info.bound = .Lower
-            "upperbound" => info.bound = .Upper
+            "lowerbound" => {
+                if info.score.is_none() || !(info.bound is .Exact) { return .None }
+                info.bound = .Lower
+            }
+            "upperbound" => {
+                if info.score.is_none() || !(info.bound is .Exact) { return .None }
+                info.bound = .Upper
+            }
             "string" => break
             "pv" => {
                 let head = next(line, mut pos)
-                if head.start == head.end { return .None }
+                if head.start == head.end { break }
                 let end = line.len()
                 while space(line.byte(end - 1)) { end -= 1 }
                 info.pv = .Some(Span { start: head.start, end: end })
@@ -133,11 +145,10 @@ pub fn parse_bestmove(line: str) -> Option<BestMove> {
     let empty = line[best.start..best.end] == "(none)" || line[best.start..best.end] == "0000"
     if !empty && !coordinate(line, best) { return .None }
     let tag = next(line, mut pos)
-    if tag.start == tag.end { return .Some(BestMove { best: best }) }
-    if empty || line[tag.start..tag.end] != "ponder" { return .None }
+    if empty || line[tag.start..tag.end] != "ponder" { return .Some(BestMove { best: best }) }
     let reply = next(line, mut pos)
-    if !coordinate(line, reply) { return .None }
+    if !coordinate(line, reply) { return .Some(BestMove { best: best }) }
     let tail = next(line, mut pos)
-    if tail.start != tail.end { return .None }
+    if tail.start != tail.end { return .Some(BestMove { best: best }) }
     .Some(BestMove { best: best, ponder: .Some(reply) })
 }
