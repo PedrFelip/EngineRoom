@@ -1,0 +1,143 @@
+namespace uci
+
+@derive(Copy)
+pub struct Span {
+    pub start: u64
+    pub end: u64
+}
+
+@derive(Copy)
+pub enum Score {
+    Cp(i64)
+    Mate(i64)
+}
+
+@derive(Copy)
+pub enum Bound {
+    Exact
+    Lower
+    Upper
+}
+
+pub struct Info {
+    pub depth: u64 = 0
+    pub multipv: u64 = 1
+    pub score: Option<Score> = .None
+    pub bound: Bound = .Exact
+    pub nodes: Option<u64> = .None
+    pub time_ms: Option<u64> = .None
+    pub pv: Option<Span> = .None
+}
+
+@derive(Copy)
+pub struct BestMove {
+    pub best: Span
+    pub ponder: Option<Span> = .None
+}
+
+priv fn space(c: u8) -> bool {
+    c == 32 || (c >= 9 && c <= 13)
+}
+
+priv fn next(line: str, mut pos: u64) -> Span {
+    while pos < line.len() && space(line.byte(pos)) { pos += 1 }
+    let start = pos
+    while pos < line.len() && !space(line.byte(pos)) { pos += 1 }
+    Span { start: start, end: pos }
+}
+
+priv fn number(line: str, mut pos: u64) -> Option<u64> {
+    let t = next(line, mut pos)
+    let n = std.num.parse_u64(line[t.start..t.end]) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    .Some(n)
+}
+
+pub fn parse_info(line: str) -> Option<Info> {
+    let pos: u64 = 0
+    let first = next(line, mut pos)
+    if line[first.start..first.end] != "info" { return .None }
+    let info = Info {}
+    while pos < line.len() {
+        let key = next(line, mut pos)
+        match line[key.start..key.end] {
+            "depth" => {
+                let .Some(n) = number(line, mut pos) else { return .None }
+                if n > 4294967295 { return .None }
+                info.depth = n
+            }
+            "multipv" => {
+                let .Some(n) = number(line, mut pos) else { return .None }
+                if n == 0 || n > 4294967295 { return .None }
+                info.multipv = n
+            }
+            "nodes" => {
+                info.nodes = number(line, mut pos)
+                if info.nodes.is_none() { return .None }
+            }
+            "time" => {
+                info.time_ms = number(line, mut pos)
+                if info.time_ms.is_none() { return .None }
+            }
+            "score" => {
+                let kind = next(line, mut pos)
+                let value = next(line, mut pos)
+                let n = std.num.parse_i64(line[value.start..value.end]) ?? 2147483648
+                if n < -2147483648 || n > 2147483647 { return .None }
+                match line[kind.start..kind.end] {
+                    "cp" => info.score = .Some(.Cp(n))
+                    "mate" => info.score = .Some(.Mate(n))
+                    _ => return .None
+                }
+                info.bound = .Exact
+            }
+            "lowerbound" => info.bound = .Lower
+            "upperbound" => info.bound = .Upper
+            "string" => break
+            "pv" => {
+                let head = next(line, mut pos)
+                if head.start == head.end { return .None }
+                let end = line.len()
+                while space(line.byte(end - 1)) { end -= 1 }
+                info.pv = .Some(Span { start: head.start, end: end })
+                break
+            }
+            _ => {}
+        }
+    }
+    .Some(move info)
+}
+
+priv fn square(line: str, i: u64) -> bool {
+    let file = line.byte(i)
+    let rank = line.byte(i + 1)
+    file >= 97 && file <= 104 && rank >= 49 && rank <= 56
+}
+
+priv fn coordinate(line: str, t: Span) -> bool {
+    let size = t.end - t.start
+    if size != 4 && size != 5 { return false }
+    if !square(line, t.start) || !square(line, t.start + 2) { return false }
+    if size == 4 { return true }
+    let c = line.byte(t.end - 1)
+    c == 113 || c == 114 || c == 98 || c == 110
+}
+
+pub fn parse_bestmove(line: str) -> Option<BestMove> {
+    let pos: u64 = 0
+    let first = next(line, mut pos)
+    if line[first.start..first.end] != "bestmove" { return .None }
+    let best = next(line, mut pos)
+    let empty = line[best.start..best.end] == "(none)" || line[best.start..best.end] == "0000"
+    if !empty && !coordinate(line, best) { return .None }
+    let tag = next(line, mut pos)
+    if tag.start == tag.end { return .Some(BestMove { best: best }) }
+    if empty || line[tag.start..tag.end] != "ponder" { return .None }
+    let reply = next(line, mut pos)
+    if !coordinate(line, reply) { return .None }
+    let tail = next(line, mut pos)
+    if tail.start != tail.end { return .None }
+    .Some(BestMove { best: best, ponder: .Some(reply) })
+}

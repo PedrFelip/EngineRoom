@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "uci-blood-perf"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+engineroom-metrics = { path = "../../crates/engineroom-metrics" }
+
+[[bin]]
+name = "uci-blood-perf"
+path = "perf.rs"

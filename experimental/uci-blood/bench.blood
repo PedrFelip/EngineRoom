@@ -1,0 +1,38 @@
+namespace uci
+
+priv fn sample(best: bool, lines: [str]) -> u64 {
+    let start = std.perf.now_ns()
+    for i in 0..4096 {
+        let line = lines[i % lines.len()]
+        if best {
+            let .Some(m) = parse_bestmove(line) else { return 0 }
+            m.best.end.black_box()
+            m.ponder.is_some().black_box()
+        } else {
+            let .Some(h) = parse_info(line) else { return 0 }
+            h.depth.black_box()
+            h.multipv.black_box()
+            h.pv.is_some().black_box()
+            h.score.is_some().black_box()
+        }
+    }
+    std.perf.now_ns() - start
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let headers = ["info depth 24 multipv 2 score cp -37 nodes 1234567 time 420 pv e2e4 e7e5", "info depth 32 seldepth 41 score mate 3 lowerbound nodes 5000000 pv g1f3 d7d5", "info depth 6 score cp 10 pv c2c4"]
+        let moves = ["bestmove e2e4 ponder e7e5", "bestmove 0000", "bestmove a7a8q"]
+        for i in 0..105 {
+            let before = std.perf.heap_allocs()
+            let a = sample(false, headers)
+            let b = sample(true, moves)
+            let allocations = std.perf.heap_allocs() - before
+            if a == 0 || b == 0 { return 1 }
+            if i >= 5 {
+                std.sys.Stdio.write_out("$a $b $allocations\n") catch { std.sys.IoError { .. } => return 1 }
+            }
+        }
+    }
+    0
+}
