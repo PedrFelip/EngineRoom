@@ -55,6 +55,17 @@ where
 pub(in crate::runtime) async fn run(inner: Arc<Inner>, history: Option<Arc<dyn Library>>) {
     let library = history.as_ref();
     while let Some(intent) = inner.history.recv().await {
+        // Once the host is closing, spend the remaining grace on writes.
+        if inner.history.is_closed()
+            && matches!(
+                intent,
+                HistoryIntent::ListGames(_)
+                    | HistoryIntent::StorageStats
+                    | HistoryIntent::LoadGame(..)
+            )
+        {
+            continue;
+        }
         let event = match intent {
             HistoryIntent::ListGames(cursor) => {
                 let append = cursor.is_some();

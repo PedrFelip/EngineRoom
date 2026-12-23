@@ -125,9 +125,9 @@ impl<T: Intent> Mailbox<T> {
         if state.closed {
             return Err(BackendError::Closed);
         }
+        let was_empty = state.items.is_empty();
         let Some(item) = merge_into(&mut state.items, item) else {
-            drop(state);
-            self.notify.notify_one();
+            // The original push already woke the single consumer.
             return Ok(());
         };
         if state.items.len() >= self.capacity && !item.urgent() {
@@ -135,7 +135,9 @@ impl<T: Intent> Mailbox<T> {
         }
         state.items.push_back(item);
         drop(state);
-        self.notify.notify_one();
+        if was_empty {
+            self.notify.notify_one();
+        }
         Ok(())
     }
 
@@ -153,10 +155,10 @@ impl<T: Intent> Mailbox<T> {
 
     /// Takes the next intent, or `None` once closed and empty.
     pub(crate) async fn recv(&self) -> Option<T> {
+        // A continuously ready custom queue must still let other actors run.
+        // Yield before removing anything so select! can cancel this receive.
+        tokio::task::consume_budget().await;
         loop {
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
             {
                 let mut state = lock(&self.state);
                 if let Some(item) = Self::pop(&mut state) {
@@ -166,7 +168,9 @@ impl<T: Intent> Mailbox<T> {
                     return None;
                 }
             }
-            notified.await;
+            // notify_one stores a permit even if the push races this await.
+            // There is exactly one receiver for each mailbox.
+            self.notify.notified().await;
         }
     }
 
@@ -287,38 +291,37 @@ impl Outbox {
             });
             state.stats.superseded += (before - state.review.len()) as u64;
         }
-        if let Some(slot) = slot(&envelope.event) {
-            let before = state.review.len();
-            state
-                .review
-                .retain(|entry| !(same(entry) && self::slot(&entry.1.event) == Some(slot)));
-            state.stats.coalesced += (before - state.review.len()) as u64;
+        if let Some(wanted) = slot(&envelope.event) {
+            // At most one entry per slot. Search newest first: replacing a
+            // recent update does not change the session's progress count.
+            let progress = matches!(envelope.event, Event::Progress { .. });
+            let mut count = 0;
+            let mut oldest = None;
+            let mut replacement = None;
+            for (index, entry) in state.review.iter().enumerate().rev() {
+                if !same(entry) {
+                    continue;
+                }
+                if slot(&entry.1.event) == Some(wanted) {
+                    replacement = Some(index);
+                    break;
+                }
+                if progress && matches!(entry.1.event, Event::Progress { .. }) {
+                    count += 1;
+                    oldest = Some(index);
+                }
+            }
+            if let Some(index) = replacement {
+                state.review.remove(index);
+                state.stats.coalesced += 1;
+            } else if count >= SESSION_LIMIT
+                && let Some(index) = oldest
+            {
+                state.review.remove(index);
+                state.stats.evicted += 1;
+            }
         }
-        let progress = matches!(envelope.event, Event::Progress { .. });
-        let session = envelope.session_id.clone();
         state.review.push_back((generation, envelope));
-        if !progress {
-            return;
-        }
-        let queued = state
-            .review
-            .iter()
-            .filter(|(g, e)| {
-                *g == generation
-                    && e.session_id == session
-                    && matches!(e.event, Event::Progress { .. })
-            })
-            .count();
-        if queued > SESSION_LIMIT
-            && let Some(index) = state.review.iter().position(|(g, e)| {
-                *g == generation
-                    && e.session_id == session
-                    && matches!(e.event, Event::Progress { .. })
-            })
-        {
-            state.review.remove(index);
-            state.stats.evicted += 1;
-        }
     }
 
     /// Drains every category in the host's processing order: imports,

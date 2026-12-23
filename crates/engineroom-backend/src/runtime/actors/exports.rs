@@ -273,7 +273,7 @@ async fn start(
                     }
                 }
             };
-            task_inner.data(DataEvent::PgnExport { request_id, result });
+            move || task_inner.data(DataEvent::PgnExport { request_id, result })
         },
         move |error| {
             failure_inner.data(DataEvent::PgnExport {

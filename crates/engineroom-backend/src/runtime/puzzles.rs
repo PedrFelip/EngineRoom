@@ -72,10 +72,12 @@ impl BackendHandle {
                     }
                 };
                 // A cancellation that came too late reports the new library.
-                inner.puzzle(PuzzleEvent::Updated(match result {
-                    Err(_) if stop.load(Ordering::Relaxed) => Err(BackendError::Cancelled),
-                    result => result,
-                }));
+                move || {
+                    inner.puzzle(PuzzleEvent::Updated(match result {
+                        Err(_) if stop.load(Ordering::Relaxed) => Err(BackendError::Cancelled),
+                        result => result,
+                    }))
+                }
             },
             move |error| failure_inner.puzzle(PuzzleEvent::Updated(Err(error))),
         );

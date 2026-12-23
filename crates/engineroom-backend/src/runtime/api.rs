@@ -36,7 +36,8 @@ pub enum Command {
         request: LiveRequest,
         settings: LiveSettings,
     },
-    /// Cancels live work up to `request_id` without closing the session.
+    /// Cancels live work without closing the session. Use a fresh `request_id`
+    /// greater than the running analysis ID so its revision changes.
     ///
     /// Request IDs are expected to grow per session: a cancellation drops a
     /// pending analysis it covers, and stale cancellations are not merged.

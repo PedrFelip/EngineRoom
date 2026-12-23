@@ -412,8 +412,14 @@ impl BackendHandle {
                 .sessions
                 .push(SessionIntent::Cancel { id, request_id }),
             Command::CloseReview { id } => {
-                lock(&inner.registrations).remove(&id);
-                inner.sessions.push(SessionIntent::Close { id })
+                // Serialize registration changes with mailbox admission.
+                // Otherwise a concurrent reopen can overtake this close.
+                let mut registrations = lock(&inner.registrations);
+                inner
+                    .sessions
+                    .push(SessionIntent::Close { id: id.clone() })?;
+                registrations.remove(&id);
+                Ok(())
             }
             Command::SearchChessCom(request) => inner.imports.push(ImportIntent::Search(request)),
             Command::CancelChessCom { request_id } => {
@@ -535,22 +541,20 @@ impl BackendHandle {
 
     fn open(&self, id: String, config: ReviewConfig) -> Result<(), BackendError> {
         let inner = &self.inner;
-        let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        {
-            let mut registrations = lock(&inner.registrations);
-            if registrations.contains_key(&id) {
-                return Err(BackendError::SessionExists);
-            }
-            registrations.insert(id.clone(), generation);
+        // Both open and close lock registrations before the mailbox. The
+        // actor releases the mailbox lock before consulting registrations.
+        let mut registrations = lock(&inner.registrations);
+        if registrations.contains_key(&id) {
+            return Err(BackendError::SessionExists);
         }
-        inner
-            .sessions
-            .push(SessionIntent::Open {
-                id: id.clone(),
-                config: Box::new(config),
-                generation,
-            })
-            .inspect_err(|_| inner.unregister(&id, generation))
+        let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        inner.sessions.push(SessionIntent::Open {
+            id: id.clone(),
+            config: Box::new(config),
+            generation,
+        })?;
+        registrations.insert(id, generation);
+        Ok(())
     }
 }
 

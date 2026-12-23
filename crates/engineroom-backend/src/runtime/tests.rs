@@ -1808,3 +1808,81 @@ fn export_panic_publishes_a_single_task_failed() {
 }
 
 mod puzzles;
+
+#[test]
+fn shutdown_cancels_other_searches_before_waiting_on_a_stuck_close() {
+    let (entered, started) = mpsc::channel();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let repo = Arc::new(GatedRepo {
+        gated: AtomicBool::new(true),
+        entered: Mutex::new(entered),
+        release: gate.clone(),
+    });
+    let factory = Arc::new(TrackingFactory::default());
+    let (backend, wake) = backend_with_repo(factory.clone(), repo, None);
+    let mut seen = Seen::default();
+    for id in ["a", "b"] {
+        backend.send(open(id)).unwrap();
+        wait_for(&wake, &backend, &mut seen, |s| s.opened(id) == 1, "opened");
+    }
+    let (request, settings) = live("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    backend
+        .send(Command::AnalyzePosition {
+            id: "b".into(),
+            request_id: 1,
+            request,
+            settings,
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while factory.searches.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    backend.send(close("a")).unwrap();
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let dropping = std::thread::spawn(move || drop(backend));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while factory.shutdowns.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let stopped = factory.shutdowns.load(Ordering::SeqCst);
+    gate.notify_one();
+    dropping.join().unwrap();
+    assert_eq!(stopped, 1, "B should stop while A is still draining");
+}
+
+#[test]
+fn history_shutdown_skips_waiting_queries_but_preserves_writes() {
+    let (entered, started) = mpsc::channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let library = Arc::new(GatedLibrary {
+        entered,
+        release: release.clone(),
+    });
+    let (backend, _wake) = make_backend(Arc::new(NoEngine), Some(library));
+    backend.query(Query::ListGames { cursor: None }).unwrap();
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    backend
+        .query(Query::LoadGame {
+            id: 1,
+            reanalyze: false,
+            request_id: 1,
+        })
+        .unwrap();
+    backend.query(Query::StorageStats).unwrap();
+    backend.send(Command::DeleteGame(1)).unwrap();
+    let handle = backend.handle();
+    handle.inner.history.close();
+    release.notify_one();
+    drop(backend);
+    let mut seen = Seen::default();
+    seen.pull(&handle);
+    assert!(matches!(
+        seen.data.as_slice(),
+        [
+            DataEvent::Games(Ok(_), false),
+            DataEvent::Deleted(1, Ok(()))
+        ]
+    ));
+}
