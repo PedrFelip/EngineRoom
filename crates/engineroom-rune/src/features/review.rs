@@ -3,6 +3,7 @@
 /// Playback clock and review-page toggles. Per-review state (board, ply,
 /// variations, results) lives in each `WorkspaceReview` instead.
 pub struct ReviewUi {
+    pub(crate) move_index: crate::components::review::MoveIndexCache,
     /// Automatic variation playback is running.
     pub playing: bool,
     pub clock: f64,
@@ -18,6 +19,7 @@ pub struct ReviewUi {
 impl Default for ReviewUi {
     fn default() -> Self {
         Self {
+            move_index: Default::default(),
             playing: false,
             clock: 0.0,
             next_step: 0.0,

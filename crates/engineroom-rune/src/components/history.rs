@@ -4,6 +4,7 @@ mod history_search;
 
 use super::ui;
 use crate::{
+    features::history::HistoryProjection,
     layout::Layout,
     state::{Page, State},
 };
@@ -46,15 +47,18 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 .key("history-search"),
         );
     }
-    let mut search = history_search::HistorySearch::new(&s.history.filter.text);
-    let filtered: Vec<usize> = s
-        .history
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, game)| search.matches(&game.white, &game.black))
-        .map(|(index, _)| index)
-        .collect();
+    let HistoryProjection {
+        rows: filtered,
+        version,
+    } = s.history.filtered(|query, games| {
+        let mut search = history_search::HistorySearch::new(query);
+        games
+            .iter()
+            .enumerate()
+            .filter(|(_, game)| search.matches(&game.white, &game.black))
+            .map(|(index, _)| index)
+            .collect()
+    });
     if let Some(game) = s
         .history
         .confirm_delete
@@ -183,7 +187,6 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     if !filtered.is_empty() {
         // Only the rows near the viewport are built and laid out: a loaded
         // history grows by pages of 100, and every entry is ~28 elements.
-        let filtered: Rc<[usize]> = filtered.into();
         let kit = Rc::new(k.clone());
         let keys = filtered.clone();
         content = content.child(
@@ -211,6 +214,8 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                             .map_or_else(el, |game| entry(s, game, &kit))
                     },
                 )
+                // Row keys are read again only when the matching games change.
+                .virtual_rows_version(version)
                 .virtual_overscan(ui::LIST_OVERSCAN.0, ui::LIST_OVERSCAN.1),
         );
     }
@@ -629,6 +634,67 @@ mod tests {
         }
         assert!(rt.find("open-150").is_some(), "the only match is built");
         assert_eq!(built(&rt), 1);
+    }
+
+    #[test]
+    fn reused_rows_follow_renames_reorders_and_deletes() {
+        use crate::{spec, state::Page};
+        use rune::Env;
+
+        let mut rt = rune::App::new(spec()).headless_runtime(
+            (1220.0, 1400.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.state.page = Page::History;
+        rt.state.history.items = (1..=3)
+            .map(|id| engineroom_backend::db::games::GameSummary {
+                id,
+                white: format!("Branco {id}"),
+                black: "Preta".into(),
+                result: "1-0".into(),
+                plies: 40,
+                engine_tier: "custom".into(),
+                mode: engineroom_backend::db::mode::Mode::Depth,
+                analysis_kind: "manual".into(),
+                depth: 20,
+                multipv: 2,
+                accuracy_white: 80.0,
+                accuracy_black: 70.0,
+                created_at: "2026-11-10".into(),
+            })
+            .collect();
+        rt.state.history.total = 3;
+        // Entry IDs from top to bottom once the change settles.
+        let shown = |rt: &mut rune::Runtime<crate::state::State>| {
+            rt.invalidate();
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+            }
+            let mut rows: Vec<_> = (1..=3)
+                .filter_map(|id| rt.find(&format!("open-{id}")).map(|(_, y)| (y, id)))
+                .collect();
+            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            rows.into_iter().map(|(_, id)| id).collect::<Vec<i64>>()
+        };
+        assert_eq!(shown(&mut rt), [1, 2, 3]);
+        // Same number of rows: only the version tells the list to read keys.
+        rt.state.history.items.reverse();
+        assert_eq!(shown(&mut rt), [3, 2, 1]);
+        rt.state.history.filter.replace_text("branco");
+        assert_eq!(shown(&mut rt), [3, 2, 1]);
+        rt.state.history.items[1].white = "Outro".into();
+        assert_eq!(shown(&mut rt), [3, 1]);
+        // One match replaced by another at the same position in the list.
+        rt.state.history.filter.replace_text("branco 3");
+        assert_eq!(shown(&mut rt), [3]);
+        rt.state.history.filter.replace_text("outro");
+        assert_eq!(shown(&mut rt), [2]);
+        rt.state.history.filter.replace_text("");
+        rt.state.history.apply_deleted(3, Ok(()));
+        assert_eq!(shown(&mut rt), [2, 1]);
     }
 
     #[test]

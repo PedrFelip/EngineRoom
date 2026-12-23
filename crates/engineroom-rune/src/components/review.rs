@@ -673,7 +673,7 @@ impl MoveRow {
 }
 
 /// The move list's rows for the displayed game.
-pub(crate) fn move_rows(s: &State) -> Vec<MoveRow> {
+fn build_rows(s: &State) -> Vec<MoveRow> {
     let game = s.displayed_game();
     let playing = s.page == Page::Play;
     let mut branches = Branches::new(s, playing);
@@ -710,22 +710,78 @@ pub(crate) fn move_rows(s: &State) -> Vec<MoveRow> {
     rows
 }
 
+/// Only the shape of the main line and branch roots affect row keys.
+/// Turns alternate, so the initial side and ply count determine all turns.
+/// Variation revisions are unique across sessions, including cloned arenas.
+#[derive(Clone, Copy, Hash, Eq, PartialEq)]
+struct RowShape {
+    plies: usize,
+    starts_black: bool,
+    variations: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct MoveIndexCache(std::cell::RefCell<Option<Rc<MoveIndex>>>);
+
+pub(crate) struct MoveIndex {
+    shape: RowShape,
+    rows: Vec<MoveRow>,
+    by_ply: Vec<usize>,
+}
+
+pub(crate) fn move_index(s: &State) -> Rc<MoveIndex> {
+    let game = s.displayed_game();
+    let shape = RowShape {
+        plies: game.moves.len(),
+        starts_black: game.positions()[0].turn().is_black(),
+        variations: if s.page == Page::Play {
+            0
+        } else {
+            s.variations().revision()
+        },
+    };
+    let mut cache = s.review.move_index.0.borrow_mut();
+    if let Some(index) = cache.as_ref().filter(|index| index.shape == shape) {
+        return Rc::clone(index);
+    }
+    let rows = build_rows(s);
+    let mut by_ply = vec![0; shape.plies];
+    for (i, row) in rows.iter().enumerate() {
+        if let MoveRow::Line { start, len, .. } = *row {
+            by_ply[start..start + len].fill(i);
+        }
+    }
+    let index = Rc::new(MoveIndex {
+        shape,
+        rows,
+        by_ply,
+    });
+    *cache = Some(Rc::clone(&index));
+    index
+}
+
+#[cfg(test)]
+impl MoveIndex {
+    pub(crate) fn rows(&self) -> &[MoveRow] {
+        &self.rows
+    }
+}
+
 /// Key of the move-list row that shows `ply` on the main line.
 pub(crate) fn move_row_key(s: &State, ply: usize) -> Option<String> {
-    move_rows(s)
-        .into_iter()
-        .find(|row| matches!(*row, MoveRow::Line { start, len, .. } if start < ply && ply <= start + len))
-        .map(MoveRow::key)
+    let index = move_index(s);
+    let row = *index.by_ply.get(ply.checked_sub(1)?)?;
+    Some(index.rows[row].key())
 }
 
 /// Estimated height of an unvisited row; measured rows keep their own.
 const MOVE_ROW_HEIGHT: f32 = 40.0;
 
 pub(super) fn move_list(s: &State, k: &Kit) -> El {
-    let rows: Rc<[MoveRow]> = move_rows(s).into();
-    let keys = rows.clone();
+    let index = move_index(s);
+    let keys = index.clone();
     // Rune only asks for every row's key when the rows themselves change.
-    let version = rows.clone();
+    let version = index.shape;
     let kit = Rc::new(k.clone());
     col()
         .key("move-list")
@@ -733,21 +789,22 @@ pub(super) fn move_list(s: &State, k: &Kit) -> El {
         .gap(4.0)
         .growth(GrowthSpec::default())
         .virtual_rows(
-            rows.len(),
+            index.rows.len(),
             MOVE_ROW_HEIGHT,
             move |_: &State, i| {
                 Cow::Owned(
-                    keys.get(i)
+                    keys.rows
+                        .get(i)
                         .map_or_else(|| format!("move-row-stale-{i}"), |row| row.key()),
                 )
             },
-            move |s: &State, i| match rows.get(i) {
+            move |s: &State, i| match index.rows.get(i) {
                 Some(&MoveRow::Branches(root)) => branch_row(s, &kit, root),
                 Some(&MoveRow::Line { start, len, split }) => move_line(s, &kit, start, len, split),
                 None => el(),
             },
         )
-        .virtual_rows_version(&version)
+        .virtual_rows_version(version)
         .virtual_overscan(ui::LIST_OVERSCAN.0, ui::LIST_OVERSCAN.1)
 }
 

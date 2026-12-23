@@ -2081,6 +2081,21 @@ fn long_move_list_builds_a_window_and_reveals_the_current_move() {
 }
 
 #[test]
+fn move_index_reuses_navigation_and_invalidates_on_branch() {
+    use crate::components::review::{move_index, move_row_key};
+    let mut state = State::fixture();
+    let initial = move_index(&state);
+    state.go_to(3);
+    assert!(std::rc::Rc::ptr_eq(&initial, &move_index(&state)));
+    assert_eq!(move_row_key(&state, 4).as_deref(), Some("move-row-3"));
+    state.explore_candidate();
+    assert!(!std::rc::Rc::ptr_eq(&initial, &move_index(&state)));
+    assert_eq!(move_row_key(&state, 4).as_deref(), Some("move-row-4"));
+    assert_eq!(move_row_key(&state, 0), None);
+    assert_eq!(move_row_key(&state, usize::MAX), None);
+}
+
+#[test]
 fn move_rows_cover_every_ply_once_around_branches() {
     let end = State::fixture().game().moves.len();
     // A branch at the start, after a white move (splitting its row), after a
@@ -2091,9 +2106,14 @@ fn move_rows_cover_every_ply_once_around_branches() {
             state.go_to(root);
             state.explore_candidate();
         }
-        let rows = crate::components::review::move_rows(&state);
+        let index = crate::components::review::move_index(&state);
+        let rows = index.rows();
+        assert!(std::rc::Rc::ptr_eq(
+            &index,
+            &crate::components::review::move_index(&state)
+        ));
         let mut covered = Vec::new();
-        for row in &rows {
+        for row in rows {
             if let crate::components::review::MoveRow::Line { start, len, .. } = *row {
                 covered.extend(start + 1..=start + len);
             }
@@ -2110,7 +2130,15 @@ fn move_rows_cover_every_ply_once_around_branches() {
         }
         for ply in 1..=end {
             let key = crate::components::review::move_row_key(&state, ply).expect("row");
-            assert!(key.starts_with("move-row-"));
+            let expected = rows
+                .iter()
+                .find(|row| {
+                    matches!(**row,
+                crate::components::review::MoveRow::Line { start, len, .. }
+                    if start < ply && ply <= start + len)
+                })
+                .unwrap();
+            assert_eq!(key, expected.key());
         }
     }
 }

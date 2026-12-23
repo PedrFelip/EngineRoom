@@ -1,6 +1,75 @@
 //! Saved-game history: listing, paging, opening and deleting.
 use super::import::DraftEdit;
 use engineroom_backend::db::games::{GameCursor, GamePage, GameSummary};
+use std::{
+    cell::RefCell,
+    ops::{Deref, DerefMut},
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+/// A number never handed out before in this process, so a list or projection
+/// that replaces another can never be mistaken for it.
+fn next_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The loaded games. Any mutable access takes a new revision, so an insert,
+/// removal, reorder or edit in place always invalidates what derives from it.
+pub struct HistoryItems {
+    games: Vec<GameSummary>,
+    revision: u64,
+}
+
+impl From<Vec<GameSummary>> for HistoryItems {
+    fn from(games: Vec<GameSummary>) -> Self {
+        Self {
+            games,
+            revision: next_revision(),
+        }
+    }
+}
+
+impl Default for HistoryItems {
+    fn default() -> Self {
+        Vec::new().into()
+    }
+}
+
+impl FromIterator<GameSummary> for HistoryItems {
+    fn from_iter<I: IntoIterator<Item = GameSummary>>(games: I) -> Self {
+        games.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+impl Deref for HistoryItems {
+    type Target = Vec<GameSummary>;
+    fn deref(&self) -> &Self::Target {
+        &self.games
+    }
+}
+
+impl DerefMut for HistoryItems {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.revision = next_revision();
+        &mut self.games
+    }
+}
+
+/// Indices into the loaded games that match the filter, in list order.
+#[derive(Clone)]
+pub(crate) struct HistoryProjection {
+    pub(crate) rows: Rc<[usize]>,
+    /// Equal versions list the same games in the same order.
+    pub(crate) version: u64,
+}
+
+struct CachedProjection {
+    items_revision: u64,
+    query: String,
+    projection: HistoryProjection,
+}
 
 /// The last history request, kept so a failure can be retried as-is.
 #[derive(Clone, Debug, PartialEq)]
@@ -13,7 +82,9 @@ pub(crate) enum HistoryOperation {
 #[derive(Default)]
 pub struct HistoryState {
     pub filter: DraftEdit,
-    pub items: Vec<GameSummary>,
+    pub items: HistoryItems,
+    /// The last filter result, reused until the games or the query change.
+    projection: RefCell<Option<CachedProjection>>,
     pub cursor: Option<GameCursor>,
     pub total: i64,
     pub loading: bool,
@@ -28,6 +99,42 @@ pub struct HistoryState {
 }
 
 impl HistoryState {
+    /// The games matching the filter. `search` receives the trimmed query and
+    /// the loaded games, and runs only when either changed since the last call.
+    /// It must depend on nothing else. The query is compared as text because
+    /// the filter's own revision also moves with the caret and selection.
+    pub(crate) fn filtered(
+        &self,
+        search: impl FnOnce(&str, &[GameSummary]) -> Vec<usize>,
+    ) -> HistoryProjection {
+        let query = self.filter.text.trim();
+        let mut cache = self.projection.borrow_mut();
+        let same_items = cache
+            .as_ref()
+            .filter(|cached| cached.items_revision == self.items.revision);
+        if let Some(cached) = same_items
+            && cached.query == query
+        {
+            return cached.projection.clone();
+        }
+        let rows = search(query, &self.items);
+        // Another query over the same games often selects the same rows, as
+        // while typing a name. Keeping the version keeps the list's row keys.
+        let projection = match same_items {
+            Some(cached) if *cached.projection.rows == *rows => cached.projection.clone(),
+            _ => HistoryProjection {
+                rows: rows.into(),
+                version: next_revision(),
+            },
+        };
+        *cache = Some(CachedProjection {
+            items_revision: self.items.revision,
+            query: query.to_owned(),
+            projection: projection.clone(),
+        });
+        projection
+    }
+
     /// Rejects any pending open so a late reply cannot replace the screen.
     pub(crate) fn invalidate_load(&mut self) {
         self.load_id = self
@@ -76,7 +183,7 @@ impl HistoryState {
                 }
             }
         } else {
-            self.items = page.games;
+            self.items = page.games.into();
         }
         self.cursor = page.next_cursor;
     }
@@ -198,6 +305,107 @@ mod tests {
             accuracy_black: 70.0,
             created_at: format!("2026-11-0{}T00:00:00Z", id + 1),
         }
+    }
+
+    /// Projects by exact white player, reporting whether the search ran.
+    fn project(history: &HistoryState) -> (HistoryProjection, bool) {
+        let mut ran = false;
+        let projection = history.filtered(|query, games| {
+            ran = true;
+            (0..games.len())
+                .filter(|&i| query.is_empty() || games[i].white == query)
+                .collect()
+        });
+        (projection, ran)
+    }
+
+    fn loaded(ids: &[i64]) -> HistoryState {
+        HistoryState {
+            items: ids.iter().copied().map(summary).collect(),
+            ..HistoryState::default()
+        }
+    }
+
+    #[test]
+    fn projection_is_reused_until_the_games_or_the_query_change() {
+        let mut history = loaded(&[1, 2]);
+        let (first, ran) = project(&history);
+        assert!(ran);
+        assert_eq!(*first.rows, [0, 1]);
+
+        // Neither unrelated state nor the caret or outer spaces matter.
+        history.loading = true;
+        history.request_delete(1);
+        let _: &mut rune::TextEdit = &mut history.filter;
+        history.filter.replace_text("  ");
+        let (again, ran) = project(&history);
+        assert!(!ran);
+        assert!(Rc::ptr_eq(&first.rows, &again.rows));
+        assert_eq!(first.version, again.version);
+
+        // The same rows under another query keep their version.
+        history.filter.replace_text("White");
+        let (same_rows, ran) = project(&history);
+        assert!(ran);
+        assert_eq!(same_rows.version, first.version);
+        history.filter.replace_text("Nobody");
+        let (none, ran) = project(&history);
+        assert!(ran && none.rows.is_empty());
+        assert_ne!(none.version, first.version);
+        history.filter.replace_text("");
+        assert_eq!(*project(&history).0.rows, [0, 1]);
+    }
+
+    #[test]
+    fn every_change_to_the_games_invalidates_the_projection() {
+        let mut history = loaded(&[1, 2, 3]);
+        history.filter.replace_text("White");
+        let mut version = project(&history).0.version;
+        let mut expect = |history: &HistoryState, rows: &[usize], change: &str| {
+            let (projection, ran) = project(history);
+            assert!(ran, "{change} searches again");
+            assert_eq!(*projection.rows, *rows, "{change}");
+            assert_ne!(projection.version, version, "{change} takes a new version");
+            version = projection.version;
+        };
+
+        history.items[1].white = "Renamed".into();
+        expect(&history, &[0, 2], "rename");
+        // The same indices now hold other games.
+        history.items.swap(0, 2);
+        expect(&history, &[0, 2], "reorder");
+        history.apply_deleted(3, Ok(()));
+        expect(&history, &[1], "delete");
+        let page = |ids: &[i64]| GamePage {
+            games: ids.iter().copied().map(summary).collect(),
+            total: 3,
+            next_cursor: None,
+        };
+        history.apply_page(page(&[1, 4]), true);
+        expect(&history, &[1, 2], "append");
+        history.apply_page(page(&[5, 6, 7]), false);
+        expect(&history, &[0, 1, 2], "refresh");
+        history.apply_page(page(&[8, 9, 5]), false);
+        expect(&history, &[0, 1, 2], "refresh of the same length");
+        history.cleared();
+        expect(&history, &[], "clear");
+    }
+
+    #[test]
+    fn events_that_leave_the_games_alone_keep_the_projection() {
+        let mut history = loaded(&[1, 2]);
+        project(&history);
+        history.apply_page(
+            GamePage {
+                games: vec![summary(2)],
+                total: 2,
+                next_cursor: None,
+            },
+            true,
+        );
+        history.apply_page_error("offline".into(), true);
+        history.apply_deleted(1, Err("locked".into()));
+        assert!(!project(&history).1);
     }
 
     #[test]
