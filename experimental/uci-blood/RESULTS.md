@@ -1,6 +1,29 @@
 # UCI header parsing on Stockfish 19 output
 
-Keep the production Rust parser. Blood saved about 30 ns per scored line
+## Production Rust fast path
+
+The current harness compares the guarded ASCII tokenizer to the same
+parser body with unconditional Unicode splitting. On the 68 scored Stockfish
+headers, the guarded parser matched every baseline field and reduced median
+batch time per line by 25.2% in a six-round run pinned to CPU 2.
+All six rounds favored the guarded parser. Both recorded zero allocations.
+
+| Implementation | p50 ns/line | p95 | p99 |
+|---|---:|---:|---:|
+| Unicode baseline | 266.91 | 298.85 | 319.41 |
+| Production Rust | 199.56 | 216.14 | 237.91 |
+| Native Blood | 219.23 | 244.88 | 271.40 |
+
+[Raw metrics](rust-fast-path.jsonl). The ASCII check is limited to 1024
+bytes to bound scanning of long PVs. Longer lines, non-ASCII text and vertical
+tabs use Unicode splitting. The threshold is a heuristic. This corpus measures
+ordinary ASCII headers, not fallback performance or whole-search latency.
+
+## Historical Phase 4 comparison before the Rust optimization
+
+The following measurements used the original tokenizer and an unguarded
+ASCII control. The current script replaces that control with the Unicode
+baseline. Keep the production Rust parser. Blood saved about 30 ns per scored line
 against the current implementation in this run. Changing only the Rust
 tokenizer saved about 103 ns. Across the 48 scored lines in the MultiPV
 fixture these differences would amount to roughly 1.4 and 4.9 microseconds

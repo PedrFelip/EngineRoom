@@ -14,13 +14,13 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let header = item(&src, "struct InfoHeader {");
     let parser = item(&src, "fn parse_info_header(");
-    assert_eq!(parser.matches(".split_whitespace()").count(), 1);
-    let ascii = parser
-        .replace("fn parse_info_header(", "fn ascii_header(")
-        .replace(".split_whitespace()", ".split_ascii_whitespace()");
+    let words = item(&src, "fn parse_info_words<");
+    let baseline = "fn baseline_header(line: &str) -> Option<InfoHeader> {
+        parse_info_words(line, line.split_whitespace())
+    }";
     fs::write(
         out.join("header.rs"),
-        format!("use std::ops::Range;\n{header}\n{parser}\n{ascii}\n"),
+        format!("use std::ops::Range;\n{header}\n{parser}\n{words}\n{baseline}\n"),
     )
     .unwrap();
 }

@@ -72,7 +72,7 @@ fn main() {
     let mut blood: [Samples; 4] = std::array::from_fn(|_| Samples::default());
     for line in &lines {
         let a = parse_info_header(line).unwrap();
-        let b = ascii_header(line).unwrap();
+        let b = baseline_header(line).unwrap();
         let fields = |h: InfoHeader| {
             (
                 h.depth,
@@ -88,8 +88,8 @@ fn main() {
         assert_eq!(fields(a), fields(b));
     }
     let mut rust = Samples::default();
-    let mut ascii = Samples::default();
-    let mut ascii_counts = Samples::default();
+    let mut baseline = Samples::default();
+    let mut baseline_counts = Samples::default();
     let mut counts = Samples::default();
     // Alternate execution order to reduce drift across runs.
     for round in 0..6 {
@@ -118,13 +118,13 @@ fn main() {
                 let (times, allocations) = if variant == 1 {
                     (&mut rust, &mut counts)
                 } else {
-                    (&mut ascii, &mut ascii_counts)
+                    (&mut baseline, &mut baseline_counts)
                 };
                 for i in 0..105 {
                     let (ns, n) = if variant == 1 {
                         rust_batch(&lines, parse_info_header)
                     } else {
-                        rust_batch(&lines, ascii_header)
+                        rust_batch(&lines, baseline_header)
                     };
                     if i >= 5 {
                         times.push(ns);
@@ -140,20 +140,24 @@ fn main() {
             }
             batch.summary().p50 as f64 / BATCH as f64
         };
-        let (b, r, a) = (median(&blood[0]), median(&rust), median(&ascii));
+        let (b, r, a) = (median(&blood[0]), median(&rust), median(&baseline));
         println!(
-            "round {} ns/line Blood {b:.2} Rust {r:.2} ASCII {a:.2} Blood/Rust {:.3}",
+            "round {} ns/line Blood {b:.2} Rust {r:.2} Baseline {a:.2} Blood/Rust {:.3}",
             round + 1,
             b / r
         );
     }
     report_time(&report, "rust_header", &rust);
-    report_time(&report, "rust_ascii_control", &ascii);
+    report_time(&report, "rust_unicode_baseline", &baseline);
     report_time(&report, "blood_header", &blood[0]);
     report_time(&report, "blood_bestmove", &blood[1]);
     for (case, metric, sample) in [
         ("rust_header", "heap_allocs_4096", &counts),
-        ("rust_ascii_control", "heap_allocs_4096", &ascii_counts),
+        (
+            "rust_unicode_baseline",
+            "heap_allocs_4096",
+            &baseline_counts,
+        ),
         ("blood_header", "heap_allocs_4096", &blood[2]),
         ("blood_bestmove", "heap_allocs_4096", &blood[3]),
     ] {

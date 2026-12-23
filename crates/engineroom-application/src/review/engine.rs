@@ -304,7 +304,19 @@ struct LatestInfo {
 }
 
 fn parse_info_header(line: &str) -> Option<InfoHeader> {
-    let mut words = line.split_whitespace();
+    // Bound the pre-scan so a long PV or diagnostic stays lazy. ASCII splitting
+    // excludes vertical tabs, which split_whitespace treats as separators.
+    if line.len() <= 1024 && line.is_ascii() && !line.contains('\x0b') {
+        parse_info_words(line, line.split_ascii_whitespace())
+    } else {
+        parse_info_words(line, line.split_whitespace())
+    }
+}
+
+fn parse_info_words<'a>(
+    line: &'a str,
+    mut words: impl Iterator<Item = &'a str> + Clone,
+) -> Option<InfoHeader> {
     if words.next()? != "info" {
         return None;
     }
@@ -767,6 +779,35 @@ pub async fn evaluate_with_checkpoints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_fast_path_preserves_whitespace_and_pv_offsets() {
+        for gap in [" ", "\t ", "\r\n", "\x0b", "\u{a0}", "\u{2003}"] {
+            let pv = format!("e2e4{gap}e7e5");
+            let line = format!("{gap}info{gap}depth 9 nodes 42 time 3 score cp -12 pv{gap}{pv}");
+            let h = parse_info_header(&line).unwrap();
+            assert_eq!(
+                (h.depth, h.cp, h.nodes, h.time_ms),
+                (9, -12, Some(42), Some(3))
+            );
+            assert_eq!(h.first_move(&line), Some("e2e4"));
+            assert_eq!(&line[h.pv], pv);
+            assert_eq!(parse_info(&line).unwrap().pv.len(), 2);
+        }
+    }
+
+    #[test]
+    fn long_header_preserves_optional_field_lookahead_and_bounds() {
+        let line = format!(
+            "info nodes time 7 score mate -2 lowerbound pv {}",
+            "a2a4 ".repeat(512)
+        );
+        let h = parse_info_header(&line).unwrap();
+        assert_eq!((h.nodes, h.time_ms, h.cp), (None, Some(7), -99998));
+        assert_eq!(h.first_move(&line), Some("a2a4"));
+        assert!(!h.exact);
+        assert!(parse_info(&line).is_none());
+    }
 
     struct Transcript(std::vec::IntoIter<&'static str>);
 
