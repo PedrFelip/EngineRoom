@@ -12,3 +12,6 @@ engineroom-metrics = { path = "../../crates/engineroom-metrics" }
 [[bin]]
 name = "uci-blood-perf"
 path = "perf.rs"
+
+[dev-dependencies]
+engineroom-application = { path = "../../crates/engineroom-application" }
