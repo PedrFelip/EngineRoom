@@ -3,7 +3,7 @@ use super::{
     adaptive::{self, Profile, SearchBudget, Target},
     contextual::ContextualReview,
     core::{self, Game},
-    engine::{Cancellation, EngineFactory, SearchCheckpoint},
+    engine::{Cancellation, EngineFactory},
     pipeline::cancellable,
     pool::{Completed, Pool},
     repository::{ContextualEvaluation, Repository},
@@ -14,7 +14,7 @@ use crate::db::mode::Mode;
 use shakmaty::Position;
 use std::collections::VecDeque;
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, oneshot},
     task::JoinSet,
 };
 
@@ -164,7 +164,6 @@ impl Job {
 struct ActiveSearch {
     job: Job,
     fen_id: Option<FenId>,
-    checkpoint: watch::Receiver<Option<SearchCheckpoint>>,
 }
 
 struct State<'a> {
@@ -356,10 +355,17 @@ impl State<'_> {
         if let Some(index) = plies.find(|&index| self.baseline[index].is_none())
             && let Some(raw) = scheduler.lookup(id, demand)
         {
-            for index in std::iter::once(index).chain(plies) {
+            // The lookup already returned an owned position. Move it to the
+            // first missing ply and clone only for additional repetitions.
+            let first = index;
+            let mut owned = Some(raw);
+            for index in std::iter::once(first).chain(plies) {
                 if self.baseline[index].is_none() {
-                    let mut ply_raw = raw.clone();
-                    ply_raw.fen = self.game.fens[index].clone();
+                    let mut ply_raw = match owned.take() {
+                        Some(raw) => raw,
+                        None => self.baseline(first)?.clone(),
+                    };
+                    ply_raw.fen.clone_from(&self.game.fens[index]);
                     self.baseline[index] = Some(ply_raw);
                     self.cached += 1;
                     self.discover(index);
@@ -620,9 +626,7 @@ async fn execute(
         queue.retain(|&i| state.baseline[i].is_none());
     }
     let mut waiters = JoinSet::new();
-    // Keep the latest complete checkpoint scoped to its active dispatch.
-    // A future continuation policy can sample it here. Scheduling and cache
-    // coverage in this phase use the completed result from bestmove.
+    // Scheduling and cache coverage use only the completed bestmove result.
     let mut active_searches = Vec::new();
     let mut refining = BitSet::default();
     let mut cache_misses = CacheMisses::default();
@@ -801,17 +805,20 @@ async fn execute(
                         _ => None,
                     };
                     let evaluation = pool
-                        .submit_position(worker, fen, history, job.demand.value, job.demand.multipv)
+                        .submit_position(
+                            worker,
+                            fen,
+                            history,
+                            job.demand.value,
+                            job.demand.multipv,
+                            None,
+                        )
                         .await?;
                     if let Purpose::Refinement(index) = job.purpose {
                         refining.insert(index);
                     }
-                    *slot = Some(ActiveSearch {
-                        job,
-                        fen_id,
-                        checkpoint: evaluation.checkpoint,
-                    });
-                    waiters.spawn(async move { (worker, evaluation.completed.await) });
+                    *slot = Some(ActiveSearch { job, fen_id });
+                    waiters.spawn(async move { (worker, evaluation.await) });
                 }
             }
         }
@@ -857,15 +864,11 @@ async fn execute(
             result = waiters.join_next() => result.ok_or_else(|| queue_error("Fila encerrou sem resultado."))?.map_err(|e| ReviewError::with_source(ReviewErrorCode::EngineExited, "review.queue", e))?,
         };
         let (worker, reply) = result;
-        let ActiveSearch {
-            job,
-            fen_id,
-            checkpoint,
-        } = active_searches
-            .get_mut(worker)
-            .and_then(Option::take)
-            .ok_or_else(|| queue_error("Resultado sem busca ativa."))?;
-        drop(checkpoint);
+        let ActiveSearch { job, fen_id } =
+            active_searches
+                .get_mut(worker)
+                .and_then(Option::take)
+                .ok_or_else(|| queue_error("Resultado sem busca ativa."))?;
         let pool = pool
             .as_ref()
             .ok_or_else(|| queue_error("Pool indisponível."))?;
@@ -914,13 +917,6 @@ async fn execute(
         }
         match job.purpose {
             Purpose::Refinement(index) => {
-                let covered_multipv = covered_multipv.unwrap_or_else(|| {
-                    scheduler::covered_multipv(
-                        &raw,
-                        job.demand.multipv,
-                        game.positions[index].legal_moves().len(),
-                    )
-                });
                 let covered_multipv = if state.context.is_some() {
                     core::observed_coverage(&raw, job.demand.multipv as usize).map_or(
                         0,
@@ -933,7 +929,13 @@ async fn execute(
                         },
                     )
                 } else {
-                    covered_multipv
+                    covered_multipv.unwrap_or_else(|| {
+                        scheduler::covered_multipv(
+                            &raw,
+                            job.demand.multipv,
+                            game.positions[index].legal_moves().len(),
+                        )
+                    })
                 };
                 state.searched += 1;
                 refining.remove(index);

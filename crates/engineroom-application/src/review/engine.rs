@@ -517,12 +517,14 @@ async fn search(
         // Stockfish supports up to 500 PVs. Keep larger ranks from custom
         // engines sparse so one rank cannot force an unbounded resize.
         const DENSE_MULTIPV: u32 = 500;
-        let mut collector = checkpoints.and_then(|observer| {
-            Some((
-                CheckpointCollector::new(fen, observer.multipv)?,
-                observer.latest,
-            ))
-        });
+        let mut collector = checkpoints
+            .filter(|observer| !observer.latest.is_closed())
+            .and_then(|observer| {
+                Some((
+                    CheckpointCollector::new(fen, observer.multipv)?,
+                    observer.latest,
+                ))
+            });
         let mut latest: Vec<Option<LatestInfo>> = Vec::new();
         let mut extra: Vec<(u32, Option<LatestInfo>)> = Vec::new();
         loop {
@@ -533,10 +535,12 @@ async fn search(
             let Some(header) = parse_info_header(&line) else {
                 continue;
             };
-            if let Some((collector, latest)) = &mut collector
-                && let Some(checkpoint) = collector.observe(&header, &line)
-            {
-                let _ = latest.send(Some(checkpoint));
+            if let Some((pending, latest)) = &mut collector {
+                if latest.is_closed() {
+                    collector = None;
+                } else if let Some(checkpoint) = pending.observe(&header, &line) {
+                    let _ = latest.send(Some(checkpoint));
+                }
             }
             if !header.exact {
                 continue;
@@ -758,22 +762,36 @@ pub async fn evaluate_with_checkpoints(
     cancel: &Cancellation,
     checkpoints: SearchCheckpoints,
 ) -> Result<RawPosition> {
+    evaluate_timed(
+        port,
+        fen,
+        history,
+        value,
+        timeout,
+        cancel,
+        Some(checkpoints),
+    )
+    .await
+}
+
+/// The automatic queue consumes only bestmove. Without a subscriber the
+/// search retains raw text until the winning line for each rank is known.
+pub(super) async fn evaluate_timed(
+    port: &mut dyn EnginePort,
+    fen: &str,
+    history: Option<&super::core::PositionContext>,
+    value: u32,
+    timeout: u64,
+    cancel: &Cancellation,
+    checkpoints: Option<SearchCheckpoints>,
+) -> Result<RawPosition> {
     cancel.check()?;
     let position = match history {
         Some(history) => history_command(history)?,
         None => format!("position fen {fen}"),
     };
     let go = go_command(Mode::Time, value);
-    search(
-        port,
-        &position,
-        &go,
-        fen,
-        timeout,
-        cancel,
-        Some(checkpoints),
-    )
-    .await
+    search(port, &position, &go, fen, timeout, cancel, checkpoints).await
 }
 
 #[cfg(test)]
@@ -1031,6 +1049,50 @@ mod tests {
 
     fn moves(list: &[&str]) -> Vec<String> {
         list.iter().map(|m| (*m).to_owned()).collect()
+    }
+
+    #[tokio::test]
+    async fn timed_history_preserves_partial_final_iteration_with_or_without_observers() {
+        let game = super::super::core::extract("1. e4").unwrap();
+        let history =
+            super::super::core::PositionContext::new(&game.fens[0], moves(&["e2e4"]), 1).unwrap();
+        let transcript = [
+            "info depth 5 multipv 1 score cp 20 pv c7c5 g1f3",
+            "info depth 5 multipv 2 score cp 10 pv e7e5 g1f3",
+            "info depth 6 multipv 1 score cp 30 pv e7e5",
+            "info depth 6 multipv 2 score cp 15 upperbound pv c7c5",
+            "bestmove e7e5",
+        ];
+        let (tx, rx) = SearchCheckpoints::channel(2);
+        let (closed, dropped) = SearchCheckpoints::channel(2);
+        drop(dropped);
+        let mut results = Vec::new();
+        for observer in [None, Some(tx), Some(closed)] {
+            let mut port = Recording::new(transcript);
+            let raw = evaluate_timed(
+                &mut port,
+                &game.fens[1],
+                Some(&history),
+                100,
+                1000,
+                &cancel(),
+                observer,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                port.sent,
+                [
+                    format!("position fen {} moves e2e4", game.fens[0]),
+                    "go movetime 100".into()
+                ]
+            );
+            assert_eq!(raw.lines[0].depth, Some(6));
+            assert_eq!(raw.lines[1].depth, Some(5));
+            results.push(serde_json::to_value(raw).unwrap());
+        }
+        assert!(results.windows(2).all(|pair| pair[0] == pair[1]));
+        assert_eq!(rx.borrow().as_ref().unwrap().depth, 5);
     }
 
     #[test]

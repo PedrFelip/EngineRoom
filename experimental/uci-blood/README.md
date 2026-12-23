@@ -49,3 +49,29 @@ Run `blood test -k generated --seeds 256` for 32 iterations per seed in each
 of three properties. Use `blood test -k generated --seed 17` to reproduce one
 seed. The suite generates typed headers, UTF-8 tails and promotion/ponder
 spans. The release harness fails on any measured Blood heap allocation.
+
+## Rust automatic review and checkpoints
+
+Run `cargo test --release --locked --test pipeline` to check serialized
+final-result parity. To measure, run
+`taskset -c 2 cargo test --release --locked --test pipeline -- --ignored --nocapture`.
+Set ENGINE_ROOM_METRICS_OUT to a fresh path for JSONL.
+
+The benchmark replays 53 captured Stockfish 19 lines after 1.e4 c5 2.Nf3 d6
+with four variations and twelve depths. A current-thread Tokio runtime
+alternates the order of two modes. Five warmup pairs precede 100 measured
+pairs of 64 searches. Each sample is a batch average per replay.
+The observed path holds its receiver until bestmove without reading it,
+as the previous automatic queue did. The final-only path calls evaluate
+with Mode::Time and no history, which uses the same internal search as
+the new queue. Both include owned input lines, async port calls and result
+destruction. Neither includes engine computation, worker dispatch, SAN,
+persistence or scheduler cache lookups.
+
+| Mode | p50 µs | p95 µs | Allocations | Bytes requested |
+|---|---:|---:|---:|---:|
+| With checkpoints | 31.995 | 35.398 | 222 | 15,451 |
+| Final only | 17.549 | 19.123 | 127 | 9,155 |
+
+[Raw measurements](pipeline.jsonl). These numbers describe the cost of
+processing the transcript, not the duration of a Stockfish search.
