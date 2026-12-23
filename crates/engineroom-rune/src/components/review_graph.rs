@@ -415,15 +415,24 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         .child(track)
 }
 
-pub fn chart(s: &State, k: &Kit) -> El {
+pub(super) struct Chart<'a> {
+    pub positions: &'a [engineroom_backend::review::types::PositionAnalysis],
+    pub count: usize,
+    pub ply: usize,
+    pub turn: Side,
+    pub dark: bool,
+}
+
+pub(super) fn chart(model: Chart<'_>, k: &Kit) -> El {
     const W: f32 = 320.0;
     const H: f32 = 124.0;
-    let count = s.game().moves.len();
-    // Resolved once per build; every sample and the marker read this slice.
-    let positions = s
-        .real_result()
-        .as_ref()
-        .map_or(&[][..], |result| result.positions.as_slice());
+    let Chart {
+        positions,
+        count,
+        ply,
+        turn,
+        dark,
+    } = model;
     let win_pct = |i: usize| positions.get(i).map_or(50.0, |p| p.win_pct as f32);
     let samples: Vec<[f32; 2]> = (0..=count)
         .map(|i| {
@@ -435,7 +444,6 @@ pub fn chart(s: &State, k: &Kit) -> El {
         .collect();
     let curve = Curve::new(&samples, H / 2.0);
     drop(samples);
-    let dark = s.preferences.appearance == Appearance::Dark;
     let white_line = if dark {
         oklch(0.967, 0.001, 286.4)
     } else {
@@ -452,8 +460,8 @@ pub fn chart(s: &State, k: &Kit) -> El {
     } else {
         black_line.alpha(0.12)
     };
-    let x = s.ply() as f32 / count.max(1) as f32 * W;
-    let y = H * (1.0 - win_pct(s.ply()) / 100.0);
+    let x = ply as f32 / count.max(1) as f32 * W;
+    let y = H * (1.0 - win_pct(ply) / 100.0);
     let mut shape = phases(Shape::new(), count, W, H, k.c.text_base);
     for y in [H / 4.0, H * 3.0 / 4.0] {
         shape = dashed(shape, [0.0, y], [W, y], k.c.border_base);
@@ -532,10 +540,9 @@ pub fn chart(s: &State, k: &Kit) -> El {
                         .child(legend("Pretas", Color::BLACK)),
                 )
                 .child(ui::mono(
-                    positions.get(s.ply()).map_or_else(
-                        || "—".into(),
-                        |p| score(white_cp(s.game().positions()[s.ply()].turn(), p.cp)),
-                    ),
+                    positions
+                        .get(ply)
+                        .map_or_else(|| "—".into(), |p| score(white_cp(turn, p.cp))),
                     13.0,
                     k.c.text_base,
                 )),
@@ -544,7 +551,7 @@ pub fn chart(s: &State, k: &Kit) -> El {
             el().key("evaluation-graph")
                 .role("slider")
                 .label("Gráfico de avaliação · selecione um lance")
-                .range_value(s.ply() as f64, 0.0, count as f64)
+                .range_value(ply as f64, 0.0, count as f64)
                 .range_step(1.0)
                 .focusable(true)
                 .w_full()

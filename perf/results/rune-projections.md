@@ -44,3 +44,28 @@ em review-moves, +0,8% em review-summary e +0,62% em review-scroll.
 Os quatro resultados foram classificados como `underpowered`. Três pares
 não bastam para afirmar melhora ou regressão de CPU. Em particular, a redução
 de alocações na navegação foi pequena diante do custo total do frame.
+
+## Fase 3 — contagem de exercícios por resultado e cor
+
+A tela executava a seleção completa de exercícios para mostrar um número.
+Cada chamada validava posições e variantes, ordenava os candidatos e removia
+duplicatas. O resumo consultava a mesma contagem duas vezes. Agora cada
+revisão guarda somente dois números calculados sob demanda. Substituir, limpar
+ou acessar o resultado para edição invalida as duas contagens. Iniciar o treino
+continua usando a seleção completa. O gráfico recebe uma projeção emprestada
+das posições e dos dados de exibição. A curva continua sendo construída por frame.
+
+Usamos a versão final da fase 2 como base e repetimos o mesmo procedimento
+com engineroom-metrics. Cada valor é a mediana de três rodadas em release.
+Os testes medem frames após o aquecimento, sem GPU. Não medem a primeira
+seleção de exercícios ou o tempo de análise do Stockfish.
+
+| Cena de 480 meios-lances | p50 em ms | p95 em ms | Alocações por frame, p50 |
+|---|---:|---:|---:|
+| Navegação no resumo | 8,76 → 2,42 | 10,04 → 3,30 | 32.519 → 4.909 |
+| Navegação nos lances | 6,20 → 3,03 | 7,89 → 3,99 | 19.063 → 5.258 |
+| Reconstrução do resumo | 7,63 → 1,65 | 8,81 → 2,04 | 32.186 → 4.576 |
+
+O número final de elementos permaneceu igual nas 15 cenas. As versões foram
+medidas em sequência, sem alternância. A carga da máquina pode afetar os
+tempos. A mediana de 4.909 alocações no resumo se repetiu nas três rodadas.

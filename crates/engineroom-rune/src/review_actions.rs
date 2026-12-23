@@ -9,7 +9,7 @@ use crate::{
 impl State {
     pub(crate) fn live_ready(&self) -> bool {
         let data = self.data();
-        data.real_result.is_some() || (data.real_progress.is_some() && data.live_during_review)
+        data.result().is_some() || (data.real_progress.is_some() && data.live_during_review)
     }
     pub(crate) fn allows_live_during_review(
         bridge: &crate::bridge::Bridge,
@@ -99,7 +99,7 @@ impl State {
         data.live_key = None;
     }
     pub fn can_export_pgn(&self) -> bool {
-        self.data().real_result.is_some()
+        self.data().result().is_some()
             && self.workspace.active.is_some()
             && self.export_policy().is_some()
     }
@@ -118,7 +118,7 @@ impl State {
         if self.export_busy() || self.bridge.is_none() {
             return;
         }
-        let Some(review) = self.data().real_result.clone() else {
+        let Some(review) = self.data().result().clone() else {
             return;
         };
         let Some(entry) = self
@@ -280,7 +280,7 @@ impl State {
                     }
                     Err(error) => self.stop_live_with_error(error.to_string()),
                 }
-            } else if self.data().real_result.is_some() {
+            } else if self.data().result().is_some() {
                 // A live search is only ever submitted once the initial review
                 // completed. Cancelling while it is still running would park the
                 // bridge actor behind that review's `finished` acknowledgement

@@ -891,7 +891,7 @@ mod tests {
     fn restores_incomplete_analysis_as_resumable_not_completed() {
         let mut s = State::fixture();
         s.activate_review(s.workspace.active.expect("review"));
-        s.data_mut().real_result = None;
+        s.data_mut().set_result(None);
         s.data_mut().real_progress = Some((4, 17));
         s.bridge_error = None;
         let restored = roundtrip(&mut s);
@@ -1268,7 +1268,7 @@ mod perf_fixture {
         let mut state = crate::state::State::fixture();
         let pgn = format!("{} *", "Nf3 Nf6 Ng1 Ng8 ".repeat(50));
         state.data_mut().game = crate::game::parse(&pgn).expect("long headless game is legal");
-        state.data_mut().real_result = None;
+        state.data_mut().set_result(None);
         state.data_mut().real_progress = None;
         state.import.pgn.replace_text(pgn);
         state.prepare();

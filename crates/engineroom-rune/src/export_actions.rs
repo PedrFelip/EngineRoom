@@ -130,7 +130,7 @@ impl State {
         let (Some(key), Some(policy), Some(review)) = (
             self.workspace.active,
             self.export_policy(),
-            self.data().real_result.clone(),
+            self.data().result().clone(),
         ) else {
             return;
         };

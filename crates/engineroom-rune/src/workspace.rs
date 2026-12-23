@@ -12,7 +12,7 @@ use crate::{
     positions::{LiveKey, LiveResults},
     variation::Variations,
 };
-use engineroom_backend::review::types::{LearningFocus, ReviewConfig, ReviewResult};
+use engineroom_backend::review::types::{FocusSide, LearningFocus, ReviewConfig, ReviewResult};
 
 /// Engine session IDs are process-local and must change on every reopen,
 /// even for the same workspace key and within the same frame.
@@ -90,7 +90,8 @@ pub(crate) struct ReviewData {
     pub variations: Variations,
     pub active_variation: Option<usize>,
     pub selected_candidate: usize,
-    pub real_result: Option<ReviewResult>,
+    real_result: Option<ReviewResult>,
+    training_counts: [std::cell::OnceCell<usize>; 2],
     pub real_progress: Option<(usize, usize)>,
     pub bridge_error: Option<String>,
     pub session: crate::review_session::ReviewSession,
@@ -117,6 +118,7 @@ impl Default for ReviewData {
             active_variation: None,
             selected_candidate: 0,
             real_result: None,
+            training_counts: Default::default(),
             real_progress: None,
             bridge_error: None,
             session: Default::default(),
@@ -134,6 +136,32 @@ impl Default for ReviewData {
 }
 
 impl ReviewData {
+    pub(crate) fn result(&self) -> &Option<ReviewResult> {
+        &self.real_result
+    }
+
+    pub(crate) fn set_result(&mut self, result: Option<ReviewResult>) {
+        self.training_counts = Default::default();
+        self.real_result = result;
+    }
+
+    pub(crate) fn result_mut(&mut self) -> Option<&mut ReviewResult> {
+        self.training_counts = Default::default();
+        self.real_result.as_mut()
+    }
+
+    /// Selection validates positions and ranks challenges. Only the result
+    /// and side affect the count, so cursor and focus changes can reuse it.
+    pub(crate) fn training_count(&self, side: FocusSide) -> usize {
+        let index = match side {
+            FocusSide::White => 0,
+            FocusSide::Black => 1,
+        };
+        *self.training_counts[index].get_or_init(|| {
+            crate::features::training::eligible_count_for(self.real_result.as_ref(), side)
+        })
+    }
+
     /// The unregistered configure preview of `game`, keeping the board
     /// orientation the user had.
     pub(crate) fn draft(game: Game, flipped: bool) -> Self {
@@ -284,7 +312,7 @@ impl WorkspaceReview {
                 (false, resumed)
             }
             Event::Completed { result } => {
-                self.data.real_result = Some(result);
+                self.data.set_result(Some(result));
                 self.data.real_progress = None;
                 if !std::mem::take(&mut self.data.live_during_review) {
                     self.data.live_key = None;
@@ -870,6 +898,7 @@ impl WorkspaceReview {
                 active_variation,
                 selected_candidate: saved.view.selected_candidate.min(4),
                 real_result: result,
+                training_counts: Default::default(),
                 real_progress: progress,
                 bridge_error: None,
                 session: Default::default(),

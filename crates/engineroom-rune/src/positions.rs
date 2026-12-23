@@ -96,7 +96,7 @@ impl ReviewData {
 
     /// The review's own analysis; only mainline positions have one.
     pub(crate) fn original_analysis(&self, id: PosId) -> Option<&PositionAnalysis> {
-        self.real_result
+        self.result()
             .as_ref()?
             .positions
             .get(id.index())

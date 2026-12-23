@@ -174,7 +174,7 @@ fn review_row(
             ("Analisando", format!("Analisando {done} de {total}"))
         } else if let Some(error) = &entry.data.bridge_error {
             ("Erro", format!("Erro · {error}"))
-        } else if entry.data.real_result.is_some() {
+        } else if entry.data.result().is_some() {
             ("Concluída", "Análise concluída".to_string())
         } else {
             (status.label(), status.detail().to_string())

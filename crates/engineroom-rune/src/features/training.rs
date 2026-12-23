@@ -173,18 +173,6 @@ pub fn eligible_count_for(result: Option<&ReviewResult>, side: FocusSide) -> usi
     })
 }
 
-/// Count of eligible challenges from the exact capped selector used to train.
-#[must_use]
-pub fn eligible_count(result: Option<&ReviewResult>, focus: &LearningFocus) -> usize {
-    eligible_count_for(result, focus.side)
-}
-
-/// Number of challenges offered for the opposite side in the zero state.
-#[must_use]
-pub fn alternate_count(result: Option<&ReviewResult>, focus: &LearningFocus) -> usize {
-    eligible_count_for(result, focus.side.opposite())
-}
-
 /// Portuguese copy describing how the selected player was identified.
 #[must_use]
 pub fn focus_identity_hint(focus: &LearningFocus) -> &'static str {

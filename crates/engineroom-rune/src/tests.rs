@@ -39,7 +39,7 @@ fn imports_configures_reviews_and_returns_to_the_draft() {
     tap(&mut rt, "profile/segment2");
     assert_eq!(rt.state.profile(), state::Profile::Manual);
     tap(&mut rt, "start-review");
-    rt.state.data_mut().real_result = Some(fixtures::result());
+    rt.state.data_mut().set_result(Some(fixtures::result()));
     rt.state.bridge_error = None;
     rt.invalidate();
     rt.frame(0.0);
@@ -257,12 +257,7 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
                 rt.state.data_mut().real_progress = None;
                 rt.state.data_mut().live_running = false;
                 {
-                    let result = rt
-                        .state
-                        .data_mut()
-                        .real_result
-                        .as_mut()
-                        .expect("fixture result");
+                    let result = rt.state.data_mut().result_mut().expect("fixture result");
                     match case {
                         Case::Scored { cp, preliminary } => {
                             let mut position = original.clone();
@@ -387,8 +382,7 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
                 }
                 rt.state
                     .data_mut()
-                    .real_result
-                    .as_mut()
+                    .result_mut()
                     .expect("fixture result")
                     .positions = original_positions.clone();
                 rt.state.data_mut().real_progress = None;
@@ -483,7 +477,7 @@ fn analyzed_feedback_graph_and_critical_navigation_are_interactive() {
         11,
         "Shift+Right finds the next critical analyzed move"
     );
-    rt.state.data_mut().real_result = None;
+    rt.state.data_mut().set_result(None);
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.presented("move-feedback").is_none());
@@ -705,7 +699,7 @@ fn review_settings_and_analysis_states_work() {
     tap(&mut rt, "dialog-lines/segment2");
     assert_eq!(rt.state.preferences.lines, 3);
     tap(&mut rt, "close");
-    rt.state.data_mut().real_result = None;
+    rt.state.data_mut().set_result(None);
     rt.state.data_mut().real_progress = Some((2, 17));
     rt.invalidate();
     rt.frame(0.0);
@@ -1383,7 +1377,7 @@ fn text_file_drop_accepts_extension_and_rejects_other_formats() {
 fn analysis_glare_only_animates_while_running_and_motion_is_enabled() {
     let mut rt = runtime();
     rt.state.page = Page::Review;
-    rt.state.data_mut().real_result = None;
+    rt.state.data_mut().set_result(None);
     rt.state.data_mut().real_progress = Some((3, 17));
     rt.invalidate();
     rt.frame(0.0);
@@ -1747,7 +1741,7 @@ fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
     let mut state = State::fixture();
     state.go_to(0);
     state.preferences.lines = 2;
-    let lines = &mut state.data_mut().real_result.as_mut().unwrap().positions[0].lines;
+    let lines = &mut state.data_mut().result_mut().unwrap().positions[0].lines;
     lines[0].pv = ["e2e4", "e7e5", "g1f3"]
         .map(|s| s.parse().unwrap())
         .to_vec();
@@ -1829,7 +1823,7 @@ fn pages_and_switchable_panels_have_stable_identities() {
     tap(&mut rt, "review-tabs/segment2");
     present(&rt, "review-summary");
     // The empty summary shares the same keyed root.
-    rt.state.data_mut().real_result = None;
+    rt.state.data_mut().set_result(None);
     rt.invalidate();
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);

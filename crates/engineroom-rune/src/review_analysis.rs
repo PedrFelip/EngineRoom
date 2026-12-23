@@ -9,7 +9,7 @@ impl State {
             return None;
         }
 
-        let moves = &self.data().real_result.as_ref()?.moves;
+        let moves = &self.data().result().as_ref()?.moves;
         let class = moves
             .get(ply - 1)
             .filter(|m| m.played.ply == ply)

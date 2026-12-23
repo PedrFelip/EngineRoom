@@ -436,7 +436,7 @@ pub(super) fn workspace(
         .child(playback(s, k))
 }
 fn learning(s: &State, k: &Kit) -> El {
-    let filter = player::selector(s, k, "learning-filter", "Escolher jogador");
+    let filter = player::selector(s.data(), k, "learning-filter", "Escolher jogador");
     let mut items = col().gap(8.0).child(filter);
     let critical: Vec<usize> = (1..=s.game().moves.len())
         .filter(|&p| s.critical_matches(p))
@@ -481,7 +481,7 @@ fn learning(s: &State, k: &Kit) -> El {
     }
     items = items.child(moves);
     items = items.child(player::training_entry(
-        s,
+        s.data(),
         k,
         "start-training",
         "start-training-opposite",

@@ -54,7 +54,7 @@ fn mainline_repeated_fen_uses_its_ply_and_live_candidate_policy() {
     let mut state = State::fixture();
     let initial = state.game().positions()[0].clone();
     state.data_mut().game.replace_position(1, initial);
-    let positions = &mut state.data_mut().real_result.as_mut().unwrap().positions;
+    let positions = &mut state.data_mut().result_mut().unwrap().positions;
     positions[1].fen = positions[0].fen.clone();
     positions[0].cp = 10;
     positions[1].cp = 42;
@@ -80,7 +80,7 @@ fn mainline_repeated_fen_uses_its_ply_and_live_candidate_policy() {
 #[test]
 fn classification_lookup_handles_non_sequential_results() {
     let mut state = State::fixture();
-    let moves = &mut state.data_mut().real_result.as_mut().unwrap().moves;
+    let moves = &mut state.data_mut().result_mut().unwrap().moves;
     moves.swap(0, 1);
     assert_eq!(
         state.classification(1),

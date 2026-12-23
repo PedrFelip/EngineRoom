@@ -140,7 +140,7 @@ impl State {
     fn invalidate_training_live(&mut self) {
         let mut id = None;
         let mut request_id = 0;
-        let completed = self.data().real_result.is_some();
+        let completed = self.data().result().is_some();
         self.workspace.update_live(|data| {
             id = data.session.id().map(str::to_owned);
             request_id = data.session.invalidate_live();
@@ -259,7 +259,7 @@ impl State {
         self.training.key = Some(key);
         // Train on the pre-move board with the chosen player at the bottom.
         self.training.board.flipped = focus.side == FocusSide::Black;
-        let Some(result) = self.data().real_result.as_ref() else {
+        let Some(result) = self.data().result().as_ref() else {
             self.training.phase = Phase::Gate;
             self.training.message = Some(GATE_INCOMPLETE.into());
             return;
@@ -338,7 +338,7 @@ impl State {
         if ply < 2 {
             return None;
         }
-        let result = self.data().real_result.as_ref()?;
+        let result = self.data().result().as_ref()?;
         let base: Chess = result
             .positions
             .get(ply - 2)?

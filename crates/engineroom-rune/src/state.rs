@@ -247,7 +247,7 @@ impl State {
         self.data().selected_candidate
     }
     pub fn real_result(&self) -> &Option<engineroom_backend::review::types::ReviewResult> {
-        &self.data().real_result
+        self.data().result()
     }
     pub fn real_progress(&self) -> Option<(usize, usize)> {
         self.data().real_progress

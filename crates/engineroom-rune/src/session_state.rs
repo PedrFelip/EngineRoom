@@ -402,7 +402,7 @@ impl State {
             self.workspace.default_profile as u8,
             self.workspace.default_depth,
             self.workspace.default_manual_time,
-            self.data().real_result.is_some(),
+            self.data().result().is_some(),
             self.data().real_progress,
         )
             .hash(&mut hash);
@@ -510,7 +510,7 @@ mod revision_tests {
         let key = review.key;
         review.data.session.open("background".into());
         review.data.real_progress = None;
-        let result = state.workspace.reviews[0].data.real_result.clone().unwrap();
+        let result = state.workspace.reviews[0].data.result().clone().unwrap();
         state.capture_checkpoint(state.workspace_stamp());
         let route = |state: &mut State, sequence, event| {
             assert_eq!(

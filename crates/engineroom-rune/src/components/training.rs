@@ -2,7 +2,7 @@
 
 use super::{board, player, review, ui};
 use crate::{
-    features::training::{Outcome, Phase, eligible_count_for, focus_identity_hint, side_label},
+    features::training::{Outcome, Phase, focus_identity_hint, side_label},
     layout::Layout,
     state::{FrameAnalysis, State},
 };
@@ -137,13 +137,13 @@ fn labelled(key: &str, title: &str, k: &Kit) -> El {
 /// Explicit White/Black selector showing the actual player names. A flip never
 /// changes the player once identity is inferred or explicitly chosen.
 fn side_filter(s: &State, k: &Kit) -> El {
-    player::selector(s, k, "training-side-filter", "Escolher jogador")
+    player::selector(s.data(), k, "training-side-filter", "Escolher jogador")
 }
 
 fn gate(s: &State, k: &Kit) -> El {
     let focus = s.focus();
     let selected = side_label(focus.side);
-    let alternate = eligible_count_for(s.data().real_result.as_ref(), focus.side.opposite());
+    let alternate = s.data().training_count(focus.side.opposite());
     let mut body = col()
         .key("training-gate")
         .role("alert")

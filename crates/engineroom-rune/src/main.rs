@@ -551,7 +551,7 @@ fn spec() -> AppSpec<State> {
             ("training-empty", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.data_mut().real_result = None;
+                s.data_mut().set_result(None);
                 s.start_training();
             }),
             ("preview-coach", |s| {
@@ -635,12 +635,7 @@ fn spec() -> AppSpec<State> {
             ("review-mate", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.data_mut()
-                    .real_result
-                    .as_mut()
-                    .expect("fixture result")
-                    .positions[0]
-                    .cp = 99_997;
+                s.data_mut().result_mut().expect("fixture result").positions[0].cp = 99_997;
             }),
             ("review-flipped", |s| {
                 *s = State::fixture();
@@ -650,21 +645,17 @@ fn spec() -> AppSpec<State> {
             ("review-preliminary", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.data_mut()
-                    .real_result
-                    .as_mut()
-                    .expect("fixture result")
-                    .positions[0]
-                    .search = Some(engineroom_backend::review::types::Search {
-                    purpose: "playback".into(),
-                    movetime_ms: 500,
-                    multipv: 1,
-                });
+                s.data_mut().result_mut().expect("fixture result").positions[0].search =
+                    Some(engineroom_backend::review::types::Search {
+                        purpose: "playback".into(),
+                        movetime_ms: 500,
+                        multipv: 1,
+                    });
             }),
             ("review-loading", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.data_mut().real_result = None;
+                s.data_mut().set_result(None);
                 s.data_mut().real_progress = Some((5, 17));
             }),
             ("review-variation-feedback", |s| {
@@ -762,26 +753,26 @@ fn spec() -> AppSpec<State> {
                 s.page = Page::Review;
                 let pgn = format!("{} *", "Nf3 Nf6 Ng1 Ng8 ".repeat(50));
                 s.data_mut().game = game::parse(&pgn).expect("long headless game is legal");
-                s.data_mut().real_result = None;
+                s.data_mut().set_result(None);
             }),
             ("demo-progress", |s| {
                 *s = State::fixture();
                 s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
-                s.data_mut().real_result = None;
+                s.data_mut().set_result(None);
                 s.data_mut().real_progress = Some((10, 17));
             }),
             ("demo-error", |s| {
                 *s = State::fixture();
                 s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
-                s.data_mut().real_result = None;
+                s.data_mut().set_result(None);
                 s.set_review_error(Some("É necessário tentar novamente.".into()));
             }),
             ("preview", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.data_mut().real_result = None;
+                s.data_mut().set_result(None);
             }),
             ("home-search-error", |s| {
                 s.import.source = ImportSource::ChessCom;

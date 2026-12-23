@@ -123,7 +123,7 @@ impl State {
     /// The review fixture with challenges for both players.
     pub fn training_fixture() -> Self {
         let mut state = Self::fixture();
-        if let Some(result) = state.data_mut().real_result.as_mut() {
+        if let Some(result) = state.data_mut().result_mut() {
             with_white_mistakes(result);
         }
         state
@@ -135,7 +135,7 @@ impl State {
     pub fn fixture_with(pgn: &str) -> Self {
         let mut state = Self::default();
         state.data_mut().game = game::parse(pgn).expect("fixture PGN");
-        state.data_mut().real_result = Some(result_for(pgn));
+        state.data_mut().set_result(Some(result_for(pgn)));
         state.register_review(engineroom_backend::review::types::ReviewConfig {
             pgn: pgn.into(),
             meta: core::extract(pgn).unwrap().meta,

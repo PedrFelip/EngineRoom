@@ -1,21 +1,19 @@
 //! Accuracy, phase breakdown and classification counts from the analyzed game.
 use super::{player, review_feedback, review_graph, ui};
 use crate::{
-    features::{
-        export::PolicyChoice,
-        training::{eligible_count, side_label},
-    },
+    features::{export::PolicyChoice, training::side_label},
     review_data::CLASSES,
-    state::State,
+    state::{ReviewData, State},
 };
 use engineroom_backend::review::types::FocusSide;
 use rune::{Color, El, col, el, row};
 use rune_kit::{ControlSize, Kit, SegmentedControl, Switch};
+use shakmaty::Position;
 
-fn training_card(s: &State, k: &Kit) -> El {
-    let focus = s.focus();
-    let count = eligible_count(s.data().real_result.as_ref(), &focus);
-    let game = s.game();
+fn training_card(data: &ReviewData, k: &Kit) -> El {
+    let focus = data.focus;
+    let count = data.training_count(focus.side);
+    let game = &data.game;
     let selected = if focus.side == FocusSide::White {
         &game.white
     } else {
@@ -41,13 +39,13 @@ fn training_card(s: &State, k: &Kit) -> El {
             .w_full(),
         )
         .child(player::selector(
-            s,
+            data,
             k,
             "summary-player",
             "Trocar jogador",
         ))
         .child(player::training_entry(
-            s,
+            data,
             k,
             "summary-training",
             "summary-training-opposite",
@@ -139,7 +137,8 @@ fn export_card(s: &State, k: &Kit) -> El {
 }
 
 pub fn view(s: &State, k: &Kit) -> El {
-    if let Some(result) = &s.real_result() {
+    let data = s.data();
+    if let Some(result) = data.result() {
         let mut counts = col().gap(8.0);
         let totals = classification_counts(&result.moves);
         for (index, class) in CLASSES.into_iter().enumerate() {
@@ -158,8 +157,17 @@ pub fn view(s: &State, k: &Kit) -> El {
         }
         return col()
             .gap(16.0)
-            .child(training_card(s, k))
-            .child(review_graph::chart(s, k))
+            .child(training_card(data, k))
+            .child(review_graph::chart(
+                review_graph::Chart {
+                    positions: &result.positions,
+                    count: data.game.moves.len(),
+                    ply: data.ply,
+                    turn: data.game.positions()[data.ply].turn(),
+                    dark: s.preferences.appearance == crate::state::Appearance::Dark,
+                },
+                k,
+            ))
             .child(export_card(s, k))
             .child(accuracy(result.accuracy.white, result.accuracy.black, k))
             .child(ui::section(
