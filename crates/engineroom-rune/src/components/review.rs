@@ -1108,19 +1108,18 @@ static DOWNLOAD: Icon = Icon {
     body: r#"<path d="M8 2v8m-3-3 3 3 3-3M3 11v2h10v-2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-fn export_button(s: &State, k: &Kit) -> El {
+fn export_button(k: &Kit) -> El {
     ui::icon_feedback(
         IconButton::new(&DOWNLOAD)
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::ExtraLarge)
             .label("Exportar PGN anotado")
             .help("Exportar PGN anotado")
-            .disabled(s.bridge.is_none() || s.export_busy())
             .build(k),
         k,
     )
     .key("export-annotated-pgn")
-    .on_press(State::export_pgn)
+    .on_press(|s: &mut State| s.review.export_open = true)
 }
 
 pub(super) fn promotion_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
@@ -1179,6 +1178,7 @@ pub fn view(
         return super::preview::view(s, k, layout);
     }
     review_analysis::dialog(s, k, layers);
+    super::export_dialog::build(s, k, layers);
     promotion_dialog(s, k, layers);
     let subtitle = if s.export_in_progress() {
         ui::label("Exportando PGN…", 12.0, k.c.text_muted).role("status")
@@ -1191,10 +1191,6 @@ pub fn view(
             k.c.text_muted,
         )
     };
-    // The summary owns the export action only while its panel is visible.
-    let summary_visible = s.review_tab() == ReviewTab::Summary
-        && s.review_sidebar.is_open()
-        && (!layout.stacked_review() || s.compact_panel());
     let header = row()
         .min_h(layout.header_height())
         .px(16.0)
@@ -1219,7 +1215,7 @@ pub fn view(
         .children(
             (layout.stacked_review() || !s.review_sidebar.is_open()).then(|| panel_toggle(s, k)),
         )
-        .children((!summary_visible && s.can_export_pgn()).then(|| export_button(s, k)))
+        .children(s.data().result().is_some().then(|| export_button(k)))
         .child(
             ui::icon_feedback(
                 IconButton::new(&super::icons::MORE)

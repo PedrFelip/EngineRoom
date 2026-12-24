@@ -51,6 +51,18 @@ impl PlaySession {
         }
     }
     /// Whether the human may move on the visible board right now.
+    /// Whose turn it is, or that the match is over.
+    pub fn status_label(&self) -> &'static str {
+        if self.game.result.is_some() {
+            "Partida encerrada"
+        } else if self.request.is_some() {
+            "Stockfish pensando"
+        } else if self.game.human_turn() {
+            "Sua vez"
+        } else {
+            "Vez do Stockfish"
+        }
+    }
     pub fn can_move(&self) -> bool {
         self.game.human_turn() && self.cursor == self.game.moves.len() && self.request.is_none()
     }

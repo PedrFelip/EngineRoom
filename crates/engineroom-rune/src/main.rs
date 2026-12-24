@@ -61,6 +61,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let content = match s.page {
         Page::Play => components::play::view(s, k, layout, &mut layers, &frame),
         Page::Puzzles => components::puzzles::view(s, k, layout, &frame),
+        Page::Start => components::start::view(s, k, layout),
         Page::Home => components::home::view(s, k, layout),
         Page::Configure => components::home::configure(s, k, layout),
         Page::Review => components::review::view(s, k, layout, &mut layers, &frame),
@@ -119,7 +120,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if !matches!(s.page, Page::Review | Page::Play | Page::Puzzles)
         || (s.page == Page::Play && s.play.game().is_none())
-        || s.review.settings_open
+        || s.review.dialog_open()
         || s.sessions.folder_editor.is_some()
         || s.sessions.drag.is_some()
         || s.promotion_pending().is_some()
@@ -276,6 +277,31 @@ fn spec() -> AppSpec<State> {
         fonts: theme::FONTS,
         families: theme::FAMILIES,
         scenes: &[
+            ("start", |s| {
+                fixtures::start_scene(s, fixtures::play_scene(2));
+            }),
+            ("start-light", |s| {
+                fixtures::start_scene(s, fixtures::play_scene(2));
+                s.preferences.appearance = Appearance::Light;
+            }),
+            ("start-review", |s| {
+                fixtures::start_scene(s, fixtures::workspace_scene());
+                s.sessions.last_visited = s
+                    .workspace
+                    .reviews
+                    .last()
+                    .map(|entry| session_style::SessionKey::Review(entry.key));
+            }),
+            ("start-empty", |s| {
+                *s = State::default();
+                s.page = Page::Start;
+                s.puzzles = puzzles::Training::fixture();
+            }),
+            ("start-puzzles-failed", |s| {
+                fixtures::start_scene(s, fixtures::play_scene(1));
+                s.puzzles = Default::default();
+                s.puzzles.unavailable("sem dados");
+            }),
             ("puzzles", |s| {
                 s.page = Page::Puzzles;
                 s.puzzles = puzzles::Training::fixture();
@@ -616,12 +642,14 @@ fn spec() -> AppSpec<State> {
                 s.page = Page::Review;
                 s.set_review_tab(state::ReviewTab::Summary);
                 s.export_select_policy(features::export::PolicyChoice::Coach);
+                s.review.export_open = true;
             }),
             ("review-export-custom", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
                 s.set_review_tab(state::ReviewTab::Summary);
                 s.export_select_policy(features::export::PolicyChoice::Custom);
+                s.review.export_open = true;
             }),
             ("review", |s| {
                 *s = State::fixture();
@@ -786,7 +814,7 @@ fn spec() -> AppSpec<State> {
             }),
             ("history-error", |s| {
                 s.page = Page::History;
-                s.history.error = Some("Não foi possível carregar o histórico.".into());
+                s.history.error = Some("Banco de dados ocupado.".into());
             }),
             ("history-no-results", |s| {
                 s.page = Page::History;
@@ -828,45 +856,7 @@ fn spec() -> AppSpec<State> {
             ("history", |s| s.page = Page::History),
             ("history-list", |s| {
                 s.page = Page::History;
-                let games = [
-                    ("José Silva", "Ana Costa", "1-0", "auto-deep", 91.4, 78.2),
-                    (
-                        "Marina Alves",
-                        "José Silva",
-                        "1/2-1/2",
-                        "auto-fast",
-                        84.0,
-                        85.3,
-                    ),
-                    (
-                        "José Silva",
-                        "Rafael Nogueira de Albuquerque",
-                        "0-1",
-                        "manual",
-                        62.7,
-                        88.9,
-                    ),
-                ];
-                s.history.items = (1..)
-                    .zip(games)
-                    .map(|(id, (white, black, result, analysis, w, b))| {
-                        engineroom_backend::db::games::GameSummary {
-                            id,
-                            white: white.into(),
-                            black: black.into(),
-                            result: result.into(),
-                            plies: 48,
-                            engine_tier: "custom".into(),
-                            mode: engineroom_backend::db::mode::Mode::Depth,
-                            analysis_kind: analysis.into(),
-                            depth: 20,
-                            multipv: 2,
-                            accuracy_white: w,
-                            accuracy_black: b,
-                            created_at: format!("2026-11-1{id} 14:32:08"),
-                        }
-                    })
-                    .collect();
+                s.history.items = fixtures::saved_reviews();
                 s.history.total = 3;
             }),
             ("history-search-delete", |s| {
@@ -966,7 +956,11 @@ fn spec() -> AppSpec<State> {
                 | s.connect_puzzles()
                 | s.tick(now)
                 | s.poll_bridge()
-                | s.puzzles.poll(s.page == Page::Puzzles, tx)
+                | s.puzzles.poll(
+                    s.page == Page::Puzzles,
+                    matches!(s.page, Page::Puzzles | Page::Start),
+                    tx,
+                )
                 | s.updater.poll(tx);
             let training = s.page == Page::Puzzles && s.puzzles.training();
             let motion = &mut s.puzzles.round.motion;
@@ -1033,7 +1027,7 @@ fn spec() -> AppSpec<State> {
                     || matches!(&key.key, rune::Key::Text(text) if text.eq_ignore_ascii_case("b"))
                     || tx.key_base() == Some('b'))
             {
-                if !s.review.settings_open
+                if !s.review.dialog_open()
                     && s.sessions.folder_editor.is_none()
                     && s.promotion_pending().is_none()
                     && !tx.key_repeat()

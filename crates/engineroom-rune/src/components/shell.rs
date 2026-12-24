@@ -272,15 +272,7 @@ fn play_row(
     } else {
         &entry.game
     };
-    let status = if game.result.is_some() {
-        "Partida encerrada"
-    } else if entry.request.is_some() {
-        "Stockfish pensando"
-    } else if game.human_turn() {
-        "Sua vez"
-    } else {
-        "Vez do Stockfish"
-    };
+    let status = entry.status_label();
     let title = format!("Partida {key} · {}", game.opponent_label());
     let folder_name = folder.map_or("Sem pasta", |folder| folder.name.as_str());
     let session_key = SessionKey::Play(key);
@@ -399,14 +391,15 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 )
                 .child(toggle(true, k)),
         )
+        .child(nav(Page::Start, "start-nav", "Início", &icons::HOME))
         .child(nav(
             Page::Play,
             "play-nav",
             "Jogar contra Stockfish",
             &icons::GAME,
         ))
+        .child(nav(Page::Home, "home-nav", "Revisar", &icons::REVIEW))
         .child(nav(Page::Puzzles, "puzzles-nav", "Puzzles", &icons::STAR))
-        .child(nav(Page::Home, "home-nav", "Nova revisão", &icons::REVIEW))
         .child(nav(
             Page::History,
             "history-nav",
@@ -875,14 +868,14 @@ pub fn view(
                 .child(rail_divider(k))
                 .child(
                     rail_button(
-                        &icons::REVIEW,
-                        "Nova revisão",
-                        matches!(s.page, Page::Home | Page::Configure),
+                        &icons::HOME,
+                        "Início",
+                        s.page == Page::Start,
                         ControlSize::ExtraLarge,
                         k,
                     )
-                    .key("rail-home")
-                    .on_press(|s: &mut State| s.navigate(Page::Home)),
+                    .key("rail-start")
+                    .on_press(|s: &mut State| s.navigate(Page::Start)),
                 )
                 .child(
                     rail_button(
@@ -894,6 +887,17 @@ pub fn view(
                     )
                     .key("rail-play")
                     .on_press(|s: &mut State| s.open_play_setup()),
+                )
+                .child(
+                    rail_button(
+                        &icons::REVIEW,
+                        "Revisar",
+                        matches!(s.page, Page::Home | Page::Configure),
+                        ControlSize::ExtraLarge,
+                        k,
+                    )
+                    .key("rail-home")
+                    .on_press(|s: &mut State| s.navigate(Page::Home)),
                 )
                 .child(
                     rail_button(

@@ -13,7 +13,7 @@ run_app() {
   { "$binary" "$@" 2>&1 1>&3 | tee -a "$stderr_log" >&2; } 3>&1
 }
 run_app --snap artifacts/home.png --tree artifacts/home.json --scale 1
-for scene in puzzles puzzles-home puzzles-home-light puzzles-home-new puzzles-progress puzzles-daily puzzles-library puzzles-history puzzles-history-empty puzzles-celebration play play-game play-many play-grouped play-drag sessions sessions-colors sessions-grouped sessions-menu sessions-grouped-light sessions-drag folder-menu folder-editor home-file home-chesscom home-valid home-invalid home-light configure configure-deep manual review opening summary history history-list settings settings-light settings-analysis settings-storage; do
+for scene in start start-light start-review start-empty start-puzzles-failed puzzles puzzles-home puzzles-home-light puzzles-home-new puzzles-progress puzzles-daily puzzles-library puzzles-history puzzles-history-empty puzzles-celebration review-export-coach review-export-custom play play-game play-many play-grouped play-drag sessions sessions-colors sessions-grouped sessions-menu sessions-grouped-light sessions-drag folder-menu folder-editor home-file home-chesscom home-valid home-invalid home-light configure configure-deep manual review opening summary history history-list settings settings-light settings-analysis settings-storage; do
   run_app --scene "$scene" --snap "artifacts/$scene.png" --tree "artifacts/$scene.json" --scale 1
 done
 run_app --scene puzzles --script scripts/puzzle-hints.json --at 1 --snap artifacts/hint.png --tree artifacts/hint.json --scale 1
@@ -58,6 +58,8 @@ python3 scripts/check-training.py
 run_app --scene review --script scripts/review.json --at 3.8 --snap artifacts/interaction.png --tree artifacts/interaction.json --scale 1
 run_app --script scripts/settings.json --at 4 --snap artifacts/settings-interaction.png --tree artifacts/settings-interaction.json --scale 1
 run_app --script scripts/import.json --at 3.8 --snap artifacts/import.png --tree artifacts/import.json --scale 1
+# Resuming the last session takes one press on the start page.
+run_app --scene start --script scripts/start.json --at 1 --snap artifacts/start-resumed.png --tree artifacts/start-resumed.json --scale 1
 run_app --scene opening --size 1100x860 --snap artifacts/compact.png --tree artifacts/compact.json --scale 1
 for scene in home-file home-chesscom home-valid home-invalid configure configure-deep manual; do
   for size in 720x560 1440x1080; do
@@ -65,7 +67,7 @@ for scene in home-file home-chesscom home-valid home-invalid configure configure
   done
 done
 # Sidebar states in both themes and at the minimum and roomy window sizes.
-for scene in home-light review-light configure history settings settings-light demo-collapsed; do
+for scene in start home-light review-light configure history settings settings-light demo-collapsed; do
   for size in 720x560 1440x1080; do
     run_app --scene "$scene" --size "$size" --snap "artifacts/sidebar-$scene-$size.png" --tree "artifacts/sidebar-$scene-$size.json" --scale 1
   done

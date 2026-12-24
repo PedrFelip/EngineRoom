@@ -218,7 +218,7 @@ impl HistoryState {
 
     pub(crate) fn error_context(&self) -> &'static str {
         match self.operation {
-            Some(HistoryOperation::List) => "Não foi possível carregar o histórico",
+            Some(HistoryOperation::List) => "Não foi possível carregar as revisões salvas",
             Some(HistoryOperation::Page { .. }) => "Não foi possível carregar mais partidas",
             Some(HistoryOperation::Open {
                 reanalyze: false, ..

@@ -4,13 +4,14 @@ from pathlib import Path
 
 ARTIFACTS = Path(__file__).resolve().parent.parent / "artifacts"
 SCENES = (
+    "start", "start-light", "start-review", "start-empty", "start-puzzles-failed",
     "home", "configure", "manual", "review", "opening", "summary", "history", "history-list",
     "settings", "settings-light", "settings-analysis", "settings-storage",
     "interaction", "settings-interaction", "import", "compact", "page-navigation",
 )
 # Every page root is keyed; the navigation script ends on the play setup.
 PAGES = (
-    "import-page", "configure-page", "review-page", "history-page",
+    "start-page", "import-page", "configure-page", "review-page", "history-page",
     "settings-page", "play-setup-page", "special-modes-page",
 )
 def walk(node):
@@ -54,7 +55,14 @@ for scene in SCENES:
     else:
         assert "chessboard" not in keyed, scene
     if scene == "home":
-        assert "pgn-editor" in keyed and "continue" in keyed
+        assert all(key in keyed for key in ("pgn-editor", "profile", "start-review"))
+    if scene.startswith("start"):
+        assert "start-page" in keyed and "start-new-game" in keyed, scene
+        resumes = scene != "start-empty"
+        assert ("start-continue" in keyed) == resumes, scene
+        assert ("start-recents" in keyed) == resumes, scene
+        assert ("start-puzzles-failed" in keyed) == (scene == "start-puzzles-failed"), scene
+        assert ("start-progress" in keyed) == (scene == "start-review"), scene
     if scene == "manual":
         assert keyed["depth"]["role"] == "slider"
     if scene == "history":
@@ -82,3 +90,9 @@ for scene in SCENES:
         shown = [page for page in PAGES if page in keyed]
         assert shown == ["play-setup-page"], ("navigation ends on play setup", shown)
     print(f"{scene}: {len(elements)} elements, bounds and interactions OK")
+
+resumed = json.loads((ARTIFACTS / "start-resumed.json").read_text())
+assert not resumed["warnings"], resumed["warnings"]
+keys = {e.get("key") for e in resumed["elements"]}
+assert "start-page" not in keys and "square-e4" in keys, "one press resumes the match"
+print("start-resumed: one press resumes the match")

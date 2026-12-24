@@ -36,7 +36,7 @@ fn back_button(k: &Kit) -> El {
     shortcut_button("puzzle-home", "Voltar", "Esc", false, k)
         .on_press(|s: &mut State| s.puzzles.home())
 }
-fn progress_bar(label: &str, value: f32, color: Color, k: &Kit) -> El {
+pub(super) fn progress_bar(label: &str, value: f32, color: Color, k: &Kit) -> El {
     let value = value.clamp(0., 1.);
     row()
         .role("progressbar")
@@ -84,7 +84,7 @@ fn level(t: &Training, k: &Kit) -> El {
         ))
 }
 /// Solves of today against the goal, over their bar.
-fn goal(t: &Training, k: &Kit) -> El {
+pub(super) fn goal(t: &Training, k: &Kit) -> El {
     let (solved, goal) = t
         .overview
         .as_ref()
@@ -126,6 +126,55 @@ fn days(count: u32) -> String {
 }
 fn clock(seconds: u64) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// What the hub and the start page say about today's puzzle.
+pub(super) struct DailySummary {
+    pub tag: String,
+    pub tag_color: Color,
+    pub detail: String,
+    pub action: &'static str,
+    pub available: bool,
+}
+pub(super) fn daily_summary(t: &Training, k: &Kit) -> DailySummary {
+    let resume = t.in_progress(Mode::Daily);
+    let daily = t.overview.as_ref().and_then(|o| o.daily.as_ref());
+    let result = daily.and_then(|d| d.result.as_ref());
+    let solved = result.is_some_and(|(outcome, _)| outcome == "Acerto");
+    DailySummary {
+        tag: match result {
+            Some(_) if solved => "Resolvido".into(),
+            Some(_) => "Tentado".into(),
+            None => t.overview.as_ref().map_or("", |o| &o.date).to_string(),
+        },
+        tag_color: if solved {
+            k.c.success.fg
+        } else {
+            k.c.text_muted
+        },
+        detail: match (daily, result) {
+            (_, Some((_, seconds))) if solved => {
+                format!("Você acertou em {}. Amanhã tem outro.", clock(*seconds))
+            }
+            (_, Some(_)) if resume => {
+                "O resultado de hoje já conta, mas você pode terminar o puzzle.".into()
+            }
+            (_, Some(_)) => "Não foi desta vez. Reveja a posição ou volte amanhã.".into(),
+            (Some(d), None) => format!(
+                "Um puzzle por dia, o mesmo até a meia-noite. Dificuldade {}.",
+                d.puzzle.rating
+            ),
+            (None, None) => "Disponível assim que a biblioteca estiver pronta.".into(),
+        },
+        action: if resume {
+            "Continuar puzzle"
+        } else if result.is_some() {
+            "Rever puzzle"
+        } else {
+            "Resolver puzzle"
+        },
+        available: daily.is_some(),
+    }
 }
 
 /// The training hub. The adaptive mode is always one press away.
@@ -185,7 +234,6 @@ fn home(s: &State, k: &Kit, layout: Layout) -> El {
     };
 
     let resume = t.in_progress(Mode::Adaptive);
-    let resume_daily = t.in_progress(Mode::Daily);
     let adaptive = mode(
         "Treino adaptativo",
         ui::label(format!("Rating {}", t.score.rating), 13., k.c.text_muted),
@@ -204,54 +252,14 @@ fn home(s: &State, k: &Kit, layout: Layout) -> El {
         .on_press(|s: &mut State| s.puzzles.open_adaptive()),
     );
 
-    let daily = t.overview.as_ref().and_then(|o| o.daily.as_ref());
-    let result = daily.and_then(|d| d.result.as_ref());
-    let solved = result.is_some_and(|(outcome, _)| outcome == "Acerto");
-    let date = t.overview.as_ref().map_or("", |o| &o.date);
+    let summary = daily_summary(t, k);
     let daily = mode(
         "Puzzle diário",
-        ui::label(
-            match result {
-                Some(_) if solved => "Resolvido",
-                Some(_) => "Tentado",
-                None => date,
-            },
-            13.,
-            if solved {
-                k.c.success.fg
-            } else {
-                k.c.text_muted
-            },
-        ),
-        match (daily, result) {
-            (_, Some((_, seconds))) if solved => {
-                format!("Você acertou em {}. Amanhã tem outro.", clock(*seconds))
-            }
-            (_, Some(_)) if resume_daily => {
-                "O resultado de hoje já conta, mas você pode terminar o puzzle.".into()
-            }
-            (_, Some(_)) => "Não foi desta vez. Reveja a posição ou volte amanhã.".into(),
-            (Some(d), None) => format!(
-                "Um puzzle por dia, o mesmo até a meia-noite. Dificuldade {}.",
-                d.puzzle.rating
-            ),
-            (None, None) => "Disponível assim que a biblioteca estiver pronta.".into(),
-        },
-        shortcut_button(
-            "puzzle-daily",
-            if resume_daily {
-                "Continuar puzzle"
-            } else if result.is_some() {
-                "Rever puzzle"
-            } else {
-                "Resolver puzzle"
-            },
-            "2",
-            false,
-            k,
-        )
-        .disabled(daily.is_none())
-        .on_press(|s: &mut State| s.puzzles.open_daily()),
+        ui::label(summary.tag, 13., summary.tag_color),
+        summary.detail,
+        shortcut_button("puzzle-daily", summary.action, "2", false, k)
+            .disabled(!summary.available)
+            .on_press(|s: &mut State| s.puzzles.open_daily()),
     );
 
     let progress = t.overview.as_ref().map(|o| &o.progress);

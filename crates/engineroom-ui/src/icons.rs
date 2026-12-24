@@ -27,6 +27,15 @@ pub static PLUS: Icon = Icon {
         "</g>"
     ),
 };
+pub static HOME: Icon = Icon {
+    name: "home",
+    view: 16.0,
+    body: concat!(
+        "<g fill=\"currentColor\" stroke=\"none\">",
+        include_str!("../../../assets/home-16.svg"),
+        "</g>"
+    ),
+};
 pub static HISTORY: Icon = Icon {
     name: "history",
     view: 16.0,

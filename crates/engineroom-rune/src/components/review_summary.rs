@@ -1,13 +1,13 @@
 //! Accuracy, phase breakdown and classification counts from the analyzed game.
 use super::{player, review_feedback, review_graph, ui};
 use crate::{
-    features::{export::PolicyChoice, training::side_label},
+    features::training::side_label,
     review_data::CLASSES,
     state::{ReviewData, State},
 };
 use engineroom_backend::review::types::FocusSide;
 use rune::{Color, El, col, el, row};
-use rune_kit::{ControlSize, Kit, SegmentedControl, Switch};
+use rune_kit::Kit;
 use shakmaty::Position;
 
 fn training_card(data: &ReviewData, k: &Kit) -> El {
@@ -53,89 +53,6 @@ fn training_card(data: &ReviewData, k: &Kit) -> El {
     ui::section("Aprenda com os erros", card, k)
 }
 
-/// Annotation policy, optional Luau script, preview and export.
-fn export_card(s: &State, k: &Kit) -> El {
-    let choice = s.export_choice();
-    let labels = PolicyChoice::ALL.map(PolicyChoice::label);
-    let policy = SegmentedControl::new(
-        &labels,
-        PolicyChoice::ALL.iter().position(|p| *p == choice.policy),
-    )
-    .label("Política de anotação")
-    .width(None)
-    .on_pick(|s: &mut State, index, _| {
-        s.export_select_policy(PolicyChoice::ALL[index.min(PolicyChoice::ALL.len() - 1)])
-    })
-    .build(k)
-    .key("export-policy");
-    let mut card = col().key("export-card").gap(10.0).child(policy).child(
-        ui::label(choice.policy.description(), 13.0, k.c.text_muted)
-            .wrap()
-            .w_full(),
-    );
-    if choice.policy == PolicyChoice::Custom {
-        let pick = ui::button("export-pick-script", "Escolher script .luau", k);
-        card = card
-            .child(if s.script_loading() {
-                pick.disabled(true)
-            } else {
-                pick.on_press(State::export_pick_script)
-            })
-            .child(
-                ui::label(
-                    choice.custom.as_ref().map_or_else(
-                        || "Nenhum script carregado.".into(),
-                        |custom| format!("Script: {}", custom.name),
-                    ),
-                    12.0,
-                    k.c.text_muted,
-                )
-                .key("export-script-name"),
-            )
-            .children(choice.script_error.as_deref().map(|error| {
-                ui::label(error, 12.0, k.c.danger.fg)
-                    .key("export-script-error")
-                    .role("alert")
-                    .wrap()
-                    .w_full()
-            }))
-            .child(
-                Switch::new(choice.engine_lines)
-                    .control_size(ControlSize::Small)
-                    .label("Permitir linhas do motor no script")
-                    .on_toggle(State::export_toggle_engine_lines)
-                    .build(k)
-                    .key("export-engine-data"),
-            );
-    }
-    let busy = s.export_busy();
-    let preview = ui::button("export-preview", "Visualizar anotações", k);
-    let export = ui::button("export-run", "Exportar PGN anotado", k);
-    card = card.child(
-        row()
-            .gap(10.0)
-            .flex_wrap()
-            .children((choice.policy != PolicyChoice::Standard).then(|| {
-                if s.can_preview_annotations() {
-                    // Preview swaps the whole review surface in one frame, so
-                    // no engine surface crossfades over a Worksheet question.
-                    preview.on_press(|s: &mut State, tx: &mut rune::Tx| {
-                        tx.settle();
-                        s.open_annotation_preview();
-                    })
-                } else {
-                    preview.disabled(true)
-                }
-            }))
-            .child(if busy || !s.can_export_pgn() {
-                export.disabled(true)
-            } else {
-                export.on_press(State::export_pgn)
-            }),
-    );
-    ui::section("Exportar PGN anotado", card, k)
-}
-
 pub fn view(s: &State, k: &Kit) -> El {
     let data = s.data();
     if let Some(result) = data.result() {
@@ -169,7 +86,6 @@ pub fn view(s: &State, k: &Kit) -> El {
                 k,
             ))
             .child(training_card(data, k))
-            .child(export_card(s, k))
             .child(ui::section(
                 "Qualidade dos lances · Brancas / Pretas",
                 counts,

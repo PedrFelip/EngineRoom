@@ -255,6 +255,7 @@ impl State {
         self.invalidate_training_live();
         self.review.playing = false;
         self.review.settings_open = false;
+        self.review.export_open = false;
         let focus = self.focus();
         self.training.key = Some(key);
         // Train on the pre-move board with the chosen player at the bottom.

@@ -173,6 +173,8 @@ pub struct Training {
     pub results: std::collections::VecDeque<bool>,
     pub total: usize,
     pub starter: bool,
+    /// The packaged selection was loaded and not compared with the published one.
+    starter_unchecked: bool,
     fixture: bool,
     recent: Recent,
     pub score: Score,
@@ -766,9 +768,17 @@ impl Training {
         self.score = loaded.score;
         self.refresh();
         self.next();
-        if self.starter && self.import.is_none() {
-            self.replace_library(UpdateSource::Starter);
+        self.starter_unchecked = self.starter;
+    }
+    /// Looks for a newer packaged selection once the page itself is open, so
+    /// that merely starting the app never downloads it. Returns whether it ran.
+    pub fn refresh_starter(&mut self) -> bool {
+        if !self.starter_unchecked || self.import.is_some() {
+            return false;
         }
+        self.starter_unchecked = false;
+        self.replace_library(UpdateSource::Starter);
+        true
     }
     fn updated(&mut self, result: Result<Option<usize>, BackendError>) {
         let automatic = matches!(
@@ -795,11 +805,12 @@ impl Training {
             Err(e) => e.to_string(),
         };
     }
-    /// Advances the clocks of the page. Backend results come through
+    /// Advances the clocks of the page. `overview_visible` also covers the start
+    /// page, which shows today's puzzle and goal. Backend results come through
     /// [`Self::apply`], and the backend wakes the window for them.
-    pub fn poll(&mut self, visible: bool, tx: &mut rune::Tx) -> bool {
+    pub fn poll(&mut self, visible: bool, overview_visible: bool, tx: &mut rune::Tx) -> bool {
         let mut changed = self.poll_pick();
-        if visible
+        if overview_visible
             && !self.fixture
             && !self.reading_overview
             && let Some(o) = &self.overview

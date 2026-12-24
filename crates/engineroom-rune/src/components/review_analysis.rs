@@ -4,7 +4,7 @@ use crate::{
     review_data,
     state::{FrameAnalysis, State},
 };
-use rune::{Color, El, Icon, ScrollSpec, col, row};
+use rune::{Color, El, Icon, ScrollSpec, col};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl};
 
 // Primer Octicons, MIT; see assets/OCTICONS-LICENSE.txt.
@@ -195,93 +195,25 @@ pub fn dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
             .wrap()
             .w_full(),
         );
-    let switches = switches
-        .child(ui::rule(k))
-        .child(ui::setting(
+    let switches = switches.child(ui::rule(k)).child(ui::setting(
+        "Tempo de busca",
+        &format!("{} s", s.preferences.search_seconds),
+        ui::integer_slider::<State>(
+            "dialog-time",
             "Tempo de busca",
-            &format!("{} s", s.preferences.search_seconds),
-            ui::integer_slider::<State>(
-                "dialog-time",
-                "Tempo de busca",
-                s.preferences.search_seconds,
-                (1, 30, "segundos"),
-                |s| (s.preferences.search_seconds as f32 - 1.0) / 29.0,
-                |s, v| {
-                    if s.preferences.live_engine {
-                        s.preferences.search_seconds = (1.0 + v * 29.0).round() as usize;
-                    }
-                },
-                k,
-            )
-            .disabled(!s.preferences.live_engine),
+            s.preferences.search_seconds,
+            (1, 30, "segundos"),
+            |s| (s.preferences.search_seconds as f32 - 1.0) / 29.0,
+            |s, v| {
+                if s.preferences.live_engine {
+                    s.preferences.search_seconds = (1.0 + v * 29.0).round() as usize;
+                }
+            },
             k,
-        ))
-        .child(ui::setting(
-            "Threads",
-            &format!("{} threads", s.preferences.threads),
-            ui::integer_slider::<State>(
-                "dialog-threads",
-                "Threads",
-                s.preferences.threads,
-                (1, 8, "threads"),
-                |s| (s.preferences.threads as f32 - 1.0) / 7.0,
-                |s, v| {
-                    if s.preferences.live_engine && !s.preferences.threads_auto {
-                        s.preferences.threads = (1.0 + v * 7.0).round() as usize;
-                    }
-                },
-                k,
-            )
-            .disabled(s.preferences.threads_auto || !s.preferences.live_engine)
-            .opacity(if s.preferences.threads_auto { 0.4 } else { 1.0 }),
-            k,
-        ))
-        .child(
-            row()
-                .w_full()
-                .min_h(28.0)
-                .center_y()
-                .child(ui::label("Adaptar ao computador", 13.0, k.c.text_base).grow(1.0))
-                .child(ui::switch::<State>(
-                    "dialog-threads-auto",
-                    "Adaptar ao computador",
-                    s.preferences.threads_auto,
-                    |s| s.preferences.threads_auto = !s.preferences.threads_auto,
-                    k,
-                )),
         )
-        .child(ui::setting(
-            "Memória Hash",
-            &format!("{} MB", s.preferences.hash_mb),
-            ui::slider::<State>(
-                "dialog-memory",
-                "Memória",
-                (s.preferences.hash_mb as f32 - 16.0) / 1008.0,
-                |s| (s.preferences.hash_mb as f32 - 16.0) / 1008.0,
-                |s, v| {
-                    if s.preferences.live_engine {
-                        s.preferences.hash_mb = 16 + (v * 63.0).round() as usize * 16;
-                    }
-                },
-                k,
-            )
-            .range_value(s.preferences.hash_mb as f64, 16.0, 1024.0)
-            .range_step(16.0)
-            .a11y_value(format!("{} MB", s.preferences.hash_mb))
-            .on_step(|s: &mut State, steps, _| {
-                if s.preferences.live_engine {
-                    s.preferences.hash_mb = (s.preferences.hash_mb as i64 + i64::from(steps) * 16)
-                        .clamp(16, 1024) as usize;
-                }
-            })
-            .on_step_limit(|s: &mut State, max, _| {
-                if s.preferences.live_engine {
-                    s.preferences.hash_mb = if max { 1024 } else { 16 };
-                }
-            })
-            .disabled(!s.preferences.live_engine),
-            k,
-        ));
+        .disabled(!s.preferences.live_engine),
+        k,
+    ));
     Dialog::new("review-settings", "Análise na revisão")
         .open(s.review.settings_open)
         .width(560.0)

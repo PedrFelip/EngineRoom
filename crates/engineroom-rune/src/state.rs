@@ -18,6 +18,19 @@ pub enum Page {
     Review,
     History,
     Settings,
+    /// The start page. Older versions reject a workspace that names it, so it
+    /// is saved as [`Page::persisted`] says and never by its own name.
+    #[serde(skip)]
+    Start,
+}
+impl Page {
+    /// The page written to the workspace in place of this one.
+    pub(crate) fn persisted(self) -> Self {
+        match self {
+            Self::Start => Self::Home,
+            page => page,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Appearance {
@@ -149,6 +162,9 @@ mod puzzle_actions;
 
 #[path = "session_transitions.rs"]
 mod session_transitions;
+
+#[path = "start.rs"]
+mod start;
 
 /// Application state, composed from per-feature states.
 ///

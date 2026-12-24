@@ -10,6 +10,8 @@ pub struct ReviewUi {
     pub next_step: f64,
     /// The analysis settings popover is open.
     pub settings_open: bool,
+    /// The export dialog is open.
+    pub export_open: bool,
     pub select_open: bool,
     /// Drop focus once after entering Review so the opening control's
     /// successor (a sidebar grip) cannot swallow review shortcuts.
@@ -24,6 +26,7 @@ impl Default for ReviewUi {
             clock: 0.0,
             next_step: 0.0,
             settings_open: false,
+            export_open: false,
             select_open: false,
             blur_focus_after_enter: false,
         }
@@ -31,10 +34,15 @@ impl Default for ReviewUi {
 }
 
 impl ReviewUi {
+    /// A dialog of the page owns the keyboard.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.settings_open || self.export_open
+    }
     /// Closes transient review overlays and stops playback on page change.
     pub(crate) fn leave(&mut self) {
         self.playing = false;
         self.settings_open = false;
+        self.export_open = false;
         self.select_open = false;
     }
 }

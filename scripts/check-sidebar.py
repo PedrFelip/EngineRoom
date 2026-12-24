@@ -9,7 +9,7 @@ def walk(node):
     for child in node.get('children', []):
         yield from walk(child)
 
-for scene, selected in [('home-light', 'home-nav'), ('configure', 'home-nav'),
+for scene, selected in [('start', 'start-nav'), ('home-light', 'home-nav'), ('configure', 'home-nav'),
                         ('history', 'history-nav'), ('review-light', 'session-1'),
                         ('settings', 'settings-nav'), ('settings-light', 'settings-nav'), ('demo-collapsed', None)]:
     for size in ('720x560', '1440x1080'):
@@ -28,7 +28,7 @@ for scene, selected in [('home-light', 'home-nav'), ('configure', 'home-nav'),
         assert (logo['role'], logo['name']) == ('image', 'EngineRoom'), path.name
         x, _, width, height = logo['bounds']
         assert width > 0 and height > 0 and x + width <= nodes['sidebar-toggle']['bounds'][0], path.name
-        for key in ('home-nav', 'puzzles-nav', 'history-nav', 'session-1', 'settings-nav'):
+        for key in ('start-nav', 'home-nav', 'puzzles-nav', 'history-nav', 'session-1', 'settings-nav'):
             node = nodes[key]
             assert 'click' in node.get('actions', []) and 'focus' in node.get('actions', [])
             assert node['bounds'][3] >= 36

@@ -1,4 +1,4 @@
-//! Persisted reviews from the experimental database.
+//! Saved reviews.
 #[path = "history_search.rs"]
 mod history_search;
 
@@ -27,16 +27,11 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     );
     let mut content = col()
         .gap(ui::PAGE_GAP)
-        .child(ui::page_header(
-            "Histórico",
-            Some(if empty_library {
+        .child(ui::page_header("Histórico", Some(if empty_library {
                 "Revisões salvas, da mais recente para a mais antiga."
             } else {
                 "Revisões salvas, da mais recente para a mais antiga. A busca filtra apenas as partidas carregadas."
-            }),
-            None,
-            k,
-        ));
+            }), None, k));
     if !empty_library {
         content = content.child(
             TextInput::new(&s.history.filter)
@@ -73,7 +68,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
             .role("alertdialog")
             .gap(10.0)
             .child(ui::label(
-                "Excluir esta revisão do histórico?",
+                "Excluir esta revisão salva?",
                 16.0,
                 k.c.text_base,
             ))
@@ -85,14 +80,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 )
                 .wrap(),
             )
-            .child(
-                ui::label(
-                    "A revisão salva será removida deste histórico.",
-                    12.0,
-                    k.c.text_muted,
-                )
-                .wrap(),
-            );
+            .child(ui::label("Ela será removida do histórico.", 12.0, k.c.text_muted).wrap());
         if let Some(error) = &s.history.delete_error {
             confirmation =
                 confirmation.child(ui::label(error, 12.0, k.c.danger.fg).role("alert").wrap());
@@ -127,7 +115,11 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         content = content.child(ui::group(confirmation, k).max_w(520.0));
     }
     if s.history.loading {
-        content = content.child(ui::label("Carregando histórico…", 12.0, k.c.text_muted));
+        content = content.child(ui::label(
+            "Carregando revisões salvas…",
+            12.0,
+            k.c.text_muted,
+        ));
     }
     if let Some(error) = &s.history.error {
         content = content.child(
@@ -342,7 +334,7 @@ fn entry(s: &State, game: &GameSummary, k: &Kit) -> El {
 
 /// `2026-11-10 14:32:08` (UTC, as stored) as `10/11/2026 14:32 UTC`.
 /// Anything else is shown as it came.
-fn display_date(stored: &str) -> String {
+pub(super) fn display_date(stored: &str) -> String {
     let date = stored.get(..10).and_then(|date| {
         let mut parts = date.split('-');
         let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);

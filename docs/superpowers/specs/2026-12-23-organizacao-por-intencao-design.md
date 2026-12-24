@@ -12,7 +12,7 @@ ou encontrar uma partida.
 
 - Um ponto de partida com destaque para "Continuar".
 - Partida e perfil de análise escolhidos na mesma página.
-- Um só lugar para procurar partidas, abertas ou salvas.
+- Um só lugar para procurar revisões salvas.
 - Cada ajuste no lugar em que é usado.
 
 ## Fora do escopo
@@ -30,12 +30,12 @@ ou encontrar uma partida.
 ## Abordagens consideradas
 
 - **A. Arrumar cada tela:** menor risco, mas sem ponto de partida.
-- **B. Organizar por intenção (escolhida):** nova tela Início e Biblioteca.
+- **B. Organizar por intenção (escolhida):** nova tela Início.
 - **C. Tudo em volta do tabuleiro:** quase uma reescrita; aperta as listas.
 
 ## Navegação
 
-Início, Jogar, Revisar, Puzzles, Biblioteca; depois as sessões abertas, com
+Início, Jogar, Revisar, Puzzles, Histórico; depois as sessões abertas, com
 pastas, e Configurações no rodapé. O trilho recolhido segue a mesma ordem.
 
 ## Início
@@ -45,7 +45,7 @@ pastas, e Configurações no rodapé. O trilho recolhido segue a mesma ordem.
    duas outras sessões abertas aparecem ao lado, como linhas.
 2. **Hoje**: puzzle diário e meta do dia.
 3. **Começar**: jogar, revisar uma partida, treinar puzzles.
-4. **Recentes**: as três últimas revisões salvas, com "Ver biblioteca".
+4. **Recentes**: as três últimas revisões salvas, com "Ver histórico".
 
 Regra de "Continuar": a última sessão visitada que ainda está aberta. Sem ela,
 a primeira partida em andamento na ordem da barra lateral; depois, a primeira
@@ -73,11 +73,11 @@ Uma página: origem, partida escolhida, perfil e "Iniciar análise".
 - **Menu "…":** só o que muda a leitura: motor ao vivo, feedback, linhas e
   tempo de busca. Threads e memória ficam em Configurações.
 
-## Biblioteca
+## Histórico
 
-O Histórico atual, com o filtro "Salvas | Abertas" e a mesma busca. São duas
-listas, não uma misturada: hoje uma sessão aberta não guarda a qual revisão
-salva corresponde, e juntá-las mostraria partidas repetidas.
+Lista só as revisões salvas, com busca. O filtro "Salvas | Abertas" e o nome
+"Biblioteca" chegaram a ser feitos e saíram: a barra lateral e Início já
+mostram as sessões abertas.
 
 ## Restrições técnicas
 
@@ -85,12 +85,15 @@ salva corresponde, e juntá-las mostraria partidas repetidas.
   `Home` continua sendo a importação e muda só o rótulo.
 - A nova variante de Início nunca é gravada: a versão anterior rejeitaria o
   documento inteiro. Em seu lugar grava-se `Home`.
-- `Configure` continua legível e é restaurada como `Home`, com o rascunho.
+- `Configure` continua existindo como o estado "partida já escolhida" da mesma
+  página Revisar (arquivo ou partida encerrada). O formato gravado não muda.
 - A última sessão visitada entra em `Globals` como campo opcional, com
   `serde(default)`.
 - Navegação passa por `begin_transition` e `finish_transition`.
 - Atualizar o histórico também ao entrar em Início. A leitura dos puzzles já
   existe (`Overview`) e não deve atrasar o primeiro quadro.
+- Início só lê os puzzles locais. A busca por uma base mais nova continua
+  acontecendo apenas ao abrir Puzzles.
 - O início da análise vindo do Chess.com preserva avatar e lado do jogador,
   hoje definidos em `select_chesscom` só quando a página é `Configure`.
 
@@ -103,9 +106,9 @@ verificação do `AGENTS.md`.
    `import.json`, `page-navigation.json` e os testes que esperam `Configure`.
 2. **Resumo e ajustes.** Diálogo de exportação e menu "…" enxuto. Atualiza
    `preview-transition.json`, `check-preview.py` e `check-review-matrix.py`.
-3. **Biblioteca.** Filtro de abertas e salvas, novo rótulo no menu.
-4. **Início.** Nova página, regra de "Continuar" e abertura do app. Fica por
-   último porque leva às telas já reorganizadas.
+3. **Histórico.** Sem mudança de função; ver a seção acima.
+4. **Início.** Nova página, regra de "Continuar" e abertura do app. Feita logo
+   após a primeira, a pedido.
 
 ## Aceite
 
@@ -113,7 +116,7 @@ verificação do `AGENTS.md`.
 - Analisar um PGN colado: uma página e um botão.
 - Workspaces gravados em qualquer página atual abrem sem perda, e o gravado
   pela nova versão abre na anterior.
-- Início, Revisar e Biblioteca sem corte em 720x560, 1220x900 e 1440x1080, nos
+- Início, Revisar e Histórico sem corte em 720x560, 1220x900 e 1440x1080, nos
   temas claro e escuro, com foco de teclado visível.
 - Cenas headless para Início: com partida, com revisão em análise, vazio e com
   falha nos puzzles.

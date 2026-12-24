@@ -29,16 +29,16 @@ fn tap(rt: &mut Runtime<State>, key: &str) {
 #[test]
 fn imports_configures_reviews_and_returns_to_the_draft() {
     let mut rt = runtime();
-    tap(&mut rt, "continue");
-    assert_eq!(rt.state.page, Page::Home);
+    tap(&mut rt, "start-review");
+    assert_eq!(rt.state.page, Page::Home, "nothing to analyze yet");
     rt.state.load_fixture();
     rt.invalidate();
     rt.frame(0.0);
-    tap(&mut rt, "continue");
-    assert_eq!(rt.state.page, Page::Configure);
     tap(&mut rt, "profile/segment2");
     assert_eq!(rt.state.profile(), state::Profile::Manual);
+    assert_eq!(rt.state.page, Page::Home, "source and profile share a page");
     tap(&mut rt, "start-review");
+    assert_eq!(rt.state.profile(), state::Profile::Manual);
     rt.state.data_mut().set_result(Some(fixtures::result()));
     rt.state.bridge_error = None;
     rt.invalidate();
@@ -95,11 +95,11 @@ fn invalid_import_stays_on_the_form() {
         mods: Default::default(),
     });
     rt.frame(1.0 / 60.0);
-    tap(&mut rt, "continue");
+    tap(&mut rt, "start-review");
     assert_eq!(rt.state.page, Page::Home);
     assert!(
         rt.find("import-error").is_some(),
-        "the parse error is presented before the disabled continue action"
+        "the parse error is presented before the disabled start action"
     );
 }
 
@@ -714,6 +714,34 @@ fn review_settings_and_analysis_states_work() {
 }
 
 #[test]
+fn the_export_dialog_chooses_a_policy_and_owns_the_keyboard() {
+    use crate::features::export::PolicyChoice;
+    let mut rt = runtime();
+    tap(&mut rt, "session-1");
+    assert!(rt.presented("export-run").is_none());
+    tap(&mut rt, "export-annotated-pgn");
+    assert!(rt.presented("export-run").is_some());
+    let ply = rt.state.ply();
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Right,
+        mods: Default::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.ply(), ply);
+    // Without a script there is nothing to export yet, but the dialog stays reachable.
+    tap(&mut rt, "export-policy/segment3");
+    assert_eq!(rt.state.export_choice().policy, PolicyChoice::Custom);
+    assert!(!rt.state.can_export_pgn());
+    tap(&mut rt, "close");
+    assert!(!rt.state.review.export_open);
+    tap(&mut rt, "export-annotated-pgn");
+    tap(&mut rt, "export-policy/segment1");
+    tap(&mut rt, "export-preview");
+    assert!(rt.state.preview_open());
+    assert!(!rt.state.review.export_open);
+}
+
+#[test]
 fn focus_layout_and_sidebar_toggle_keep_navigation_intact() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
@@ -734,12 +762,13 @@ fn sidebar_navigation_preserves_draft_and_settings_return_target() {
     rt.state.load_fixture();
     rt.invalidate();
     rt.frame(0.0);
-    tap(&mut rt, "continue");
-    assert_eq!(rt.state.page, Page::Configure);
-    tap(&mut rt, "home-nav");
-    assert_eq!(rt.state.page, Page::Home);
+    rt.state.prepare();
+    rt.invalidate();
+    tap(&mut rt, "import-back");
+    assert_eq!(rt.state.page, Page::Home, "the chosen game can be swapped");
     assert_eq!(rt.state.import.pgn.text, game::DEMO_PGN);
-    tap(&mut rt, "continue");
+    rt.state.prepare();
+    rt.invalidate();
     tap(&mut rt, "settings-nav");
     tap(&mut rt, "settings-nav");
     tap(&mut rt, "settings-close");
@@ -1784,7 +1813,11 @@ fn pages_and_switchable_panels_have_stable_identities() {
     rt.state.load_fixture();
     rt.invalidate();
     rt.frame(0.0);
-    tap(&mut rt, "continue");
+    rt.state.prepare();
+    rt.invalidate();
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
     present(&rt, "configure-page");
     assert!(rt.presented("import-page").is_none());
     tap(&mut rt, "history-nav");

@@ -434,7 +434,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .w_full(),
                 ),
         )
-        .child(exit_button("preview-exit", "Voltar ao resumo", k));
+        .child(exit_button("preview-exit", "Voltar à revisão", k));
     let size = if s.review_sidebar.is_open() {
         layout.board_size()
     } else {

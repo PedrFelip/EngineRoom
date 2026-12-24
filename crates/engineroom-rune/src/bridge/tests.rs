@@ -1003,6 +1003,15 @@ fn chess_selection_uses_the_result_pgn() {
     assert_eq!(state.page, crate::state::Page::Configure);
     state.prepare();
     assert!(state.game().avatar_key.is_none());
+
+    // Starting straight from the search keeps what the selection verified.
+    state.navigate(crate::state::Page::Home);
+    state.analyze_chesscom(0);
+    assert_eq!(state.page, crate::state::Page::Review);
+    assert_eq!(
+        state.game().avatar_key,
+        Some(crate::avatar::game_key("1. e4 e5 *"))
+    );
 }
 
 struct PagedImports;

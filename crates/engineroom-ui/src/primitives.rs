@@ -327,7 +327,7 @@ pub fn sized_slider<S: 'static>(
             el().size(width, 4.0)
                 .radius(2.0)
                 .absolute(0.0, 12.0)
-                .fill(kit.c.layer_01)
+                .fill(kit.c.border_base)
                 .a11y_hidden(),
         )
         .child(

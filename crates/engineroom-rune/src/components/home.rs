@@ -1,4 +1,7 @@
-//! Import and configure flows, composed from Rune controls.
+//! The review form: choose a game, choose an analysis profile, start.
+//!
+//! [`view`] picks the source; [`configure`] is the same form after a file or a
+//! finished match already chose the game.
 use super::{position_preview, ui};
 use crate::{
     game,
@@ -7,41 +10,6 @@ use crate::{
 };
 use rune::{El, ScrollSpec, col, el, icon, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, TextArea, TextInput};
-
-/// Where the user is in the two-step import flow.
-fn steps(configure: bool, k: &Kit) -> El {
-    let step = |number: &str, title: &str, done: bool, current: bool| {
-        let (fill, ink) = if current {
-            (k.c.bg_accent, k.c.text_inverse)
-        } else {
-            (k.c.layer_02, k.c.text_muted)
-        };
-        let marker = el().size(20.0, 20.0).radius(10.0).fill(fill).center();
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(if done {
-                marker.child(icon(&super::icons::CHECK, 12.0).color(ink).a11y_hidden())
-            } else {
-                marker.child(ui::label(number, 12.0, ink))
-            })
-            .child(ui::label(
-                title,
-                12.0,
-                if current {
-                    k.c.text_base
-                } else {
-                    k.c.text_muted
-                },
-            ))
-    };
-    row()
-        .gap(12.0)
-        .center_y()
-        .child(step("1", "Importar partida", configure, !configure))
-        .child(el().size(24.0, 1.0).fill(k.c.border_base).a11y_hidden())
-        .child(step("2", "Configurar análise", false, configure))
-}
 
 /// The game the import form currently describes, and whether to show it from
 /// Black's side because the searched player had Black.
@@ -168,16 +136,6 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     let source_content = match s.import.source {
         ImportSource::Paste => col()
             .gap(14.0)
-            .child(ui::label("Cole a notação da partida", 14.0, k.c.text_base))
-            .child(
-                ui::label(
-                    "Inclua os lances e, se quiser, os dados dos jogadores.",
-                    12.0,
-                    k.c.text_muted,
-                )
-                .wrap()
-                .w_full(),
-            )
             .child(editor)
             .child(preview)
             .key("source-paste"),
@@ -388,7 +346,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 .gap(8.0)
                 .child(
                     ui::label(
-                        "A busca exige internet; a análise da partida acontece neste computador.",
+                        "A busca exige internet.",
                         12.0,
                         k.c.text_muted,
                     )
@@ -582,61 +540,37 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     let content = col()
         .w_full()
         .gap(ui::PAGE_GAP)
-        .child(steps(false, k))
-        .child(ui::page_header(
-            "Importar partida",
-            Some("Escolha uma fonte para começar sua revisão."),
-            None,
-            k,
-        ))
+        .child(header(k))
         .child(ui::section(
-            "Fonte da partida",
+            "Partida",
             col()
                 .gap(20.0)
                 .child(sources)
                 .child(ui::rule(k))
                 .child(source_content),
             k,
-        ));
-    let content = content.child(
-        ui::label("Análise local com Stockfish.", 12.0, k.c.text_muted)
-            .key("import-note")
-            .wrap()
-            .w_full(),
-    );
-    let content = match s.import.source {
-        ImportSource::Paste => content.child(
-            ui::page_actions(
-                None,
-                ui::primary_button("continue", "Continuar", k)
-                    .disabled(s.import.pgn.text.trim().is_empty() || paste_invalid)
-                    .opacity(if s.import.pgn.text.trim().is_empty() || paste_invalid {
-                        0.45
-                    } else {
-                        1.0
-                    })
-                    .on_press(State::prepare),
-            )
-            .key("import-actions"),
-        ),
-        ImportSource::ChessCom => match chess_selected_visible {
-            Some(index) => content.child(
-                ui::page_actions(
-                    None,
-                    ui::primary_button("chess-continue", "Continuar", k)
-                        .on_press(move |s: &mut State| s.select_chesscom(index)),
-                )
-                .key("import-actions"),
-            ),
-            None => content,
-        },
-        ImportSource::File => content,
+        ))
+        .child(profile_section(s, k));
+    let start: Option<fn(&mut State, usize)> = match s.import.source {
+        ImportSource::Paste if !s.import.pgn.text.trim().is_empty() && !paste_invalid => {
+            Some(|s, _| s.analyze_draft())
+        }
+        ImportSource::ChessCom if chess_selected_visible.is_some() => Some(State::analyze_chesscom),
+        // A read file becomes the chosen game, which has its own page.
+        _ => None,
     };
+    let index = chess_selected_visible.unwrap_or_default();
+    let button = ui::primary_button("start-review", "Iniciar análise", k);
+    let button = match start {
+        Some(start) => button.on_press(move |s: &mut State| start(s, index)),
+        None => button.disabled(true).opacity(0.45),
+    };
+    let content = content.child(ui::page_actions(None, button).key("import-actions"));
     let preview = board_size.map(|size| (size, import_preview(s, chess_selected_visible, size, k)));
     position_preview::page("import-page", content, 800.0, preview, layout)
 }
 
-pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
+fn profile_section(s: &State, k: &Kit) -> El {
     let selection = match s.profile() {
         Profile::Fast => 0,
         Profile::Deep => 1,
@@ -664,15 +598,6 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
     let mut settings = col()
         .gap(20.0)
         .child(profiles)
-        .child(ui::label(
-            match s.profile() {
-                Profile::Fast => "Uma visão geral, mais rápida",
-                Profile::Deep => "Mais atenção aos momentos críticos",
-                Profile::Manual => "Ajustes para sua análise",
-            },
-            16.0,
-            k.c.text_base,
-        ))
         .child(ui::label(description, 13.0, k.c.text_muted).wrap().w_full());
     if s.profile() == Profile::Manual {
         settings = settings.child(ui::rule(k)).child(
@@ -732,63 +657,62 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
             k,
         ));
     }
+    ui::section("Perfil de análise", settings, k)
+}
+
+/// Title shared by both states of the review form.
+fn header(k: &Kit) -> El {
+    ui::page_header(
+        "Revisar partida",
+        Some("Escolha a partida e o perfil. A análise acontece neste computador."),
+        None,
+        k,
+    )
+}
+
+/// The review form once a game was chosen from a file or a finished match.
+pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
+    let game = s.game();
+    let details = format!("{} · {} meios-lances", game.event, game.moves.len());
     let preview = position_preview::board_size(layout).map(|size| {
-        let game = s.game();
-        let caption = format!(
-            "Posição final · {} · {} meios-lances",
-            game.event,
-            game.moves.len()
-        );
+        let caption = format!("Posição final · {details}");
         (size, position_preview::game(game, false, size, &caption, k))
     });
+    let chosen = row()
+        .w_full()
+        .flex_wrap()
+        .center_y()
+        .gap(12.0)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(200.0)
+                .gap(6.0)
+                .child(
+                    ui::label(
+                        format!("{} × {}", game.white, game.black),
+                        16.0,
+                        k.c.text_base,
+                    )
+                    .wrap()
+                    .w_full(),
+                )
+                .child(ui::label(details, 12.0, k.c.text_muted).wrap().w_full()),
+        )
+        .child(
+            ui::secondary_button("import-back", "Trocar partida", k)
+                .on_press(|s: &mut State| s.navigate(Page::Home)),
+        );
     position_preview::page(
         "configure-page",
         col()
+            .w_full()
             .gap(ui::PAGE_GAP)
-            .child(steps(true, k))
-            .child(ui::page_header(
-                "Prepare sua revisão",
-                Some("Escolha como quer explorar esta partida."),
-                None,
-                k,
-            ))
-            // Beside the board, the player rows already name the game.
-            .children(preview.is_none().then(|| {
-                ui::group(
-                    col()
-                        .gap(10.0)
-                        .child(
-                            ui::label(
-                                format!("{} × {}", s.game().white, s.game().black),
-                                18.0,
-                                k.c.text_base,
-                            )
-                            .wrap()
-                            .w_full(),
-                        )
-                        .child(
-                            ui::label(
-                                format!(
-                                    "{}  ·  {} meios-lances",
-                                    s.game().event,
-                                    s.game().moves.len()
-                                ),
-                                12.0,
-                                k.c.text_muted,
-                            )
-                            .wrap()
-                            .w_full(),
-                        ),
-                    k,
-                )
-                .key("configure-game")
-            }))
-            .child(ui::section("Perfil de análise", settings, k))
+            .child(header(k))
+            .child(ui::section("Partida", chosen, k))
+            .child(profile_section(s, k))
             .child(ui::page_actions(
-                Some(
-                    ui::button_icon("import-back", "Voltar", &super::icons::LEFT, k)
-                        .on_press(|s: &mut State| s.navigate(Page::Home)),
-                ),
+                None,
                 ui::primary_button("start-review", "Iniciar análise", k)
                     .on_press(|s: &mut State| s.start_review()),
             )),

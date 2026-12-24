@@ -289,6 +289,9 @@ pub(crate) struct Globals {
     pub play_rating: u32,
     #[serde(default)]
     pub play_side: crate::play::Side,
+    /// The session visited last. Absent in older workspaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_session: Option<SessionKey>,
     /// Absent in legacy workspaces, where preferences supplied folder definitions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<crate::session_style::SessionPresentation>,

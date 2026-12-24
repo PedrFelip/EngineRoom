@@ -8,6 +8,8 @@ pub struct SessionSidebar {
     /// Folder membership lives on each session; moves and closes prune this list.
     pub order: Vec<SessionKey>,
     pub(crate) order_dirty: bool,
+    /// The session shown last, offered first on the start page.
+    pub(crate) last_visited: Option<SessionKey>,
     pub(crate) presentation_revision: u64,
     pub drag: Option<SessionDrag>,
     /// Secondary-press target for the sidebar's context menu: session key and anchor point.
@@ -22,6 +24,7 @@ impl Default for SessionSidebar {
         Self {
             order: Vec::new(),
             order_dirty: false,
+            last_visited: None,
             presentation_revision: 0,
             drag: None,
             menu: None,

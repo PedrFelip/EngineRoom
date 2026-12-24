@@ -1,7 +1,7 @@
 //! Import intents: PGN files, the file picker and Chess.com search.
 //!
 //! State transitions live on `features::import`; these intents add the
-//! bridge/file-dialog effects and the hand-off to the configure screen.
+//! bridge/file-dialog effects and the hand-off to the chosen game.
 use super::{ImportSource, Page, State};
 
 impl State {
@@ -129,6 +129,14 @@ impl State {
                 }
                 self.data_mut().game.avatar_key = Some(key);
             }
+        }
+    }
+    /// Starts the analysis of a searched game, keeping the avatars and the
+    /// player side that [`Self::select_chesscom`] resolves.
+    pub fn analyze_chesscom(&mut self, index: usize) {
+        self.select_chesscom(index);
+        if self.page == Page::Configure {
+            self.start_review();
         }
     }
     pub fn chess_select(&mut self, index: usize) {

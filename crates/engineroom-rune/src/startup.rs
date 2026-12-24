@@ -35,6 +35,7 @@ impl Startup {
 pub(crate) struct GlobalStamp {
     pub active_review: Option<u64>,
     pub active_play: Option<u64>,
+    pub last_session: Option<crate::session_style::SessionKey>,
     pub page: Page,
     pub previous_page: Page,
     pub section: SettingsSection,

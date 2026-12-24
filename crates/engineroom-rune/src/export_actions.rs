@@ -143,6 +143,7 @@ impl State {
         else {
             return;
         };
+        self.review.export_open = false;
         let request_id = self.export.next_job();
         let choice = self.export_choice().policy;
         self.export.preview = Some(Preview {

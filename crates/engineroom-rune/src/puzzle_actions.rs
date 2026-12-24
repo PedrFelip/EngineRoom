@@ -5,11 +5,18 @@ use crate::state::Page;
 use engineroom_backend::runtime::PuzzleEvent;
 
 impl State {
-    /// Hands the backend to the training session the first time the page is
-    /// shown. Start-up creates the backend in the background, so until then
+    /// The start page shows today's puzzle and goal.
+    fn puzzles_visible(&self) -> bool {
+        matches!(self.page, Page::Puzzles | Page::Start)
+    }
+    /// Hands the backend to the training session the first time it is on
+    /// screen. Start-up creates the backend in the background, so until then
     /// the page keeps its loading message.
     pub(crate) fn connect_puzzles(&mut self) -> bool {
-        if self.page != Page::Puzzles || self.puzzles.started() {
+        if self.puzzles.started() {
+            return self.page == Page::Puzzles && self.puzzles.refresh_starter();
+        }
+        if !self.puzzles_visible() {
             return false;
         }
         if let Some(bridge) = &self.bridge {
@@ -24,7 +31,7 @@ impl State {
     /// Applies one puzzle result. Returns whether it is on screen.
     pub(super) fn apply_puzzle_event(&mut self, event: PuzzleEvent) -> bool {
         self.puzzles.apply(event);
-        self.page == Page::Puzzles
+        self.puzzles_visible()
     }
 }
 
@@ -143,6 +150,24 @@ mod tests {
         assert!(state.connect_puzzles());
         assert_eq!(state.puzzles.status, "sem dados");
         assert!(!state.connect_puzzles(), "no redraw for the same message");
+    }
+
+    #[test]
+    fn the_start_page_reads_today_without_updating_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("puzzles.checked"), []).unwrap();
+        let mut state = State::fixture();
+        state.puzzles = Training::default();
+        state.page = Page::Start;
+        state.bridge = Some(Bridge::with_data_dir(dir.path().to_path_buf()));
+        assert!(state.connect_puzzles());
+        wait(&mut state, "today", |t| t.overview.is_some());
+        assert!(!state.connect_puzzles());
+        assert!(!state.puzzles.importing());
+        state.navigate(Page::Puzzles);
+        assert!(state.connect_puzzles(), "the page itself looks for updates");
+        assert!(state.puzzles.importing());
+        assert!(!state.connect_puzzles(), "only once");
     }
 
     #[test]

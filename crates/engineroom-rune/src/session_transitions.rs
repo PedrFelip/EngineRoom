@@ -58,6 +58,14 @@ impl State {
             self.review.blur_focus_after_enter = true;
         }
         self.page = plan.to;
+        let visited = match plan.to {
+            Page::Review => self.workspace.active.map(SessionKey::Review),
+            Page::Play => self.play.active.map(SessionKey::Play),
+            _ => None,
+        };
+        if visited.is_some() {
+            self.sessions.last_visited = visited;
+        }
         self.review.leave();
         self.storage.confirm_clear_history = false;
     }
@@ -67,7 +75,15 @@ impl State {
         self.finish_transition(plan);
     }
 
-    /// Parses the import draft into the configure preview.
+    /// Starts the analysis of the PGN on the review form.
+    pub fn analyze_draft(&mut self) {
+        self.prepare();
+        if self.page == Page::Configure {
+            self.start_review();
+        }
+    }
+
+    /// Parses the import draft and shows it as the chosen game.
     pub fn prepare(&mut self) {
         match game::parse(&self.import.pgn.text) {
             Ok(game) => {
@@ -129,6 +145,10 @@ impl State {
     fn forget_session(&mut self, key: SessionKey) {
         self.sessions.cancel_drag_of(key);
         self.sessions.menu = None;
+        // Keys are handed out again after a restart.
+        if self.sessions.last_visited == Some(key) {
+            self.sessions.last_visited = None;
+        }
         self.forget_session_order(key);
     }
 

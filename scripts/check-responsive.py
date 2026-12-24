@@ -5,7 +5,7 @@ from pathlib import Path
 ARTIFACTS = Path(__file__).resolve().parent.parent / "artifacts"
 paths = [ARTIFACTS / f"{scene}-{size}.json"
          for size in ("720x560", "900x700", "1024x768", "1440x1080")
-         for scene in ("home", "review", "puzzles", "puzzles-home", "settings", "settings-analysis", "manual")]
+         for scene in ("start", "start-review", "start-empty", "start-puzzles-failed", "review-export-custom", "home", "review", "puzzles", "puzzles-home", "settings", "settings-analysis", "manual")]
 paths += [ARTIFACTS / f"{name}.json" for name in (
     "settings-light-720x560", "review-narrow-scrolled", "settings-narrow-scrolled",
     "review-collapsed-720x560", "settings-sidebar-wide-720x560")]
@@ -33,7 +33,15 @@ for path in paths:
         assert x >= -0.5 and x + w <= width + 0.5, (path.name, "horizontal overflow", element["path"], element["rect"])
         scrolls = any(element["path"].startswith(prefix) for prefix in scroll_paths)
         assert scrolls or (y >= -0.5 and y + h <= height + 0.5), (path.name, "unscrollable vertical overflow", element["path"], element["rect"])
-    if path.stem.startswith("puzzles-home-"):
+    if path.stem.startswith("start-"):
+        main = "start-new-game" if path.stem.startswith("start-empty") else "start-continue"
+        x, y, w, h = keyed[main]["rect"]
+        assert w > 0 and y + h <= height, (path.name, "main action visible without scrolling")
+    # The dialog covers the board, whose geometry the review scene checks.
+    if path.stem.startswith("review-export-custom"):
+        x, y, w, h = keyed["export-run"]["rect"]
+        assert y >= 0 and y + h <= height, (path.name, "export reachable without scrolling")
+    elif path.stem.startswith("puzzles-home-"):
         assert "chessboard" not in keyed
         for key in ("puzzle-adaptive", "puzzle-daily", "puzzle-goal", "puzzle-library", "puzzle-history", "puzzle-records"):
             assert key in keyed, (path.name, key)

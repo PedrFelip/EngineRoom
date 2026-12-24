@@ -238,6 +238,57 @@ pub fn workspace_scene() -> State {
     state
 }
 
+/// Three saved reviews, as the history lists them.
+pub fn saved_reviews() -> crate::features::history::HistoryItems {
+    use engineroom_backend::db::games::GameSummary;
+    let games = [
+        ("José Silva", "Ana Costa", "1-0", "auto-deep", 91.4, 78.2),
+        (
+            "Marina Alves",
+            "José Silva",
+            "1/2-1/2",
+            "auto-fast",
+            84.0,
+            85.3,
+        ),
+        (
+            "José Silva",
+            "Rafael Nogueira de Albuquerque",
+            "0-1",
+            "manual",
+            62.7,
+            88.9,
+        ),
+    ];
+    (1..)
+        .zip(games)
+        .map(|(id, (white, black, result, analysis, w, b))| GameSummary {
+            id,
+            white: white.into(),
+            black: black.into(),
+            result: result.into(),
+            plies: 48,
+            engine_tier: "custom".into(),
+            mode: engineroom_backend::db::mode::Mode::Depth,
+            analysis_kind: analysis.into(),
+            depth: 20,
+            multipv: 2,
+            accuracy_white: w,
+            accuracy_black: b,
+            created_at: format!("2026-11-1{id} 14:32:08"),
+        })
+        .collect()
+}
+
+/// Shows `sessions` on the start page, with saved reviews and training.
+pub fn start_scene(s: &mut State, sessions: State) {
+    *s = sessions;
+    s.navigate(crate::state::Page::Start);
+    s.puzzles = crate::puzzles::Training::fixture_with_progress();
+    s.history.items = saved_reviews();
+    s.history.total = 3;
+}
+
 /// Populate named folders for deterministic sidebar scenes.
 pub fn file_session(s: &mut State, key: u64, color: crate::session_style::SessionColor) {
     use crate::session_style::SessionKey;
