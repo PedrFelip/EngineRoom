@@ -56,6 +56,7 @@ impl State {
         self.sync_play();
         self.sync_live();
         self.sync_history();
+        self.sync_saved_search();
         let mut changed = self.poll_preferences();
         changed |= self.avatars.as_mut().is_some_and(|avatars| avatars.poll());
         let events = self
@@ -163,8 +164,19 @@ impl State {
                 let result = result.map_err(message);
                 match scope {
                     ListScope::History => self.history.apply_listing(request_id, result, append),
-                    ListScope::Recent => self.history.apply_recent(request_id, result),
+                    ListScope::Recent => {
+                        self.history.apply_recent(request_id, result);
+                        self.read_thumbs();
+                    }
                     ListScope::Search => self.palette.apply(request_id, result),
+                }
+            }
+            DataEvent::GamePreviews(result) => {
+                self.history.apply_previews(result.unwrap_or_default());
+            }
+            DataEvent::SavedSearch(saved) => {
+                if let Some(saved) = saved {
+                    self.apply_saved_search(*saved);
                 }
             }
             DataEvent::Storage(result) => self.storage.apply_stats(result.map_err(message)),

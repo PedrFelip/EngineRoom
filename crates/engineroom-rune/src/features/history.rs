@@ -1,7 +1,8 @@
 //! Saved-game history: listing, paging, opening and deleting.
 use super::import::DraftEdit;
-use engineroom_backend::db::games::{GameCursor, GameFilter, GamePage, GameSummary};
+use engineroom_backend::db::games::{GameCursor, GameFilter, GamePage, GamePreview, GameSummary};
 use std::{
+    collections::HashMap,
     ops::{Deref, DerefMut},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -186,6 +187,17 @@ pub(crate) enum HistoryOperation {
     Open { id: i64, reanalyze: bool },
 }
 
+/// How many of the newest reviews are shown as cards.
+pub(crate) const CARDS: usize = 3;
+
+/// What the card of a saved review draws, read once from its PGN.
+pub(crate) struct Thumb {
+    pub(crate) pieces: [char; 64],
+    pub(crate) last: Option<(usize, usize)>,
+    /// Moves worth training for White and for Black.
+    pub(crate) lessons: Option<[usize; 2]>,
+}
+
 #[derive(Default)]
 pub struct HistoryState {
     pub filter: DraftEdit,
@@ -217,6 +229,8 @@ pub struct HistoryState {
     pub recent: Vec<GameSummary>,
     pub recent_error: Option<String>,
     recent_id: u64,
+    /// Cards of `recent`; a review that cannot be read has none.
+    pub(crate) thumbs: HashMap<i64, Option<Thumb>>,
 }
 
 impl HistoryState {
@@ -381,6 +395,31 @@ impl HistoryState {
                 self.recent_error = None;
             }
             Err(error) => self.recent_error = Some(error),
+        }
+    }
+
+    /// The newest reviews whose card was not read yet. A saved review never
+    /// changes, so each is read once.
+    pub(crate) fn missing_thumbs(&mut self) -> Vec<i64> {
+        let shown: Vec<i64> = self.recent.iter().take(CARDS).map(|game| game.id).collect();
+        self.thumbs.retain(|id, _| shown.contains(id));
+        shown
+            .into_iter()
+            .filter(|id| !self.thumbs.contains_key(id))
+            .collect()
+    }
+
+    pub(crate) fn apply_previews(&mut self, previews: Vec<GamePreview>) {
+        for preview in previews {
+            if !self.recent.iter().any(|game| game.id == preview.id) {
+                continue;
+            }
+            let thumb = crate::game::parse(&preview.pgn).ok().map(|game| Thumb {
+                pieces: game.board(game.moves.len()),
+                last: game.last_move(game.moves.len()),
+                lessons: preview.lessons,
+            });
+            self.thumbs.insert(preview.id, thumb);
         }
     }
 

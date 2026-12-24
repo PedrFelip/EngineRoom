@@ -31,33 +31,49 @@ pub(super) enum Place {
     Review,
 }
 
+/// The length of a game, in moves of both sides.
+pub(super) fn length(game: &Game) -> String {
+    let moves = game.moves.len().div_ceil(2);
+    format!("{moves} {}", if moves == 1 { "lance" } else { "lances" })
+}
+
 /// What a game is, in a line: its event and length.
 pub(super) fn summary(game: &Game) -> String {
-    let moves = game.moves.len().div_ceil(2);
-    let noun = if moves == 1 { "lance" } else { "lances" };
     if game.event.is_empty() {
-        format!("{moves} {noun}")
+        length(game)
     } else {
-        format!("{} · {moves} {noun}", game.event)
+        format!("{} · {}", game.event, length(game))
     }
 }
 
-pub(super) fn field(s: &State, place: Place, k: &Kit, layers: &mut Vec<El>) -> El {
+pub(super) fn field(s: &State, place: Place, width: f32, k: &Kit, layers: &mut Vec<El>) -> El {
     let input = s.import.study();
     let multiline = s.import.pgn.text.contains('\n');
-    let (rows, max_rows) = if place == Place::Review {
-        (3, 8)
-    } else {
-        (2, 5)
+    // One line with its buttons at the end, until it holds more than a name.
+    let one_line = match place {
+        Place::Start => 760.0,
+        // Without the profile menu and the analysis button.
+        Place::Review => 420.0,
+        Place::StartEmpty => f32::INFINITY,
     };
-    let error = s.import.error.as_ref().filter(|_| !s.import.shows_chess());
+    let line = width >= one_line && matches!(*input, StudyInput::Empty | StudyInput::Username(_));
+    let (rows, max_rows) = match place {
+        Place::StartEmpty => (3, 8),
+        _ if line => (1, 5),
+        _ => (2, 6),
+    };
+    let error = s.import.error.as_ref();
     let mut editor_kit = ui::field_kit(k);
     if multiline {
         editor_kit.ty.ui = k.ty.mono;
     }
     let editor = TextArea::new(&s.import.pgn)
         .label("PGN ou usuário do Chess.com")
-        .placeholder("Cole um PGN ou digite um usuário do Chess.com")
+        .placeholder(if place == Place::Review {
+            "PGN ou usuário do Chess.com"
+        } else {
+            "Cole um PGN ou digite um usuário do Chess.com"
+        })
         .auto_grow(rows, max_rows)
         .width(None)
         .plain()
@@ -69,14 +85,30 @@ pub(super) fn field(s: &State, place: Place, k: &Kit, layers: &mut Vec<El>) -> E
         .on_change(|s: &mut State, _| s.study_edited())
         .build(&editor_kit)
         .key("pgn-editor");
-    let mut content = col().w_full().gap(10.0).child(editor);
+    // The same elements either way, so the editor keeps its focus.
+    let editor = col().key("study-editor").child(editor);
+    let mut content = row().w_full().flex_wrap().center_y().gap(10.0);
+    content = content.child(if line {
+        editor.grow(1.0).w(0.0)
+    } else {
+        editor.w_full()
+    });
+    let controls = actions(s, &input, place, k, layers).key("study-actions");
+    let controls = if line { controls } else { controls.w_full() };
     if let Some(error) = error {
         content = content.child(ui::error_callout(error, k).key("import-error").w_full());
     }
-    content = content
-        .children(notice(s, &input, k).map(|notice| notice.key("study-notice")))
-        .child(actions(s, &input, place, k, layers).key("study-actions"))
-        .children(manual_limits(s, k));
+    let notice = notice(s, &input, place, k).map(|notice| notice.key("study-notice"));
+    content = if line {
+        content.child(controls).children(notice)
+    } else {
+        content.children(notice).child(controls)
+    }
+    .children(
+        (place != Place::Review)
+            .then(|| manual_limits(s, k))
+            .flatten(),
+    );
     ui::group(content, k)
         .padding(12.0)
         .border(
@@ -97,7 +129,7 @@ pub(super) fn field(s: &State, place: Place, k: &Kit, layers: &mut Vec<El>) -> E
 }
 
 /// What the field understood, or whom it searched last time.
-fn notice(s: &State, input: &StudyInput, k: &Kit) -> Option<El> {
+fn notice(s: &State, input: &StudyInput, place: Place, k: &Kit) -> Option<El> {
     let line = || row().w_full().min_h(28.0).center_y().gap(8.0);
     match input {
         StudyInput::Game(game) => Some(
@@ -117,6 +149,10 @@ fn notice(s: &State, input: &StudyInput, k: &Kit) -> Option<El> {
                         )
                         .child(ui::label(summary(game), 12.0, k.c.text_muted).truncate()),
                 )
+                .children(s.import.chess.selected.map(|_| {
+                    ui::ghost_button("study-use", "Usar esta", ControlSize::Large, k)
+                        .on_press(State::study_edited)
+                }))
                 .child(
                     ui::ghost_button("study-clear", "Trocar partida", ControlSize::Large, k)
                         .on_press(|s: &mut State, tx: &mut rune::Tx| {
@@ -125,12 +161,12 @@ fn notice(s: &State, input: &StudyInput, k: &Kit) -> Option<El> {
                         }),
                 ),
         ),
-        StudyInput::Username(_) if !s.import.shows_chess() => Some(line().child(ui::label(
+        StudyInput::Username(_) if !s.import.chess.loading => Some(line().child(ui::label(
             "Buscar no Chess.com. Exige internet.",
             13.0,
             k.c.text_muted,
         ))),
-        StudyInput::Empty if !s.preferences.chess_username.is_empty() => {
+        StudyInput::Empty if place != Place::Review && !s.preferences.chess_username.is_empty() => {
             let name = s.preferences.chess_username.clone();
             Some(
                 line()
@@ -207,18 +243,64 @@ fn actions(s: &State, input: &StudyInput, place: Place, k: &Kit, layers: &mut Ve
             .on_press(State::confirm_study)
     });
     row()
-        .w_full()
         .flex_wrap()
         .center_y()
         .gap(8.0)
         .child(file)
-        .child(profile(s, k, layers))
+        // The review page has the profiles beside the board.
+        .children((place != Place::Review).then(|| profile(s, k, layers)))
         .child(rune::el().key("study-space").grow(1.0))
         .children(confirm)
 }
 
+/// The analysis profiles side by side, each saying what it is good for.
+pub(super) fn profiles(s: &State, k: &Kit) -> El {
+    const HINTS: [&str; 3] = ["Visão geral", "Mais precisão", "Você define"];
+    let options = PROFILES.iter().zip(HINTS).zip(["fast", "deep", "manual"]);
+    row()
+        .key("profiles")
+        .w_full()
+        .gap(8.0)
+        .role("radiogroup")
+        .label("Perfil de análise")
+        .children(options.map(|(((profile, name, detail), hint), key)| {
+            let (profile, chosen) = (*profile, s.profile() == *profile);
+            let tile = col()
+                .key(format!("profile-{key}"))
+                .grow(1.0)
+                .w(0.0)
+                .px(12.0)
+                .py(10.0)
+                .gap(2.0)
+                .radius(ui::RADIUS_CONTROL)
+                .border(
+                    1.0,
+                    if chosen {
+                        k.c.text_accent
+                    } else {
+                        k.c.border_muted
+                    },
+                )
+                .child(ui::label(*name, 14.0, k.c.text_base).truncate())
+                .child(ui::label(hint, 12.0, k.c.text_muted).truncate())
+                .focusable(true)
+                .press_on_return()
+                .role("radio")
+                .checked(chosen)
+                .label(format!("{name}: {detail}"))
+                .help(*detail)
+                .hover_fill(k.c.layer_01)
+                .on_press(move |s: &mut State| s.set_profile(profile));
+            if chosen {
+                tile.fill(ui::selected(k))
+            } else {
+                tile
+            }
+        }))
+}
+
 /// The menu of analysis profiles.
-pub(super) fn profile(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
+fn profile(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     let current = PROFILES
         .iter()
         .find(|(profile, ..)| *profile == s.profile())

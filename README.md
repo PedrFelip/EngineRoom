@@ -9,8 +9,13 @@ classificações e variações no tabuleiro.
 
 O histórico e o cache de posições ficam no computador. A busca no Chess.com
 exige internet. Use **Mais partidas** para consultar partidas mais antigas.
-A lista mantém até 100 partidas por vez e os filtros se aplicam a esse
-intervalo. Use **Mais recentes** para voltar ao início. A análise da partida é local.
+A lista mantém até 100 partidas por vez, e os filtros de jogador, ritmo e
+resultado se aplicam a esse intervalo. A análise da partida é local.
+
+Em **Revisar**, a última lista de até 50 partidas fica guardada no computador e
+reaparece sem usar a internet; **Atualizar** busca as mais novas e **Esquecer
+usuário** apaga a lista. Clique em uma partida para vê-la no tabuleiro; clique duas
+vezes, ou aperte `Enter` com ela selecionada, para analisar.
 
 ## Puzzles
 
@@ -23,15 +28,19 @@ arquivo compactado para renovar os 100 mil exercícios. Uma falha mantém
 a seleção anterior. Bibliotecas importadas e a base completa só mudam
 por ação do usuário.
 
-A tela inicial reúne as modalidades, o nível, a meta diária e os recordes:
+A tela inicial mostra seu rating e a curva dos últimos 30 dias, o puzzle diário, os
+acertos da semana, o nível e os temas:
 
 - **Treino adaptativo** (tecla `1` ou `Enter`) começa ou continua de onde parou.
 - **Puzzle diário** (tecla `2`) escolhe um exercício entre 1200 e 1800 por dia
   local, quando a biblioteca tem essa faixa. Ele fica salvo e não muda se a
   biblioteca for trocada. Só a primeira tentativa vale rating e XP.
-- **Meta de hoje** conta os acertos do dia. Escolha 5, 10, 20 ou 30.
+- **Treinar por tema** oferece garfo, cravada, mates, finais e outros temas que a
+  biblioteca tiver. Vale XP, meta e dias seguidos, mas não muda o rating, porque
+  saber o tema já é uma dica.
+- **Esta semana** mostra os acertos de cada dia e a meta diária: 5, 10, 20 ou 30.
 - **Níveis** vêm do XP total. O primeiro exige 500 XP e cada um pede 250 a mais.
-- **Recordes pessoais** são calculados das tentativas já gravadas, inclusive as
+- **Ver recordes** abre os recordes pessoais e os totais, que são calculados das tentativas já gravadas, inclusive as
   anteriores a esta versão.
 
 Durante o treino, use `H` para dica, `S` para solução, `N` ou `Enter` para o próximo,
@@ -119,7 +128,8 @@ exige também o patch de `sctk-adwaita`, que fica fora do grafo com
 
 ## Começar um estudo e buscar
 
-**Início** retoma a última sessão e tem o mesmo campo de **Revisar**: cole um PGN,
+**Início** retoma a última sessão, mostra a meta e o puzzle do dia e as três revisões
+mais recentes, com a posição final e os lances para treinar. Também tem o mesmo campo de **Revisar**: cole um PGN,
 solte um arquivo ou digite um usuário do Chess.com. A busca no Chess.com só
 acontece depois de confirmar.
 

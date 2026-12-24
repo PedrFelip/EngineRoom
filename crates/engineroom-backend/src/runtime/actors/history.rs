@@ -9,6 +9,7 @@ use std::{future::Future, sync::Arc};
 
 pub(in crate::runtime) enum HistoryIntent {
     ListGames(GameList),
+    Previews(Vec<i64>),
     StorageStats,
     ClearCache,
     ClearHistory,
@@ -28,9 +29,9 @@ impl Intent for HistoryIntent {
             {
                 Merge::Replace
             }
-            (Self::StorageStats, Self::StorageStats) | (Self::LoadGame(..), Self::LoadGame(..)) => {
-                Merge::Replace
-            }
+            (Self::Previews(_), Self::Previews(_))
+            | (Self::StorageStats, Self::StorageStats)
+            | (Self::LoadGame(..), Self::LoadGame(..)) => Merge::Replace,
             (Self::ClearCache, Self::ClearCache) | (Self::ClearHistory, Self::ClearHistory) => {
                 Merge::Absorb
             }
@@ -63,6 +64,7 @@ pub(in crate::runtime) async fn run(inner: Arc<Inner>, history: Option<Arc<dyn L
             && matches!(
                 intent,
                 HistoryIntent::ListGames(_)
+                    | HistoryIntent::Previews(_)
                     | HistoryIntent::StorageStats
                     | HistoryIntent::LoadGame(..)
             )
@@ -88,6 +90,12 @@ pub(in crate::runtime) async fn run(inner: Arc<Inner>, history: Option<Arc<dyn L
                     result,
                 }
             }
+            HistoryIntent::Previews(ids) => DataEvent::GamePreviews(
+                with_library(library, Service::History, |library| {
+                    library.game_previews(ids)
+                })
+                .await,
+            ),
             HistoryIntent::LoadGame(id, reanalyze, request_id) => {
                 let result = with_library(library, Service::History, |library| {
                     library.review_config(id)

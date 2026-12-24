@@ -143,6 +143,8 @@ pub struct Config {
     pub http: Arc<dyn imports::Http>,
     /// Saved-games/storage port; `None` reports history as unavailable.
     pub history: Option<Arc<dyn Library>>,
+    /// Keeps the last Chess.com listing; `None` keeps nothing.
+    pub searches: Option<Arc<dyn imports::SearchStore>>,
     /// Puzzle library/progress port; `None` reports puzzles as unavailable.
     pub puzzles: Option<Arc<dyn PuzzleStore>>,
     /// Text-file reader for session file imports.
@@ -169,6 +171,7 @@ impl Config {
             wake,
             http,
             history: None,
+            searches: None,
             puzzles: None,
             files: Arc::new(LocalFileReader),
             engine_slots: crate::host::resources::engine_slots(),
@@ -309,6 +312,7 @@ impl Backend {
             wake,
             http,
             history,
+            searches,
             puzzles,
             files,
             engine_slots,
@@ -345,7 +349,7 @@ impl Backend {
         let sessions =
             Arc::new(ReviewSessions::new(factory, repository, resources).with_scheduler(scheduler));
         let actors = vec![
-            runtime.spawn(actors::imports::run(inner.clone(), http)),
+            runtime.spawn(actors::imports::run(inner.clone(), http, searches)),
             runtime.spawn(actors::exports::run(inner.clone())),
             runtime.spawn(actors::files::run(inner.clone(), files)),
             runtime.spawn(actors::history::run(inner.clone(), history)),
@@ -425,6 +429,8 @@ impl BackendHandle {
             Command::CancelChessCom { request_id } => {
                 inner.imports.push(ImportIntent::Cancel(request_id))
             }
+            Command::SaveSearch(search) => inner.imports.push(ImportIntent::Save(search)),
+            Command::ForgetSearch => inner.imports.push(ImportIntent::Forget),
             Command::ReadFile(path) => inner.files.push(path),
             Command::DeleteGame(id) => inner.history.push(HistoryIntent::DeleteGame(id)),
             Command::ClearCache => inner.history.push(HistoryIntent::ClearCache),
@@ -509,19 +515,29 @@ impl BackendHandle {
         let puzzles = &self.inner.puzzles;
         self.inner.history.push(match query {
             Query::LoadPuzzles => return puzzles.push(PuzzleIntent::Load),
-            Query::NextPuzzle { rating, recent } => {
-                return puzzles.push(PuzzleIntent::Next { rating, recent });
+            Query::NextPuzzle {
+                rating,
+                topic,
+                recent,
+            } => {
+                return puzzles.push(PuzzleIntent::Next {
+                    rating,
+                    topic,
+                    recent,
+                });
             }
             Query::PuzzleOverview(history) => {
                 return puzzles.push(PuzzleIntent::Overview(history));
             }
             Query::PuzzleHistory { page } => return puzzles.push(PuzzleIntent::History(page)),
+            Query::SavedSearch => return self.inner.imports.push(ImportIntent::Load),
             Query::ListGames(list) => HistoryIntent::ListGames(list),
             Query::LoadGame {
                 id,
                 reanalyze,
                 request_id,
             } => HistoryIntent::LoadGame(id, reanalyze, request_id),
+            Query::GamePreviews(ids) => HistoryIntent::Previews(ids),
             Query::StorageStats => HistoryIntent::StorageStats,
         })
     }

@@ -73,7 +73,7 @@ pub(crate) fn follow_flip(focus: &mut LearningFocus, flipped: bool) {
 }
 
 /// Upper bound requested from the learning-side filter.
-pub const MAX_CHALLENGES: usize = 5;
+pub const MAX_CHALLENGES: usize = engineroom_backend::review::training::MAX_LESSONS;
 /// Mate magnitude used when a terminal attempt has no searchable position.
 pub(crate) const TERMINAL_MATE_CP: i32 = 100_000;
 pub(crate) const GATE_INCOMPLETE: &str =

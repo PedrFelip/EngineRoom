@@ -1,5 +1,6 @@
 //! Reusable controls and composed EngineRoom screens.
 pub mod board;
+mod charts;
 pub mod export_dialog;
 pub mod history;
 pub mod home;

@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use engineroom_application::db::history::{
-    GameCursor, GameFilter, GameHistory, GamePage, StorageManagement, StorageStats,
+    GameCursor, GameFilter, GameHistory, GamePage, GamePreview, StorageManagement, StorageStats,
 };
 use std::{
     sync::{
@@ -109,6 +109,9 @@ impl GameHistory for GatedLibrary {
     }
     fn review_config(&self, _id: i64) -> Task<'_, Result<Option<ReviewConfig>>> {
         Box::pin(async { Ok(None) })
+    }
+    fn game_previews(&self, _ids: Vec<i64>) -> Task<'_, Result<Vec<GamePreview>>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
     fn delete_game(&self, _id: i64) -> Task<'_, Result<()>> {
         Box::pin(async { Ok(()) })

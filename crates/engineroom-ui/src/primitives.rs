@@ -15,6 +15,15 @@ pub const COLUMN: f32 = 720.0;
 /// Column of pages that put a form beside a board.
 pub const WIDE_COLUMN: f32 = 860.0;
 
+/// Width of the pages made of panels.
+pub const PANEL_WIDTH: f32 = 1120.0;
+
+/// Space between two panels.
+pub const PANEL_GAP: f32 = 16.0;
+
+/// Inner margin of a [`card`].
+pub const CARD_PADDING: f32 = 20.0;
+
 /// Height of one line of a list.
 pub const ROW_HEIGHT: f32 = 40.0;
 
@@ -89,6 +98,31 @@ pub fn group(content: El, kit: &Kit) -> El {
         .radius(super::RADIUS_SURFACE)
         .fill(kit.c.bg_base)
         .child(content)
+}
+
+/// A panel of a page: like [`group`], with room for a board or a chart.
+pub fn card(content: El, kit: &Kit) -> El {
+    group(content, kit).padding(CARD_PADDING)
+}
+
+/// Names what a [`card`] is about.
+pub fn card_title(title: &str, kit: &Kit) -> El {
+    text(title)
+        .font(TextStyle::new(15.0, 600.0))
+        .color(kit.c.text_base)
+        .truncate()
+}
+
+/// Two panels of equal height sharing `width` in the proportion `left` : `right`.
+pub fn split(width: f32, [left, right]: [(El, f32); 2]) -> El {
+    let room = width - PANEL_GAP;
+    let share = (room * left.1 / (left.1 + right.1)).floor();
+    row()
+        .w_full()
+        .gap(PANEL_GAP)
+        .items_stretch()
+        .child(left.0.w(share))
+        .child(right.0.w(room - share))
 }
 
 /// Padding of a [`list`], which leaves its rows concentric with its corners.

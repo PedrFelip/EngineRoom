@@ -78,6 +78,11 @@ fn square_fill(rank: usize, file: usize) -> rune::Color {
     }
 }
 
+/// Either square of the last move.
+fn moved_fill() -> rune::Color {
+    oklch(0.75, 0.11, 92.0)
+}
+
 /// Outer radii of the square drawn at `rank` and `file`: only the four corners
 /// of the board are rounded. Rounding the squares instead of clipping the board
 /// keeps badges and selection borders whole.
@@ -289,7 +294,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                     _ => {}
                 });
             if last.is_some_and(|(from, to)| from == index || to == index) {
-                tile = tile.fill(oklch(0.75, 0.11, 92.0));
+                tile = tile.fill(moved_fill());
             }
             if s.selected_square() == Some(index) {
                 tile = tile.border(3.0, move_ink);
@@ -456,41 +461,94 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
 ///
 /// Shares the piece glyphs and square colours with [`view`] but has no
 /// press/drag handlers, candidate arrows, evaluation badge, last-move
-/// highlight or selection state. Its keys use a distinct `preview-square-`
+/// selection state. `last` marks the squares of the last move. Its keys use a distinct `preview-square-`
 /// prefix so it never collides with the review board's accessibility tree.
-/// `board_label` describes which real position is displayed.
-pub fn read_only(pieces: [char; 64], flipped: bool, size: f32, board_label: String) -> El {
+/// `board_label` describes which real position is displayed. `id` names the
+/// board among those of the window: it is built again only when it changes.
+pub fn read_only(
+    id: &str,
+    pieces: [char; 64],
+    last: Option<(usize, usize)>,
+    flipped: bool,
+    size: f32,
+    board_label: String,
+) -> El {
+    let version = (pieces, last, flipped, size.to_bits(), board_label.clone());
+    let build = move || el().child(position(pieces, last, flipped, size, board_label));
+    el().size(size, size)
+        .child(rune::memo(format!("board-{id}"), version, build))
+}
+
+fn position(
+    pieces: [char; 64],
+    last: Option<(usize, usize)>,
+    flipped: bool,
+    size: f32,
+    board_label: String,
+) -> El {
     let square_size = size / 8.0;
-    let mut board = col()
-        .key("preview-chessboard")
-        .role("group")
-        .label(board_label)
-        .size(size, size);
+    let mut squares = Shape::new();
+    let mut tiles = Vec::new();
     for rank in 0..8 {
-        let mut line = row().h(square_size);
         for file in 0..8 {
             let index = if flipped {
                 63 - rank * 8 - file
             } else {
                 rank * 8 + file
             };
-            let square = format!("{}{}", (b'a' + (index % 8) as u8) as char, 8 - index / 8);
-            let mut tile = el()
-                .key(format!("preview-square-{square}"))
-                .size(square_size, square_size)
-                .center()
-                .corners(square_corners(rank, file, size))
-                .fill(square_fill(rank, file))
-                .children(coordinates(rank, file, flipped, square_size, false))
-                .a11y_hidden();
-            if let Some((body, lines, white)) = piece_style(pieces[index]) {
-                tile = tile.child(glyph(body, lines, white, (square_size * 0.78).round()));
+            let (x, y) = (file as f32 * square_size, rank as f32 * square_size);
+            let moved = last.is_some_and(|(from, to)| from == index || to == index);
+            let corner = matches!(rank, 0 | 7) && matches!(file, 0 | 7);
+            if !corner {
+                let (right, bottom) = (x + square_size, y + square_size);
+                squares = squares.fill(
+                    [[x, y], [right, y], [right, bottom], [x, bottom]],
+                    square_fill(rank, file),
+                );
             }
-            line = line.child(tile);
+            // Several of these boards share a page, so a square gets elements
+            // only for what the shape under them does not draw.
+            let marks = coordinates(rank, file, flipped, square_size, moved);
+            if moved || corner || !marks.is_empty() {
+                let mut tile = el()
+                    .key(format!("preview-square-{index}"))
+                    .absolute(x, y)
+                    .size(square_size, square_size)
+                    .children(marks)
+                    .a11y_hidden();
+                if moved || corner {
+                    tile = tile
+                        .corners(square_corners(rank, file, size))
+                        .fill(if moved {
+                            moved_fill()
+                        } else {
+                            square_fill(rank, file)
+                        });
+                }
+                tiles.push(tile);
+            }
+            if let Some((body, lines, white)) = piece_style(pieces[index]) {
+                let glyph = (square_size * 0.78).round();
+                let inset = (square_size - glyph) / 2.0;
+                let (fill, stroke) = piece_colors(white);
+                for (part, icon, color) in [("body", body, fill), ("lines", lines, stroke)] {
+                    tiles.push(
+                        rune::icon(icon, glyph)
+                            .key(format!("preview-{part}-{index}"))
+                            .color(color)
+                            .absolute(x + inset, y + inset)
+                            .a11y_hidden(),
+                    );
+                }
+            }
         }
-        board = board.child(line);
     }
-    board
+    el().key("preview-chessboard")
+        .role("group")
+        .label(board_label)
+        .size(size, size)
+        .shape(squares.view_box(size, size))
+        .children(tiles)
 }
 
 pub fn player(

@@ -34,7 +34,7 @@ impl PuzzleStore for FakeStore {
     fn load(&self) -> StoreResult<Loaded> {
         panic!("broken store")
     }
-    fn next(&self, _: i32, _: &Recent) -> StoreResult<Puzzle> {
+    fn next(&self, _: i32, _: Option<&str>, _: &Recent) -> StoreResult<Puzzle> {
         self.note("next");
         Err("vazia".into())
     }
@@ -237,6 +237,7 @@ fn failures_are_typed_and_the_actor_survives_a_panic() {
     backend
         .query(Query::NextPuzzle {
             rating: 1500,
+            topic: Some("fork"),
             recent: Box::default(),
         })
         .unwrap();
@@ -254,7 +255,7 @@ fn failures_are_typed_and_the_actor_survives_a_panic() {
             }) == 1
                 && events(
                     s,
-                    |e| matches!(e, PuzzleEvent::Next(Err(BackendError::Puzzle(m))) if m == "vazia"),
+                    |e| matches!(e, PuzzleEvent::Next { topic: Some("fork"), result: Err(BackendError::Puzzle(m)) } if m == "vazia"),
                 ) == 1
         },
         "typed failures",

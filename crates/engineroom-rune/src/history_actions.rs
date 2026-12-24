@@ -7,7 +7,7 @@ use crate::bridge::{GameList, ListScope, Query};
 use engineroom_backend::db::games::GameCursor;
 
 /// Seconds since 1970, UTC.
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
@@ -72,6 +72,16 @@ impl State {
         }));
         if let Err(error) = result {
             self.history.recent_error = Some(error.to_string());
+        }
+    }
+    /// Reads the cards of the reviews that just arrived.
+    pub(crate) fn read_thumbs(&mut self) {
+        let missing = self.history.missing_thumbs();
+        if !missing.is_empty()
+            && let Some(bridge) = &self.bridge
+        {
+            // Without them the cards only lack their boards.
+            let _ = bridge.query(Query::GamePreviews(missing));
         }
     }
     pub fn next_history(&mut self) {

@@ -132,12 +132,16 @@ impl State {
             .filter
             .replace_text(globals.draft_fields.chess_filter);
         self.import.chess.speed = globals.draft_fields.chess_speed.min(4);
-        // Older versions kept the username in a field of its own.
-        if self.import.source == super::ImportSource::ChessCom
-            && self.import.pgn.text.trim().is_empty()
+        // An earlier version left the searched username in the study field.
+        if globals.import_source == super::ImportSource::ChessCom
+            && self
+                .import
+                .pgn
+                .text
+                .trim()
+                .eq_ignore_ascii_case(self.import.chess.username.text.trim())
         {
-            let username = self.import.chess.username.text.clone();
-            self.import.pgn.replace_text(username);
+            self.import.pgn.replace_text("");
         }
         self.play.rating = globals
             .play_rating

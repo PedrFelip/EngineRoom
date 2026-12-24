@@ -1,6 +1,6 @@
 # Painel: Início, Revisar e Puzzles
 
-Data: 23/12/2026. Estado: direção A (Painel) escolhida; este desenho aguarda aprovação.
+Data: 23/12/2026. Estado: direção A (Painel) escolhida; desenho aprovado e implementado.
 Substitui as seções Início, Revisar e Puzzles (tela inicial) da
 [Mesa de estudo](2026-12-23-mesa-de-estudo-design.md). O resto dela continua valendo.
 
@@ -46,7 +46,7 @@ mostrar o tema), motor, fórmula de rating e Rune. Análise do desempenho por te
 
 ## Início
 
-1. **Retomar** (lado maior): tabuleiro de 300 com o último lance marcado, estado, nome,
+1. **Retomar** (lado maior): tabuleiro de até 336 com o último lance marcado, estado, nome,
    lance e "Continuar partida" ou "Continuar revisão". Com análise rodando, a barra de
    progresso. Mesma regra atual de qual sessão aparece.
 2. **Hoje** (lado menor): anel da meta com acertos do dia, quantos faltam e dias
@@ -67,8 +67,8 @@ app não guarda quais já foram treinados, então o cartão não diz quantos "fa
 
 **Esquerda:** campo de estudo e, abaixo, "Suas partidas no Chess.com".
 
-- Linha: cor e letra do resultado (V, D, E), adversário e rating, cor jogada, ritmo e
-  data. Clique seleciona; duplo clique ou Enter com a linha selecionada analisa.
+- Linha: adversário e rating, resultado por extenso em cor, ritmo e data. A cor jogada
+  aparece na dica da linha e no lado em que o tabuleiro é mostrado. Clique seleciona; duplo clique ou Enter com a linha selecionada analisa.
 - Filtros: ritmo e jogador, como hoje, e resultado (Todos, Vitórias, Derrotas,
   Empates). Agem sobre as partidas carregadas, e a contagem deixa isso claro.
 - **A última busca fica guardada** (até 50 partidas) e aparece ao abrir a tela, com
@@ -81,7 +81,7 @@ app não guarda quais já foram treinados, então o cartão não diz quantos "fa
 até 440, lances e resultado; os perfis Rápida, Profunda e Manual como três opções com
 uma linha de explicação; limites, se Manual; "Analisar partida".
 
-Um PGN no campo tem prioridade sobre a lista. Sem partida, o tabuleiro inicial e o botão
+Entre o PGN do campo e a lista, vale a última escolha. Sem partida, o tabuleiro inicial e o botão
 desativado. O perfil sai do campo nesta tela, porque está à direita; em Início continua
 no campo. Partida encerrada em Jogar usa esta tela, sem a lista e com "Trocar partida".
 

@@ -7,6 +7,7 @@ use crate::db::{
     mode::Mode,
     pool::ConnectionPool,
 };
+use engineroom_application::db::history::GamePreview;
 use engineroom_application::review::repository::ContextualEvaluation;
 use engineroom_application::review::{core, engine::Task, types::*};
 use shakmaty::Position;
@@ -75,6 +76,24 @@ impl SqliteRepository {
         };
         self.blocking("games.decode", ReviewErrorCode::InvalidPayload, move || {
             review_config(stored).map(Some)
+        })
+        .await
+    }
+    /// Final positions and lesson counts for cards; see [`GamePreview`].
+    pub async fn game_previews(&self, ids: Vec<i64>) -> Result<Vec<GamePreview>> {
+        self.db("games.previews", ReviewErrorCode::Persistence, move |c| {
+            let store = Store::new(c);
+            let mut previews = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Some(game) = store.get(id)? {
+                    previews.push(GamePreview {
+                        id,
+                        lessons: lessons(&game.review_json),
+                        pgn: game.pgn,
+                    });
+                }
+            }
+            Ok(previews)
         })
         .await
     }
@@ -348,6 +367,13 @@ impl Repository for SqliteRepository {
         })
     }
 }
+/// Lessons of each player, as the training of the review would pick them.
+fn lessons(review_json: &str) -> Option<[usize; 2]> {
+    use engineroom_application::review::training::{MAX_LESSONS, select};
+    let review = normalize(serde_json::from_str(review_json).ok()?).ok()?;
+    Some(["w", "b"].map(|side| select(&review, Some(side), MAX_LESSONS).len()))
+}
+
 fn review_config(stored: StoredGame) -> Result<ReviewConfig> {
     let review = normalize(serde_json::from_str(&stored.review_json).map_err(|e| {
         ReviewError::with_source(ReviewErrorCode::InvalidPayload, "games.decode", e)

@@ -1,10 +1,10 @@
-use super::{board, icons, ui};
+use super::{board, charts, icons, ui};
 use crate::{
     layout::Layout,
     puzzles::{GOALS, Mode, Screen, Training, signed},
     state::{FrameAnalysis, State},
 };
-use engineroom_backend::puzzles::Level;
+use engineroom_backend::puzzles::{Level, Overview};
 use rune::{Color, El, col, el, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Select};
 use shakmaty::Role;
@@ -138,6 +138,30 @@ pub(super) fn goal(t: &Training, k: &Kit) -> El {
 fn days(count: u32) -> String {
     format!("{count} {}", if count == 1 { "dia" } else { "dias" })
 }
+/// The current run of training days.
+pub(super) fn streak(count: u32) -> String {
+    match count {
+        0 => "Resolva um puzzle para começar uma sequência".into(),
+        1 => "1 dia de sequência".into(),
+        _ => format!("{} seguidos", days(count)),
+    }
+}
+/// The position of a puzzle, from the side that solves it.
+pub(super) fn daily_board(puzzle: &engineroom_backend::puzzles::Puzzle, size: f32) -> El {
+    use shakmaty::Position;
+    let black = puzzle.position.turn().is_black();
+    board::read_only(
+        "daily",
+        crate::game::pieces(&puzzle.position),
+        Some(crate::review_data::squares(puzzle.last)),
+        black,
+        size,
+        format!(
+            "Puzzle diário, {} jogam",
+            if black { "pretas" } else { "brancas" }
+        ),
+    )
+}
 fn clock(seconds: u64) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
@@ -191,12 +215,374 @@ pub(super) fn daily_summary(t: &Training, k: &Kit) -> DailySummary {
     }
 }
 
-/// The training hub: adaptive training first, then today and what was achieved.
+/// Content width below which the panels stack.
+const WIDE: f32 = 860.;
+
+/// The rating, where it came from and the button that moves it.
+fn rating_card(t: &Training, width: f32, curve: f32, k: &Kit) -> El {
+    let inner = width - ui::CARD_PADDING * 2.;
+    let muted = |text: &str| ui::label(text, 13., k.c.text_muted).wrap().w_full();
+    let o = t.overview.as_ref().filter(|o| !o.days.is_empty());
+    let change = o.map(|o| t.score.rating - o.rating_before);
+    // Until the attempts are read there is no rating to state.
+    let known = t.overview.is_some();
+    let rating = if known {
+        t.score.rating.to_string()
+    } else {
+        "—".into()
+    };
+    let mut head = row().w_full().flex_wrap().items_end().gap(12.).child(
+        rune::text(rating.clone())
+            .font(rune::TextStyle::new(44., 600.))
+            .color(k.c.text_base)
+            .key("puzzle-rating")
+            .label(format!("Rating {rating}")),
+    );
+    if let Some(change) = change {
+        let (text, color) = match change {
+            0 => ("sem mudança em 30 dias".into(), k.c.text_muted),
+            _ if change > 0 => (format!("{} em 30 dias", signed(change)), k.c.success.fg),
+            _ => (format!("{} em 30 dias", signed(change)), k.c.danger.fg),
+        };
+        head = head.child(
+            ui::label(text, 14., color)
+                .key("puzzle-rating-change")
+                .pb(8.),
+        );
+    }
+    let chart = o
+        .and_then(|o| charts::rating_curve(&o.days, o.today, inner, curve, k))
+        .unwrap_or_else(|| {
+            col()
+                .w_full()
+                .h(curve.min(72.))
+                .justify_center()
+                .child(muted(if known {
+                    "A curva do seu rating aparece aqui depois de dois dias de treino."
+                } else {
+                    "Seus resultados ainda não foram carregados."
+                }))
+        });
+    let title = if t.in_progress(Mode::Adaptive) {
+        "Continuar treino"
+    } else {
+        "Treinar agora"
+    };
+    ui::card(
+        col()
+            .w_full()
+            .h_full()
+            .child(ui::card_title("Seu rating", k))
+            .child(head.mt(6.))
+            .child(chart.key("puzzle-curve").mt(12.))
+            .child(el().grow(1.).min_h(16.))
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .center_y()
+                    .gap(12.)
+                    .child(
+                        shortcut_button("puzzle-adaptive", title, "1", true, k)
+                            .on_press(|s: &mut State| s.puzzles.open_adaptive()),
+                    )
+                    .child(
+                        muted("A dificuldade acompanha seus resultados.")
+                            .grow(1.)
+                            .w(0.)
+                            .min_w(180.),
+                    ),
+            ),
+        k,
+    )
+}
+
+/// Today's puzzle, with its position beside or over what is said about it.
+fn daily_card(t: &Training, size: f32, stacked: bool, k: &Kit) -> El {
+    use shakmaty::Position;
+    let summary = daily_summary(t, k);
+    let daily = t.overview.as_ref().and_then(|o| o.daily.as_ref());
+    let title = row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .child(ui::card_title("Puzzle diário", k).grow(1.).min_w(0.))
+        .child(ui::label(summary.tag, 13., summary.tag_color));
+    let detail = match daily {
+        Some(daily) if daily.result.is_none() => format!(
+            "Dificuldade {} · {} jogam",
+            daily.puzzle.rating,
+            if daily.puzzle.position.turn().is_black() {
+                "pretas"
+            } else {
+                "brancas"
+            }
+        ),
+        _ => summary.detail,
+    };
+    let detail = ui::label(detail, 13., k.c.text_muted).wrap().w_full();
+    let button = shortcut_button("puzzle-daily", summary.action, "2", false, k)
+        .disabled(!summary.available)
+        .opacity(if summary.available { 1. } else { 0.45 })
+        .on_press(|s: &mut State| s.puzzles.open_daily());
+    let board = daily.map(|daily| daily_board(&daily.puzzle, size).key("puzzle-daily-board"));
+    let content = if stacked {
+        row().w_full().gap(16.).center_y().children(board).child(
+            col()
+                .grow(1.)
+                .w(0.)
+                .gap(12.)
+                .child(title)
+                .child(detail)
+                .child(row().child(button)),
+        )
+    } else {
+        col()
+            .w_full()
+            .h_full()
+            .gap(12.)
+            .child(title)
+            .children(board.map(|board| row().w_full().justify_center().child(board)))
+            .child(detail)
+            .child(el().grow(1.))
+            .child(button.w_full())
+    };
+    ui::card(content, k)
+}
+
+fn goal_menu(t: &Training, o: &Overview, k: &Kit, layers: &mut Vec<El>) -> El {
+    let goals = GOALS.map(|n| format!("{n} por dia"));
+    let current = format!("{} por dia", o.goal);
+    Select::new("puzzle-goal", &goals)
+        .label("Meta de acertos por dia")
+        .width(132.)
+        .current(Some(&current))
+        .open(t.goal_open)
+        .on_toggle(|s: &mut State| s.puzzles.goal_open = !s.puzzles.goal_open)
+        .on_close(|s: &mut State| s.puzzles.goal_open = false)
+        .on_choose(|s: &mut State, choice, _| {
+            s.puzzles.goal_open = false;
+            if let Some(goal) = GOALS
+                .into_iter()
+                .find(|n| choice.split(' ').next() == Some(&n.to_string()))
+            {
+                s.puzzles.set_goal(goal);
+            }
+        })
+        .build(k, layers)
+}
+
+/// Solves per day against the goal, and the menu that changes it.
+fn week_card(t: &Training, k: &Kit, layers: &mut Vec<El>) -> El {
+    let o = t.overview.as_ref();
+    let (solved, goal) = o.map_or((0, 0), |o| (o.progress.solved_today, o.goal));
+    let (status, color) = match o {
+        None => (
+            "Seus resultados ainda não foram carregados.".into(),
+            k.c.text_muted,
+        ),
+        Some(_) if goal > 0 && solved >= goal => (
+            format!("Meta de hoje concluída · {solved} acertos"),
+            k.c.success.fg,
+        ),
+        Some(_) => (format!("{solved} de {goal} acertos hoje"), k.c.text_muted),
+    };
+    ui::card(
+        col()
+            .w_full()
+            .gap(14.)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(12.)
+                    .child(
+                        col()
+                            .grow(1.)
+                            .w(0.)
+                            .gap(2.)
+                            .child(ui::card_title("Esta semana", k))
+                            .child(
+                                ui::label(status, 13., color)
+                                    .key("puzzle-goal-status")
+                                    .wrap()
+                                    .w_full(),
+                            ),
+                    )
+                    .children(o.map(|o| goal_menu(t, o, k, layers))),
+            )
+            .children(o.map(|o| charts::week_bars(&o.days, o.today, goal, 124., k))),
+        k,
+    )
+}
+
+/// The level as a ring, the run of days and the door to the records.
+fn level_card(t: &Training, k: &Kit) -> El {
+    let muted = |text: String| ui::label(text, 13., k.c.text_muted).wrap().w_full();
+    if t.overview.is_none() {
+        return ui::card(
+            col()
+                .w_full()
+                .gap(2.)
+                .child(ui::card_title("Nível", k))
+                .child(muted("Seu nível ainda não foi carregado.".into())),
+            k,
+        );
+    }
+    let level = Level::of(t.score.xp);
+    let progress = t.overview.as_ref().map(|o| &o.progress);
+    let run = progress.map_or_else(String::new, |p| {
+        if p.best_days > p.days.max(1) {
+            format!("{} · recorde de {}", streak(p.days), p.best_days)
+        } else {
+            streak(p.days)
+        }
+    });
+    ui::card(
+        col()
+            .w_full()
+            .h_full()
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(
+                        ui::card_title(&format!("Nível {}", level.number), k)
+                            .grow(1.)
+                            .min_w(0.),
+                    )
+                    .child(
+                        ui::ghost_button(
+                            "puzzle-records",
+                            if t.records_open {
+                                "Ocultar recordes"
+                            } else {
+                                "Ver recordes"
+                            },
+                            ControlSize::Large,
+                            k,
+                        )
+                        .expanded(t.records_open)
+                        .on_press(|s: &mut State| {
+                            s.puzzles.records_open = !s.puzzles.records_open;
+                        }),
+                    ),
+            )
+            .child(el().grow(1.).min_h(12.))
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(16.)
+                    .child(charts::ring(
+                        level.earned as f32 / level.cost as f32,
+                        96.,
+                        ui::label(level.number.to_string(), 24., k.c.text_base),
+                        "Progresso do nível",
+                        k,
+                    ))
+                    .child(
+                        col()
+                            .grow(1.)
+                            .w(0.)
+                            .gap(4.)
+                            .child(ui::label(
+                                format!("{} / {} XP", level.earned, level.cost),
+                                15.,
+                                k.c.text_base,
+                            ))
+                            .child(muted(format!(
+                                "Faltam {} XP para o nível {}",
+                                level.cost - level.earned,
+                                level.number + 1
+                            )))
+                            .child(muted(run)),
+                    ),
+            )
+            .child(el().grow(1.)),
+        k,
+    )
+}
+
+/// Best results ever and running totals.
+fn records_card(t: &Training, k: &Kit) -> El {
+    let progress = t.overview.as_ref().map(|o| &o.progress);
+    let number = |n: Option<u32>| match n {
+        None | Some(0) => "—".into(),
+        Some(n) => n.to_string(),
+    };
+    let rating = |n: Option<i32>| n.map_or("—".into(), |n| n.to_string());
+    let records = [
+        ("Maior rating", rating(progress.and_then(|p| p.best_rating))),
+        (
+            "Puzzle mais difícil",
+            rating(progress.and_then(|p| p.hardest)),
+        ),
+        ("Acertos seguidos", number(progress.map(|p| p.best_streak))),
+        ("Acertos em um dia", number(progress.map(|p| p.best_day))),
+        ("Dias seguidos", number(progress.map(|p| p.best_days))),
+        ("Tentativas com rating", t.score.tries.to_string()),
+        ("XP total", t.score.xp.to_string()),
+    ]
+    .map(|(label, value)| {
+        col()
+            .key(format!("record-{label}"))
+            .min_w(132.)
+            .gap(4.)
+            .child(ui::label(label, 13., k.c.text_muted))
+            .child(ui::mono(value, 18., k.c.text_base))
+    });
+    ui::card(
+        col()
+            .w_full()
+            .gap(16.)
+            .child(ui::card_title("Recordes e totais", k))
+            .child(row().w_full().flex_wrap().gap(20.).children(records)),
+        k,
+    )
+}
+
+/// One theme at a time, for whoever wants to insist on it.
+fn topics_card(t: &Training, topics: &[&'static str], k: &Kit) -> El {
+    let current = t.topic.filter(|_| t.in_progress(Mode::Topic));
+    let chips = topics.iter().map(|&topic| {
+        let name = topic_name(topic);
+        let title = if current == Some(topic) {
+            format!("{name} · continuar")
+        } else {
+            name.to_owned()
+        };
+        ui::chip_button(&format!("topic-{topic}"), &title, k)
+            .on_press(move |s: &mut State| s.puzzles.open_topic(topic))
+    });
+    ui::card(
+        col()
+            .w_full()
+            .gap(14.)
+            .child(
+                col()
+                    .gap(2.)
+                    .child(ui::card_title("Treinar por tema", k))
+                    .child(
+                        ui::label(
+                            "Conta para a meta, os dias seguidos e o XP. O rating não muda.",
+                            13.,
+                            k.c.text_muted,
+                        )
+                        .wrap()
+                        .w_full(),
+                    ),
+            )
+            .child(row().w_full().flex_wrap().gap(8.).children(chips)),
+        k,
+    )
+}
+
+/// The training hub: how the rating is going and what to train now.
 fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
     let t = &s.puzzles;
-    let width = (layout.width - 2. * layout.padding()).min(ui::COLUMN);
-    let narrow = width < 560.;
-    let muted = |text: String| ui::label(text, 13., k.c.text_muted).wrap().w_full();
+    let width = (layout.width - 2. * layout.padding()).min(ui::PANEL_WIDTH);
+    let stacked = width < WIDE;
     let actions = row()
         .key("puzzle-actions")
         .gap(4.)
@@ -218,175 +604,60 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
             )
             .on_press(|s: &mut State| s.puzzles.show_library()),
         );
-    // Text beside its button, or over it where both do not fit.
-    let beside = |text: El, action: El| {
-        if narrow {
-            col()
+    let mut content = col().w_full().gap(ui::PANEL_GAP);
+    if !t.status.is_empty() {
+        content = content.child(
+            ui::label(t.status.clone(), 13., k.c.text_muted)
+                .wrap()
                 .w_full()
-                .gap(12.)
-                .child(text)
-                .child(row().child(action))
-        } else {
-            row()
-                .w_full()
-                .gap(16.)
-                .center_y()
-                .child(text.w(0.).grow(1.))
-                .child(action)
-        }
-    };
-
-    let resume = t.in_progress(Mode::Adaptive);
-    let adaptive = ui::group(
-        beside(
-            col()
-                .gap(6.)
-                .child(ui::label("Treino adaptativo", 24., k.c.text_base))
-                .child(muted(format!(
-                    "Rating {} · a dificuldade acompanha seus resultados.",
-                    t.score.rating
-                ))),
-            shortcut_button(
-                "puzzle-adaptive",
-                if resume {
-                    "Continuar treino"
-                } else {
-                    "Treinar agora"
-                },
-                "1",
-                true,
-                k,
-            )
-            .on_press(|s: &mut State| s.puzzles.open_adaptive()),
-        ),
-        k,
-    );
-
-    let summary = daily_summary(t, k);
-    let daily = beside(
-        col()
-            .gap(3.)
-            .child(
-                row()
-                    .gap(8.)
-                    .center_y()
-                    .child(ui::label("Puzzle diário", 14., k.c.text_base))
-                    .child(ui::label(summary.tag, 12., summary.tag_color)),
-            )
-            .child(muted(summary.detail)),
-        shortcut_button("puzzle-daily", summary.action, "2", false, k)
-            .disabled(!summary.available)
-            .on_press(|s: &mut State| s.puzzles.open_daily()),
-    )
-    .px(16.);
-
-    let progress = t.overview.as_ref().map(|o| &o.progress);
-    let goals = GOALS.map(|n| format!("{n} por dia"));
-    let current = t.overview.as_ref().map(|o| format!("{} por dia", o.goal));
-    let target = Select::new("puzzle-goal", &goals)
-        .label("Acertos por dia")
-        .width(132.)
-        .current(current.as_deref())
-        .open(t.goal_open)
-        .on_toggle(|s: &mut State| s.puzzles.goal_open = !s.puzzles.goal_open)
-        .on_close(|s: &mut State| s.puzzles.goal_open = false)
-        .on_choose(|s: &mut State, choice, _| {
-            s.puzzles.goal_open = false;
-            if let Some(goal) = GOALS
-                .into_iter()
-                .find(|n| choice.split(' ').next() == Some(&n.to_string()))
-            {
-                s.puzzles.set_goal(goal);
-            }
-        })
-        .build(k, layers);
-    // Footers share one height, so both bars and both cards line up.
-    let foot = |text: String| {
-        row()
-            .h(32.)
-            .gap(8.)
-            .center_y()
-            .child(muted(text).w(0.).grow(1.))
-    };
-    let goal_card = ui::group(
-        col().gap(12.).child(goal(t, k)).child(
-            foot(progress.map_or_else(String::new, |p| {
-                if p.days == 0 {
-                    "Nenhum dia seguido ainda".into()
-                } else {
-                    format!("{} seguidos", days(p.days))
-                }
-            }))
-            .child(target),
-        ),
-        k,
-    );
-    let next = Level::of(t.score.xp);
-    let level_card = ui::group(
-        col().gap(12.).child(level(t, k)).child(foot(format!(
-            "Faltam {} XP para o nível {}",
-            next.cost - next.earned,
-            next.number + 1
-        ))),
-        k,
-    );
-    let pair = if narrow {
-        col().gap(12.).child(goal_card).child(level_card)
-    } else {
-        row()
-            .gap(12.)
-            .child(goal_card.w(0.).grow(1.))
-            .child(level_card.w(0.).grow(1.))
-    };
-
-    let number = |n: Option<u32>| match n {
-        None | Some(0) => "—".into(),
-        Some(n) => n.to_string(),
-    };
-    let rating = |n: Option<i32>| n.map_or("—".into(), |n| n.to_string());
-    let mut records = ui::rows();
-    for (label, value) in [
-        ("Maior rating", rating(progress.and_then(|p| p.best_rating))),
-        (
-            "Puzzle mais difícil",
-            rating(progress.and_then(|p| p.hardest)),
-        ),
-        ("Acertos seguidos", number(progress.map(|p| p.best_streak))),
-        ("Acertos em um dia", number(progress.map(|p| p.best_day))),
-        ("Dias seguidos", number(progress.map(|p| p.best_days))),
-        ("Tentativas", t.score.tries.to_string()),
-        ("XP total", t.score.xp.to_string()),
-    ] {
-        records = records.child(
-            ui::line(
-                row()
-                    .center_y()
-                    .child(ui::label(label, 14., k.c.text_muted))
-                    .child(el().grow(1.))
-                    .child(ui::mono(value, 14., k.c.text_base)),
-                false,
-                k,
-            )
-            .key(format!("record-{label}")),
+                .role("status")
+                .key("puzzle-status"),
         );
     }
-    let records = col()
-        .gap(6.)
-        .child(ui::section_title("Recordes e totais", k))
-        .child(records)
-        .key("puzzle-records");
-    let mut content = col()
-        .gap(ui::PAGE_GAP)
-        .child(adaptive.key("puzzle-modes"))
-        .child(daily.key("puzzle-today"))
-        .child(pair.key("puzzle-progress"))
-        .child(records);
-    if !t.status.is_empty() {
-        content = content.child(muted(t.status.clone()).role("status").key("puzzle-status"));
+    content = if stacked {
+        content
+            .child(rating_card(t, width, 132., k).key("puzzle-modes"))
+            .child(daily_card(t, 160., true, k).key("puzzle-today"))
+            .child(week_card(t, k, layers).key("puzzle-week"))
+            .child(level_card(t, k).key("puzzle-level"))
+    } else {
+        // Two rows of panels and the topics fit a window of usual height.
+        let board = ((layout.height * 0.25).clamp(160., 232.) / 8.).floor() * 8.;
+        let rating = ((width - ui::PANEL_GAP) * 7. / 11.).floor();
+        content
+            .child(
+                ui::split(
+                    width,
+                    [
+                        (
+                            rating_card(t, rating, board - 24., k).key("puzzle-modes"),
+                            7.,
+                        ),
+                        (daily_card(t, board, false, k).key("puzzle-today"), 4.),
+                    ],
+                )
+                .key("puzzle-head"),
+            )
+            .child(
+                ui::split(
+                    width,
+                    [
+                        (week_card(t, k, layers).key("puzzle-week"), 7.),
+                        (level_card(t, k).key("puzzle-level"), 4.),
+                    ],
+                )
+                .key("puzzle-progress"),
+            )
+    };
+    if t.records_open {
+        content = content.child(records_card(t, k).key("puzzle-records-list"));
+    }
+    if let Some(o) = t.overview.as_ref().filter(|o| !o.topics.is_empty()) {
+        content = content.child(topics_card(t, &o.topics, k).key("puzzle-topics"));
     }
     ui::screen(
         ui::bar("Puzzles", Some(actions), k),
-        ui::page("puzzles-home", content, layout.padding(), ui::COLUMN),
+        ui::page("puzzles-home", content, layout.padding(), ui::PANEL_WIDTH),
     )
 }
 
@@ -396,9 +667,10 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
     let width = (layout.width - 2. * layout.padding()).min(1160.);
     let stacked = width < 640.;
     let bar = inner_bar(
-        match t.mode {
-            Mode::Adaptive => "Treino adaptativo",
-            Mode::Daily => "Puzzle diário",
+        &match (t.mode, t.topic) {
+            (Mode::Daily, _) => "Puzzle diário".into(),
+            (Mode::Topic, Some(topic)) => format!("Tema: {}", topic_name(topic)),
+            _ => "Treino adaptativo".to_owned(),
         },
         k,
     );
@@ -419,7 +691,7 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                         .flex_wrap()
                         .child(
                             shortcut_button("puzzle-retry", "Tentar de novo", "N", true, k)
-                                .on_press(|s: &mut State| s.puzzles.open_adaptive()),
+                                .on_press(|s: &mut State| s.puzzles.open_next()),
                         )
                         .child(
                             ui::secondary_button("puzzle-error-library", "Abrir biblioteca", k)
@@ -661,9 +933,17 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             );
             if !r.failed {
                 panel = panel.child(
-                    ui::label("Dica ou solução conta como derrota.", 12., k.c.text_muted)
-                        .wrap()
-                        .key("puzzle-warning"),
+                    ui::label(
+                        if t.mode == Mode::Topic {
+                            "Vale XP e conta para a meta. O rating não muda."
+                        } else {
+                            "Dica ou solução conta como derrota."
+                        },
+                        12.,
+                        k.c.text_muted,
+                    )
+                    .wrap()
+                    .key("puzzle-warning"),
                 );
             }
         }
@@ -671,7 +951,7 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             shortcut_button("puzzle-flip", "Virar tabuleiro", "F", false, k)
                 .on_press(|s: &mut State| s.puzzles.round.flipped = !s.puzzles.round.flipped),
         );
-        if t.mode == Mode::Adaptive {
+        if t.mode != Mode::Daily {
             panel = panel.child(
                 row()
                     .key("auto-row")
@@ -813,12 +1093,21 @@ fn library(s: &State, k: &Kit, layout: Layout) -> El {
 
 fn next_button(s: &State, k: &Kit) -> El {
     let title = match s.puzzles.mode {
-        Mode::Adaptive => "Próximo puzzle",
+        Mode::Adaptive | Mode::Topic => "Próximo puzzle",
         Mode::Daily => "Treino adaptativo",
     };
     // A pending save only delays it, so the press is never lost.
     shortcut_button("puzzle-next", title, "N", true, k)
-        .on_press(|s: &mut State| s.puzzles.open_adaptive())
+        .on_press(|s: &mut State| s.puzzles.open_next())
+}
+
+/// Name of one of the themes offered for training.
+pub(super) fn topic_name(topic: &str) -> &'static str {
+    match topic {
+        "rookEndgame" => "Finais de torre",
+        "pawnEndgame" => "Finais de peões",
+        _ => theme(topic).unwrap_or("Tema"),
+    }
 }
 
 /// Show instructional tags after completion, omitting source and length metadata.
@@ -830,6 +1119,8 @@ fn theme(tag: &str) -> Option<&'static str> {
         "opening" => "Abertura",
         "middlegame" => "Meio-jogo",
         "endgame" => "Final",
+        "rookEndgame" => "Final de torres",
+        "pawnEndgame" => "Final de peões",
         "advancedPawn" => "Peão avançado",
         "attackingF2F7" => "Ataque em f2 ou f7",
         "attraction" => "Atração",

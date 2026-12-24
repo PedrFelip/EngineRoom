@@ -19,8 +19,16 @@ for name in ("puzzles-home", "puzzles-home-light", "puzzles-home-new"):
     assert "chessboard" not in keys, name
     new = name == "puzzles-home-new"
     assert ("Nível 1" if new else "Nível 8") in texts, name
-    assert ("0 / 10 acertos" if new else "7 / 10 acertos") in texts, name
+    assert ("0 de 10 acertos hoje" if new else "7 de 10 acertos hoje") in texts, name
+    assert {"puzzle-curve", "puzzle-week", "puzzle-topics", "topic-fork"} <= keys, name
+    assert ("rating-plot" in keys) != new, name
     assert ("Resolver puzzle" if new else "Rever puzzle") in texts, name
+
+keys, texts = load("puzzles-home-records")
+assert "puzzle-records-list" in keys and "Tentativas com rating" in texts
+# Without data no number is made up.
+keys, texts = load("puzzles-home-empty")
+assert "—" in texts and not {"1500", "puzzle-goal-trigger", "week-0"} & (keys | texts)
 
 keys, texts = load("puzzles-progress")
 assert {"chessboard", "puzzle-auto", "puzzle-home"} <= keys

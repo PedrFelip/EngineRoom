@@ -12,7 +12,9 @@ use crate::{
     imports,
     review::types::{Envelope, LiveRequest, LiveSettings, ReviewConfig, ReviewError, ReviewResult},
 };
-use engineroom_application::db::history::{GameCursor, GameFilter, GamePage, StorageStats};
+use engineroom_application::db::history::{
+    GameCursor, GameFilter, GamePage, GamePreview, StorageStats,
+};
 use engineroom_application::puzzles::{
     Attempt, History, Loaded, Overview, Puzzle, Recent, Score, UpdateSource,
 };
@@ -50,6 +52,11 @@ pub enum Command {
     SearchChessCom(imports::SearchRequest),
     /// Cancels a Chess.com search by request ID.
     CancelChessCom { request_id: String },
+    /// Keeps a Chess.com listing for the next start, replacing the last one.
+    /// It is a convenience: a failure to save is not reported.
+    SaveSearch(Box<imports::SavedSearch>),
+    /// Deletes the kept listing.
+    ForgetSearch,
     /// Reads a text file (PGN import) on the isolated file queue.
     ReadFile(PathBuf),
     /// Deletes one saved game.
@@ -176,12 +183,20 @@ pub enum Query {
         reanalyze: bool,
         request_id: u64,
     },
+    /// Cards of saved games: final position and lessons.
+    GamePreviews(Vec<i64>),
+    /// The listing kept by [`Command::SaveSearch`].
+    SavedSearch,
     /// Current cache/history sizes.
     StorageStats,
     /// Prepares the puzzle library on first use and reads the profile.
     LoadPuzzles,
-    /// A puzzle near `rating` that is not in `recent`.
-    NextPuzzle { rating: i32, recent: Box<Recent> },
+    /// A puzzle near `rating` that is not in `recent`, on `topic` if given.
+    NextPuzzle {
+        rating: i32,
+        topic: Option<&'static str>,
+        recent: Box<Recent>,
+    },
     /// Day, goal and progress; only attempts after `history` are read.
     PuzzleOverview(History),
     /// One page of recorded attempts, newest first.
@@ -221,7 +236,11 @@ pub enum Lifecycle {
 #[derive(Debug)]
 pub enum PuzzleEvent {
     Loaded(Result<Box<Loaded>, BackendError>),
-    Next(Result<Box<Puzzle>, BackendError>),
+    /// Answers a [`Query::NextPuzzle`] with the topic it asked for.
+    Next {
+        topic: Option<&'static str>,
+        result: Result<Box<Puzzle>, BackendError>,
+    },
     Overview(Result<Box<Overview>, BackendError>),
     History {
         page: usize,
@@ -247,6 +266,8 @@ pub enum DataEvent {
         append: bool,
         result: Result<GamePage, BackendError>,
     },
+    GamePreviews(Result<Vec<GamePreview>, BackendError>),
+    SavedSearch(Option<Box<imports::SavedSearch>>),
     Deleted(i64, Result<(), BackendError>),
     Probe(Result<Option<String>, BackendError>),
     /// Outcome of [`Command::ExportPgn`]: the written path on success.

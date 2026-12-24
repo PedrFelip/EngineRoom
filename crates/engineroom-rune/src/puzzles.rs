@@ -49,6 +49,8 @@ pub enum Mode {
     #[default]
     Adaptive,
     Daily,
+    /// One theme, for XP and the goal only.
+    Topic,
 }
 
 /// Where keyboard focus goes after a change, so Enter never reaches a control
@@ -156,11 +158,15 @@ pub struct Training {
     pub screen: Screen,
     pub mode: Mode,
     pub round: Round,
-    /// The round of the other mode.
-    parked: Round,
+    /// The rounds of the modes off screen, by [`Mode`].
+    parked: [Round; 3],
+    /// The theme of the [`Mode::Topic`] round.
+    pub topic: Option<&'static str>,
     pub overview: Option<Overview>,
     /// The daily goal's menu.
     pub goal_open: bool,
+    /// Whether the hub shows every record.
+    pub records_open: bool,
     reading_overview: bool,
     /// Something changed after the overview was requested.
     stale: bool,
@@ -210,30 +216,52 @@ impl Training {
         if self.mode != mode {
             self.advance = None;
             self.round.pause();
-            std::mem::swap(&mut self.round, &mut self.parked);
+            self.fetch_error = None;
+            std::mem::swap(&mut self.round, &mut self.parked[self.mode as usize]);
             self.mode = mode;
+            std::mem::swap(&mut self.round, &mut self.parked[mode as usize]);
         }
     }
-    /// The adaptive round, on screen or not.
-    fn adaptive(&mut self) -> &mut Round {
-        match self.mode {
-            Mode::Adaptive => &mut self.round,
-            Mode::Daily => &mut self.parked,
+    /// The round of `mode`, on screen or not.
+    fn round_of(&mut self, mode: Mode) -> &mut Round {
+        if self.mode == mode {
+            &mut self.round
+        } else {
+            &mut self.parked[mode as usize]
         }
     }
     pub fn in_progress(&self, mode: Mode) -> bool {
         let round = if self.mode == mode {
             &self.round
         } else {
-            &self.parked
+            &self.parked[mode as usize]
         };
         // An old daily round is replaced, not resumed.
         round.in_progress()
-            && (mode == Mode::Adaptive || round.day == self.overview.as_ref().map(|o| o.today))
+            && (mode != Mode::Daily || round.day == self.overview.as_ref().map(|o| o.today))
     }
     /// Resumes the adaptive puzzle, or brings a new one after a finished round.
     pub fn open_adaptive(&mut self) {
         self.switch(Mode::Adaptive);
+        self.resume();
+    }
+    /// Trains one theme, resuming its puzzle if there is one.
+    pub fn open_topic(&mut self, topic: &'static str) {
+        self.switch(Mode::Topic);
+        if self.topic != Some(topic) {
+            self.topic = Some(topic);
+            self.round = Round::default();
+        }
+        self.resume();
+    }
+    /// The puzzle after this one: the same theme, or adaptive training.
+    pub fn open_next(&mut self) {
+        match (self.mode, self.topic) {
+            (Mode::Topic, Some(topic)) => self.open_topic(topic),
+            _ => self.open_adaptive(),
+        }
+    }
+    fn resume(&mut self) {
         self.screen = Screen::Training;
         self.focus = Some(Focus::Clear);
         if self.round.current.is_none() || self.round.done() {
@@ -313,10 +341,10 @@ impl Training {
                 match letter {
                     "h" if playing => self.help(),
                     "s" if playing => self.reveal(),
-                    "n" | "enter" if done || self.fetch_error.is_some() => self.open_adaptive(),
+                    "n" | "enter" if done || self.fetch_error.is_some() => self.open_next(),
                     "r" if done && !reduced_motion => self.replay(),
                     "f" => self.round.flipped = !self.round.flipped,
-                    "a" if self.mode == Mode::Adaptive => self.toggle_auto(),
+                    "a" if self.mode != Mode::Daily => self.toggle_auto(),
                     "esc" if self.round.selected.is_some() => self.round.selected = None,
                     "esc" => self.home(),
                     _ => return false,
@@ -515,6 +543,9 @@ impl Training {
                     puzzle,
                     result: None,
                 }),
+                days: Vec::new(),
+                rating_before: 1500,
+                topics: puzzles::TOPICS.to_vec(),
             }),
             fixture: true,
             started: true,
@@ -581,6 +612,36 @@ impl Training {
             hardest: Some(1935),
         };
         o.daily.as_mut().unwrap().result = Some(("Acerto".into(), 12));
+        o.today = 31;
+        o.rating_before = 1642;
+        // (days ago, solves, rating at the end of the day)
+        o.days = [
+            (29, 6, 1650),
+            (27, 9, 1661),
+            (26, 3, 1648),
+            (24, 8, 1655),
+            (22, 12, 1670),
+            (21, 5, 1662),
+            (19, 7, 1659),
+            (17, 10, 1676),
+            (15, 4, 1668),
+            (13, 11, 1690),
+            (12, 8, 1701),
+            (10, 6, 1712),
+            (8, 2, 1689),
+            (6, 6, 1674),
+            (5, 10, 1681),
+            (4, 12, 1698),
+            (3, 4, 1677),
+            (1, 11, 1691),
+            (0, 7, 1684),
+        ]
+        .map(|(ago, solved, rating)| puzzles::Day {
+            day: o.today - ago,
+            solved,
+            rating,
+        })
+        .to_vec();
         t
     }
     pub fn busy(&self) -> bool {
@@ -678,7 +739,11 @@ impl Training {
         }
         if self.fixture {
             if let Some(daily) = self.overview.as_ref().and_then(|o| o.daily.clone()) {
-                self.present(daily.puzzle);
+                let mode = match self.mode {
+                    Mode::Topic => Mode::Topic,
+                    _ => Mode::Adaptive,
+                };
+                self.present(daily.puzzle, mode);
             }
             return;
         }
@@ -689,20 +754,23 @@ impl Training {
             recent.push(&daily.puzzle.id);
         }
         let rating = self.score.rating;
+        let topic = self.topic.filter(|_| self.mode == Mode::Topic);
         match self.query(Query::NextPuzzle {
             rating,
+            topic,
             recent: Box::new(recent),
         }) {
             Ok(()) => self.fetching = true,
             Err(e) => self.fetch_error = Some(e.to_string()),
         }
     }
-    fn present(&mut self, p: Puzzle) {
+    fn present(&mut self, p: Puzzle, mode: Mode) {
         self.advance = None;
         self.recent.push(&p.id);
-        *self.adaptive() = Round::new(p, None);
-        self.adaptive().arrived = Some(Instant::now());
-        if self.mode == Mode::Adaptive && self.training() {
+        let round = self.round_of(mode);
+        *round = Round::new(p, None);
+        round.arrived = Some(Instant::now());
+        if self.mode == mode && self.training() {
             self.focus = Some(Focus::Clear);
         }
     }
@@ -716,10 +784,19 @@ impl Training {
                     Err(e) => self.status = e.to_string(),
                 }
             }
-            PuzzleEvent::Next(result) => {
+            PuzzleEvent::Next { topic, result } => {
                 self.fetching = false;
+                let mode = match topic {
+                    // The person moved on to another theme meanwhile.
+                    Some(_) if topic != self.topic => return,
+                    Some(_) => Mode::Topic,
+                    None => Mode::Adaptive,
+                };
                 match result {
-                    Ok(p) => self.present(*p),
+                    Ok(p) => self.present(*p, mode),
+                    // Opening that mode again asks again.
+                    Err(_) if mode == Mode::Adaptive && self.mode == Mode::Topic => {}
+                    Err(_) if mode == Mode::Topic && self.mode != Mode::Topic => {}
                     Err(e) => self.fetch_error = Some(e.to_string()),
                 }
             }
@@ -791,7 +868,7 @@ impl Training {
             Ok(Some(n)) => {
                 self.starter = automatic;
                 self.total = n;
-                if self.adaptive().current.is_some() {
+                if self.round_of(Mode::Adaptive).current.is_some() {
                     self.refresh();
                 } else {
                     self.load();
@@ -871,15 +948,21 @@ impl Training {
         let elapsed = self.round.paused.as_secs_f64()
             + self.round.started.map_or(0., |t| t.elapsed().as_secs_f64());
         self.round.seconds = elapsed as u64;
-        self.score.record(
-            self.round.current.as_ref().unwrap().rating,
-            won,
-            elapsed,
-            self.round.target as f64,
-        );
+        let target = self.round.target as f64;
+        let topic = self.mode == Mode::Topic;
+        if topic {
+            self.score.practice(won, elapsed, target);
+        } else {
+            let rating = self.round.current.as_ref().unwrap().rating;
+            self.score.record(rating, won, elapsed, target);
+        }
         let delta = self.score.rating - before.rating;
-        self.round.delta = Some(delta);
-        self.round.feedback = if won {
+        self.round.delta = (!topic).then_some(delta);
+        self.round.feedback = if topic && won {
+            format!("Resolvido! · +{} XP", self.score.xp - before.xp)
+        } else if topic {
+            "Lance incorreto. Tente de novo.".into()
+        } else if won {
             format!(
                 "Resolvido! · {} de rating · +{} XP",
                 signed(delta),
@@ -891,7 +974,7 @@ impl Training {
                 signed(delta)
             )
         };
-        if won && self.auto_next && self.mode == Mode::Adaptive {
+        if won && self.auto_next && self.mode != Mode::Daily {
             self.advance = Some(Instant::now() + Duration::from_millis(1500));
         }
         let level = Level::of(self.score.xp).number;
@@ -1073,6 +1156,65 @@ mod tests {
         t.click(to.to_usize() ^ 56, None);
     }
     #[test]
+    fn a_topic_earns_xp_without_moving_the_rating_or_the_other_rounds() {
+        let mut t = Training::fixture();
+        t.open_daily();
+        t.open_adaptive();
+        t.open_topic("fork");
+        assert!(
+            t.round.current.is_none(),
+            "it asks for a puzzle of the topic"
+        );
+        t.next();
+        let before = t.score;
+        for (from, to) in [(Square::F8, Square::D8), (Square::F6, Square::D8)] {
+            play(&mut t, from, to);
+        }
+        assert!(t.round.done() && t.score.xp > before.xp);
+        assert_eq!(
+            (t.score.rating, t.score.tries),
+            (before.rating, before.tries)
+        );
+        assert!(!t.round.feedback.contains("rating"), "{}", t.round.feedback);
+        t.open_next();
+        assert_eq!((t.mode, t.topic), (Mode::Topic, Some("fork")));
+        t.open_adaptive();
+        assert!(!t.round.done(), "adaptive kept its own puzzle");
+        t.open_topic("pin");
+        assert!(t.round.current.is_none(), "another topic starts over");
+    }
+    #[test]
+    fn a_topic_mistake_costs_nothing() {
+        let mut t = Training::fixture();
+        t.open_topic("fork");
+        t.next();
+        let before = t.score.rating;
+        t.help();
+        t.reveal();
+        assert_eq!(t.score.rating, before);
+        assert!(!t.round.feedback.contains("rating"), "{}", t.round.feedback);
+    }
+    #[test]
+    fn a_puzzle_of_an_abandoned_topic_is_dropped() {
+        let mut t = Training::fixture();
+        let puzzle = t.round.current.clone().unwrap();
+        t.open_topic("fork");
+        t.open_topic("pin");
+        t.fetching = true;
+        t.apply(PuzzleEvent::Next {
+            topic: Some("fork"),
+            result: Ok(Box::new(puzzle.clone())),
+        });
+        assert!(!t.fetching && t.round.current.is_none());
+        t.open_daily();
+        t.apply(PuzzleEvent::Next {
+            topic: Some("pin"),
+            result: Ok(Box::new(puzzle)),
+        });
+        assert_eq!(t.mode, Mode::Daily);
+        assert!(t.parked[Mode::Topic as usize].current.is_some());
+    }
+    #[test]
     fn progressive_help_counts_once() {
         let mut t = Training::fixture();
         t.help();
@@ -1151,10 +1293,13 @@ mod tests {
         let mut t = Training::fixture();
         t.open_daily();
         let p = t.round.current.clone().unwrap();
-        t.present(Puzzle {
-            id: "novo".into(),
-            ..p
-        });
+        t.present(
+            Puzzle {
+                id: "novo".into(),
+                ..p
+            },
+            Mode::Adaptive,
+        );
         assert_eq!(t.round.current.as_ref().unwrap().id, "0000D");
         t.open_adaptive();
         assert_eq!(t.round.current.as_ref().unwrap().id, "novo");

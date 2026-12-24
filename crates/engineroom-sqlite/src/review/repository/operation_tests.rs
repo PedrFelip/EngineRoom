@@ -481,3 +481,44 @@ async fn library_port_reports_file_size_and_propagates_open_failures() {
     );
     assert!(library.storage_stats().await.is_err());
 }
+
+#[tokio::test]
+async fn previews_count_lessons_and_survive_an_unreadable_review() {
+    use engineroom_application::review::training::{MAX_LESSONS, select};
+    let path = temp_path();
+    let repo = SqliteRepository::new(path.clone());
+    let config = manual_time_config("[White \"Alice\"]\n1. f3 e5 2. g4 Qh4#".into(), None);
+    let game = core::extract(&config.pgn).unwrap();
+    let raw: Vec<_> = game
+        .fens
+        .iter()
+        .map(|fen| core::terminal_raw(fen, 0))
+        .collect();
+    let review = core::build(&game, &raw).unwrap();
+    repo.save(&config, &review).await.unwrap();
+    let other = manual_time_config(config.pgn.replace("Alice", "Bia"), None);
+    repo.save(&other, &review).await.unwrap();
+    let ids: Vec<i64> = repo
+        .list_games(10, None, Default::default())
+        .await
+        .unwrap()
+        .games
+        .iter()
+        .map(|game| game.id)
+        .collect();
+    let broken = ids[0];
+    repo.db("test", ReviewErrorCode::Persistence, move |c| {
+        c.execute("UPDATE games SET review_json='{' WHERE id=?1", [broken])
+    })
+    .await
+    .unwrap();
+    let previews = repo
+        .game_previews(vec![broken, 9_999, ids[1]])
+        .await
+        .unwrap();
+    assert_eq!(previews.len(), 2, "a deleted game is left out");
+    assert_eq!((previews[0].id, previews[0].lessons), (broken, None));
+    let expected = ["w", "b"].map(|side| select(&review, Some(side), MAX_LESSONS).len());
+    assert_eq!(previews[1].lessons, Some(expected));
+    assert_eq!(previews[1].pgn, config.pgn);
+}

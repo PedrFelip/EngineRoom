@@ -34,8 +34,8 @@ impl PuzzleStore for PuzzleFiles {
             recent,
         })
     }
-    fn next(&self, rating: i32, recent: &Recent) -> Result<Puzzle> {
-        puzzle_store::next(&self.library, rating, recent)
+    fn next(&self, rating: i32, topic: Option<&str>, recent: &Recent) -> Result<Puzzle> {
+        puzzle_store::next(&self.library, rating, topic, recent)
     }
     fn overview(&self, history: History) -> Result<Overview> {
         puzzle_store::overview(&self.library, &self.dir, history)
@@ -256,7 +256,11 @@ mod tests {
         let db = dir.path().join("db");
         assert_eq!(initialize(&db).unwrap(), (SIZE, true));
         assert_eq!(
-            next(&db, 1500, &Recent::default()).unwrap().line.len() % 2,
+            next(&db, 1500, None, &Recent::default())
+                .unwrap()
+                .line
+                .len()
+                % 2,
             1
         );
         let file = dir.path().join("local.csv.zst");
@@ -273,7 +277,10 @@ mod tests {
         .unwrap();
         assert!(import(false).is_err());
         assert_eq!(metadata(&db).unwrap().0, 1);
-        assert_eq!(next(&db, 1500, &Recent::default()).unwrap().id, "0000D");
+        assert_eq!(
+            next(&db, 1500, None, &Recent::default()).unwrap().id,
+            "0000D"
+        );
     }
     #[test]
     #[ignore = "downloads the entire Lichess database"]
@@ -283,6 +290,6 @@ mod tests {
         let run = || update(&db, None, &|_| {}, &AtomicBool::new(false));
         assert!(run().unwrap().unwrap() > 1_000_000);
         assert!(run().unwrap().is_none());
-        assert!(next(&db, 1500, &Recent::default()).is_ok());
+        assert!(next(&db, 1500, None, &Recent::default()).is_ok());
     }
 }

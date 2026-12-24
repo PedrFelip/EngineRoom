@@ -92,6 +92,11 @@ impl Score {
         let k = if self.tries < 20 { 48.0 } else { 24.0 };
         self.rating += (k * (f64::from(won) - expected)).round() as i32;
         self.tries += 1;
+        self.practice(won, seconds, target);
+    }
+    /// An attempt that earns XP but says nothing about the rating, because the
+    /// player knew what to look for.
+    pub fn practice(&mut self, won: bool, seconds: f64, target: f64) {
         if won {
             self.xp += 100 + (50.0 * (1.0 - seconds / target).clamp(0.0, 1.0)).round() as i64;
         }
@@ -229,6 +234,41 @@ pub struct Overview {
     /// newer attempts.
     pub history: History,
     pub daily: Option<Daily>,
+    /// The last [`RECENT_DAYS`] days that had an attempt, oldest first.
+    pub days: Vec<Day>,
+    /// Rating before the first attempt of `days`, or the current one.
+    pub rating_before: i32,
+    /// The [`TOPICS`] the library has puzzles of.
+    pub topics: Vec<&'static str>,
+}
+
+/// Lichess themes offered for focused training, in display order.
+pub const TOPICS: [&str; 12] = [
+    "fork",
+    "pin",
+    "mateIn1",
+    "mateIn2",
+    "sacrifice",
+    "discoveredAttack",
+    "deflection",
+    "attraction",
+    "rookEndgame",
+    "pawnEndgame",
+    "defensiveMove",
+    "hangingPiece",
+];
+
+/// Days covered by [`Overview::days`], today included.
+pub const RECENT_DAYS: i64 = 30;
+
+/// One local day with at least one attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Day {
+    /// Same numbering as [`Overview::today`].
+    pub day: i64,
+    pub solved: u32,
+    /// Rating after the last attempt of the day.
+    pub rating: i32,
 }
 
 pub const DEFAULT_GOAL: u32 = 10;
@@ -271,11 +311,12 @@ pub trait PuzzleStore: Send + Sync {
     /// # Errors
     /// Returns an error if the library cannot be built or the profile read.
     fn load(&self) -> StoreResult<Loaded>;
-    /// Picks a puzzle near `rating` that is not in `recent`.
+    /// Picks a puzzle near `rating` that is not in `recent`, on `topic` (one
+    /// of [`TOPICS`]) if given.
     ///
     /// # Errors
     /// Returns an error if the library has no playable puzzle.
-    fn next(&self, rating: i32, recent: &Recent) -> StoreResult<Puzzle>;
+    fn next(&self, rating: i32, topic: Option<&str>, recent: &Recent) -> StoreResult<Puzzle>;
     /// Reads the day, the goal and the progress since `history`.
     ///
     /// # Errors

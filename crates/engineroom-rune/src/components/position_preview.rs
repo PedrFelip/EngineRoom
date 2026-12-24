@@ -126,7 +126,9 @@ pub fn game(game: &Game, flipped: bool, size: f32, caption: &str, k: &Kit) -> El
         .gap(8.0)
         .child(player(flipped))
         .child(board::read_only(
+            "setup",
             game.board(game.moves.len()),
+            game.last_move(game.moves.len()),
             flipped,
             size,
             format!("Posição: {} × {}", game.white, game.black),

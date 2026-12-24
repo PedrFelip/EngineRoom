@@ -43,8 +43,7 @@ fn imports_configures_reviews_and_returns_to_the_draft() {
     rt.state.load_fixture();
     rt.invalidate();
     rt.frame(0.0);
-    tap(&mut rt, "profile-trigger");
-    tap(&mut rt, "option2");
+    tap(&mut rt, "profile-manual");
     assert_eq!(rt.state.profile(), state::Profile::Manual);
     assert_eq!(rt.state.page, Page::Home, "source and profile share a page");
     tap(&mut rt, "start-review");
@@ -116,9 +115,7 @@ fn invalid_import_stays_on_the_form() {
 #[test]
 fn chesscom_empty_first_page_with_cursor_still_offers_more_games() {
     let mut rt = runtime();
-    rt.state.import.source = ImportSource::ChessCom;
-    rt.state.import.pgn.replace_text("jogador");
-    rt.state.import.chess.username.replace_text("jogador");
+    rt.state.import.chess.searched_username = "jogador".into();
     rt.state.import.chess.searched = true;
     rt.state.import.chess.skipped = Some("Uma partida inválida.".into());
     rt.state.import.chess.cursor = Some(engineroom_backend::imports::Cursor {
@@ -2310,4 +2307,51 @@ fn sessions_saved_on_the_former_analysis_tab_open_on_moves() {
     let tab: state::ReviewTab = serde_json::from_str("\"Analysis\"").expect("known tab");
     assert_eq!(tab, state::ReviewTab::Moves);
     assert_eq!(serde_json::to_string(&tab).expect("tab"), "\"Moves\"");
+}
+
+#[test]
+fn the_puzzle_hub_opens_records_and_a_theme() {
+    let mut rt = runtime();
+    rt.state.puzzles = puzzles::Training::fixture_with_progress();
+    rt.state.page = Page::Puzzles;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.find("puzzle-curve").is_some() && rt.find("puzzle-records-list").is_none());
+    tap(&mut rt, "puzzle-records");
+    assert!(rt.find("puzzle-records-list").is_some());
+    tap(&mut rt, "puzzle-records");
+    tap(&mut rt, "topic-pin");
+    assert_eq!(rt.state.puzzles.mode, puzzles::Mode::Topic);
+    assert_eq!(rt.state.puzzles.topic, Some("pin"));
+}
+
+#[test]
+fn return_analyses_the_selected_game_and_only_selects_another() {
+    let mut rt = runtime();
+    fixtures::chess_listing(&mut rt.state);
+    rt.invalidate();
+    rt.frame(0.0);
+    let enter = |rt: &mut Runtime<State>| {
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: Default::default(),
+        });
+        rt.frame(1.0 / 60.0);
+    };
+    tap(&mut rt, "chess-game-2");
+    assert_eq!(rt.state.import.chess.selected, Some(2));
+    assert_eq!(rt.state.page, Page::Home);
+    rt.state.import.chess.select(0);
+    rt.invalidate();
+    rt.frame(0.0);
+    enter(&mut rt);
+    assert_eq!(
+        rt.state.page,
+        Page::Home,
+        "the focused row was not selected"
+    );
+    assert_eq!(rt.state.import.chess.selected, Some(2));
+    enter(&mut rt);
+    assert_eq!(rt.state.page, Page::Review);
+    assert_eq!(rt.state.game().black, "Torre-Quieta");
 }

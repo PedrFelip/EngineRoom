@@ -1143,11 +1143,11 @@ fn chess_controller_fetches_next_page() {
             state.import.chess.games.len(),
             expected.min(100),
             "page results: {:?}",
-            state.import.error
+            state.import.chess.error
         );
         assert!(state.import.chess.warning.is_none());
         assert_eq!(state.import.chess.skipped.is_some(), expected == 0);
-        assert!(state.import.error.is_none());
+        assert!(state.import.chess.error.is_none());
         assert_eq!(state.import.chess.offset, expected.saturating_sub(100));
         for (i, game) in state.import.chess.games.iter().enumerate() {
             assert_eq!(
@@ -1156,7 +1156,7 @@ fn chess_controller_fetches_next_page() {
             );
         }
         if expected == 100 {
-            state.chess_select(20);
+            state.import.chess.select(20);
         }
         if expected == 120 {
             assert_eq!(state.import.chess.selected, Some(0));
@@ -1178,7 +1178,7 @@ fn chess_controller_fetches_next_page() {
     }
     assert!(state.import.chess.cursor.is_none());
     assert!(state.import.chess.selected.is_none());
-    state.chess_username_changed();
+    state.forget_chesscom();
     assert_eq!(state.import.chess.offset, 0);
     assert!(state.import.chess.games.is_empty());
 }

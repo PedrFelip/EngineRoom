@@ -265,6 +265,7 @@ fn quick_search_waits_for_an_open_dialog() {
 #[test]
 fn the_daily_goal_is_chosen_from_its_menu() {
     let mut rt = runtime();
+    rt.state.puzzles = crate::puzzles::Training::fixture();
     rt.state.navigate(Page::Puzzles);
     rt.invalidate();
     tap(&mut rt, "puzzle-goal-trigger");

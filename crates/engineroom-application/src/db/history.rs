@@ -24,6 +24,16 @@ pub struct GameSummary {
     pub created_at: String,
 }
 
+/// What a card needs of one saved review, beyond its [`GameSummary`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GamePreview {
+    pub id: i64,
+    pub pgn: String,
+    /// Moves worth training for White and for Black, or `None` when the saved
+    /// review cannot be read.
+    pub lessons: Option<[usize; 2]>,
+}
+
 /// Cursor composto para a ordem `(created_at DESC, id DESC)` do histórico.
 #[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +86,8 @@ pub trait GameHistory: Send + Sync {
         filter: GameFilter,
     ) -> Task<'_, Result<GamePage>>;
     fn review_config(&self, id: i64) -> Task<'_, Result<Option<ReviewConfig>>>;
+    /// Previews of the games in `ids` that still exist.
+    fn game_previews(&self, ids: Vec<i64>) -> Task<'_, Result<Vec<GamePreview>>>;
     fn delete_game(&self, id: i64) -> Task<'_, Result<()>>;
     fn clear_games(&self) -> Task<'_, Result<()>>;
 }

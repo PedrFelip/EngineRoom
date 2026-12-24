@@ -45,6 +45,12 @@ impl Game {
         self.packed.get(index).copied()
     }
 
+    /// Squares of the move that led to `ply`, if the game was decoded.
+    pub(crate) fn last_move(&self, ply: usize) -> Option<(usize, usize)> {
+        self.packed_move(ply.checked_sub(1)?)
+            .map(crate::review_data::packed_squares)
+    }
+
     /// Decoded packed moves, parallel to the prefix of `moves` decoded so far.
     #[cfg(test)]
     pub fn packed_moves(&self) -> &[PackedMove] {
@@ -72,16 +78,19 @@ impl Game {
     }
 
     pub fn board(&self, ply: usize) -> [char; 64] {
-        let position = &self.positions[ply.min(self.moves.len())];
-        std::array::from_fn(|index| {
-            let square = Square::new((index ^ 56) as u32);
-            position
-                .board()
-                .piece_at(square)
-                .map_or('.', |piece| piece.char())
-        })
+        pieces(&self.positions[ply.min(self.moves.len())])
     }
 }
+/// The pieces of `position` from a8 to h1, `.` where there is none.
+pub(crate) fn pieces(position: &Chess) -> [char; 64] {
+    std::array::from_fn(|index| {
+        position
+            .board()
+            .piece_at(Square::new((index ^ 56) as u32))
+            .map_or('.', |piece| piece.char())
+    })
+}
+
 const MAX_HALF_MOVES: usize = 2000;
 
 #[derive(Default)]

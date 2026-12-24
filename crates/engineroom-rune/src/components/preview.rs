@@ -110,7 +110,9 @@ fn board_area(s: &State, k: &Kit, size: f32, compact: bool) -> El {
             size,
         ))
         .child(board::read_only(
+            "annotation",
             pieces,
+            None,
             flipped,
             size,
             format!("Tabuleiro da anotação · {position_label}"),

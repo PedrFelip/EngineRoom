@@ -26,14 +26,13 @@ fn activating_missing_workspace_keeps_current_session_and_history_request() {
 }
 
 #[test]
-fn editing_the_study_field_drops_results_that_no_longer_belong_to_it() {
+fn the_last_choice_between_the_field_and_the_list_is_the_game_to_analyse() {
     let mut state = State::default();
     state.navigate(super::Page::Start);
     state.import.pgn.replace_text("Jogador");
     state.study_edited();
     let idle = state.import.chess.request;
-    assert_eq!(state.import.source, ImportSource::Paste);
-    assert!(!state.import.chess.searched, "typing never searches");
+    assert!(!state.import.chess.listing(), "typing never searches");
 
     state.confirm_study();
     assert_eq!(
@@ -42,24 +41,67 @@ fn editing_the_study_field_drops_results_that_no_longer_belong_to_it() {
         "results live on the review page"
     );
     assert_eq!(state.import.source, ImportSource::ChessCom);
-    assert_eq!(state.import.chess.username.text, "Jogador");
-    assert!(state.import.chess.request > idle && state.import.shows_chess());
-    state.import.chess.loading = true;
-    state.import.chess.searched = true;
+    assert_eq!(state.import.chess.searched_username, "Jogador");
+    assert!(
+        state.import.pgn.text.is_empty(),
+        "the name moved to the list"
+    );
+    assert!(state.import.chess.request > idle && state.import.chess.listing());
+    assert!(
+        state.import.chess.error.is_some() && state.import.error.is_none(),
+        "a failed search is told by the list, not by the field"
+    );
 
-    // The same name with other spaces keeps the search.
-    let request = state.import.chess.request;
-    state.import.pgn.replace_text(" jogador ");
-    state.study_edited();
-    assert_eq!(state.import.chess.request, request);
-    assert!(state.import.chess.loading);
-
+    let mut state = State::default();
+    crate::fixtures::chess_listing(&mut state);
+    assert_eq!(
+        state.import.chess.selected,
+        Some(0),
+        "the newest game is offered"
+    );
     state.import.pgn.replace_text("1. e4 e5 *");
     state.study_edited();
-    assert_eq!(state.import.source, ImportSource::Paste);
-    assert_eq!(state.import.chess.request, request + 1);
-    assert!(!state.import.chess.loading && !state.import.chess.searched);
-    assert!(state.import.error.is_none());
+    assert_eq!(state.import.chess.selected, None);
+    assert_eq!(state.import.chess.games.len(), 20, "the list stays");
+    state.press_chesscom(3);
+    assert_eq!(state.import.chess.selected, Some(3));
+    assert_eq!(
+        state.import.pgn.text, "1. e4 e5 *",
+        "the typed game is kept"
+    );
+    state.study_edited();
+    assert_eq!(state.import.chess.selected, None);
+    state.clear_study();
+    assert_eq!(state.import.chess.selected, Some(0));
+}
+
+#[test]
+fn a_failed_refresh_keeps_the_games_and_forgetting_drops_them() {
+    let mut state = State::default();
+    crate::fixtures::chess_listing(&mut state);
+    state.search_username("JOGADOR");
+    assert_eq!(state.import.chess.games.len(), 20);
+    assert!(state.import.chess.error.is_some() && !state.import.chess.loading);
+    state.search_username("outra");
+    assert!(state.import.chess.games.is_empty(), "another username");
+
+    crate::fixtures::chess_listing(&mut state);
+    state.forget_chesscom();
+    assert!(state.preferences.chess_username.is_empty());
+    assert!(!state.import.chess.listing() && state.import.chess.username.text.is_empty());
+}
+
+#[test]
+fn a_game_analysed_from_the_list_leaves_the_field_alone() {
+    let mut state = State::default();
+    crate::fixtures::chess_listing(&mut state);
+    state.press_chesscom(1);
+    assert_eq!(state.page, super::Page::Home);
+    state.press_chesscom(1);
+    assert_eq!(state.page, super::Page::Review, "pressed twice in a row");
+    assert_eq!(state.game().white, "cavaleiro77");
+    assert!(state.import.pgn.text.is_empty());
+    assert_eq!(state.import.chess.games.len(), 20);
 }
 
 #[test]
@@ -840,4 +882,31 @@ fn review_and_play_selection_share_the_page_transition_rules() {
     assert_eq!(state.page, Page::Play);
     assert!(state.workspace.active.is_none());
     assert_ne!(state.history.load_id, pending);
+}
+
+#[test]
+fn a_review_that_cannot_be_read_has_a_card_without_a_board() {
+    use engineroom_backend::db::games::GamePreview;
+    let mut state = State::default();
+    state.history.recent = crate::fixtures::saved_reviews();
+    let ids: Vec<i64> = state.history.recent.iter().map(|game| game.id).collect();
+    assert!(!state.history.missing_thumbs().is_empty());
+    let preview = |id, pgn: &str| GamePreview {
+        id,
+        pgn: pgn.into(),
+        lessons: None,
+    };
+    state.history.apply_previews(vec![
+        preview(ids[0], "1. e4 e5 *"),
+        preview(ids[1], "1. Ke5 nada"),
+        preview(9_999, "1. d4 *"),
+    ]);
+    assert!(matches!(state.history.thumbs.get(&ids[0]), Some(Some(_))));
+    assert!(matches!(state.history.thumbs.get(&ids[1]), Some(None)));
+    assert!(!state.history.thumbs.contains_key(&9_999));
+    assert!(
+        !state.history.missing_thumbs().contains(&ids[1]),
+        "not asked again"
+    );
+    assert!(state.history.error.is_none() && state.history.recent_error.is_none());
 }

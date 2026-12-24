@@ -11,6 +11,7 @@ pub(in crate::runtime) enum PuzzleIntent {
     Load,
     Next {
         rating: i32,
+        topic: Option<&'static str>,
         recent: Box<Recent>,
     },
     Overview(History),
@@ -56,11 +57,16 @@ pub(in crate::runtime) async fn run(inner: Arc<Inner>) {
             PuzzleIntent::Load => {
                 PuzzleEvent::Loaded(with_store(store, |s| s.load()).await.map(Box::new))
             }
-            PuzzleIntent::Next { rating, recent } => PuzzleEvent::Next(
-                with_store(store, move |s| s.next(rating, &recent))
+            PuzzleIntent::Next {
+                rating,
+                topic,
+                recent,
+            } => PuzzleEvent::Next {
+                topic,
+                result: with_store(store, move |s| s.next(rating, topic, &recent))
                     .await
                     .map(Box::new),
-            ),
+            },
             PuzzleIntent::Overview(history) => PuzzleEvent::Overview(
                 with_store(store, move |s| s.overview(history))
                     .await

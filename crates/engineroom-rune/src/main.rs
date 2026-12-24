@@ -28,7 +28,7 @@ mod updater;
 mod variation;
 
 use rune::{AppSpec, Cx, El};
-use state::{Appearance, FrameAnalysis, ImportSource, Page, Profile, SettingsSection, State};
+use state::{Appearance, FrameAnalysis, Page, Profile, SettingsSection, State};
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.reduced_motion(s.preferences.reduced_motion);
     let k = &theme::kit(s.preferences.appearance);
@@ -63,7 +63,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         Page::Puzzles => components::puzzles::view(s, k, layout, &mut layers, &frame),
         Page::Start => components::start::view(s, k, layout, &mut layers),
         Page::Home => components::home::view(s, k, layout, &mut layers),
-        Page::Configure => components::home::configure(s, k, layout, &mut layers),
+        Page::Configure => components::home::configure(s, k, layout),
         Page::Review => components::review::view(s, k, layout, &mut layers, &frame),
         Page::History => components::history::view(s, k, layout, &mut layers),
         Page::Settings => components::settings::view(s, k, layout, &mut layers),
@@ -285,6 +285,12 @@ fn spec() -> AppSpec<State> {
                 s.page = Page::Start;
                 s.puzzles = puzzles::Training::fixture();
             }),
+            ("start-goal", |s| {
+                fixtures::start_scene(s, State::fixture());
+                if let Some(o) = &mut s.puzzles.overview {
+                    o.progress.solved_today = o.goal;
+                }
+            }),
             ("start-puzzles-failed", |s| {
                 fixtures::start_scene(s, fixtures::play_scene(1));
                 s.puzzles = Default::default();
@@ -307,6 +313,16 @@ fn spec() -> AppSpec<State> {
             ("puzzles-home-new", |s| {
                 s.page = Page::Puzzles;
                 s.puzzles = puzzles::Training::fixture();
+            }),
+            ("puzzles-home-records", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture_with_progress();
+                s.puzzles.records_open = true;
+            }),
+            ("puzzles-home-empty", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = Default::default();
+                s.puzzles.unavailable("sem dados");
             }),
             ("puzzles-daily", |s| {
                 s.page = Page::Puzzles;
@@ -480,29 +496,31 @@ fn spec() -> AppSpec<State> {
             }),
             ("home-empty", |s| s.import.pgn.replace_text("")),
             ("home-chesscom", |s| s.import.pgn.replace_text("jogador")),
-            ("home-chesscom-results", |s| {
-                use engineroom_backend::imports::{Player, RemoteGame};
-                s.import.source = ImportSource::ChessCom;
-                s.import.pgn.replace_text("jogador");
-                s.import.chess.username.replace_text("jogador");
-                s.import.chess.games = (1..=20)
-                    .map(|i| RemoteGame {
-                        url: String::new(),
-                        end_time: 0,
-                        time_class: Some(if i % 2 == 0 { "rapid" } else { "blitz" }.into()),
-                        white: Player {
-                            username: "jogador".into(),
-                            rating: Some(1500),
-                        },
-                        black: Player {
-                            username: format!("Oponente{i}"),
-                            rating: Some(1450),
-                        },
-                        result: "1-0".into(),
-                        pgn: "[UTCDate \"2026.11.08\"]\n\n1. e4 e5 *".into(),
-                    })
-                    .collect();
-                s.import.chess.selected = Some(0);
+            ("home-chesscom-results", |s| fixtures::chess_listing(s)),
+            ("home-chesscom-light", |s| {
+                s.preferences.appearance = Appearance::Light;
+                fixtures::chess_listing(s);
+            }),
+            ("home-chesscom-loading", |s| {
+                s.import.chess.searched_username = "jogador".into();
+                s.import.chess.loading = true;
+            }),
+            ("home-chesscom-filtered", |s| {
+                fixtures::chess_listing(s);
+                s.import.chess.outcome = Some(features::import::Outcome::Lost);
+                s.import.chess.sync_selection();
+            }),
+            ("home-refresh-error", |s| {
+                fixtures::chess_listing(s);
+                s.import.chess.error = Some("Não foi possível buscar partidas.".into());
+            }),
+            ("home-known-user", |s| {
+                s.import.pgn.replace_text("");
+                s.preferences.chess_username = "jogador".into();
+            }),
+            ("home-manual", |s| {
+                fixtures::chess_listing(s);
+                s.set_profile(Profile::Manual);
             }),
             ("home-valid", |s| s.load_fixture()),
             ("home-invalid", |s| {
@@ -791,11 +809,9 @@ fn spec() -> AppSpec<State> {
                 s.data_mut().set_result(None);
             }),
             ("home-search-error", |s| {
-                s.import.source = ImportSource::ChessCom;
-                s.import.pgn.replace_text("jogador");
-                s.import.chess.username.replace_text("jogador");
-                s.import.chess.searched = true;
-                s.import.error = Some("Não foi possível buscar partidas.".into());
+                s.import.pgn.replace_text("");
+                s.import.chess.searched_username = "jogador".into();
+                s.import.chess.error = Some("Não foi possível buscar partidas.".into());
             }),
             ("history-loading", |s| {
                 s.page = Page::History;

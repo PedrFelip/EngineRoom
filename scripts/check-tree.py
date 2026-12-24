@@ -4,7 +4,7 @@ from pathlib import Path
 
 ARTIFACTS = Path(__file__).resolve().parent.parent / "artifacts"
 SCENES = (
-    "start", "start-light", "start-review", "start-empty", "start-puzzles-failed",
+    "start", "start-light", "start-review", "start-empty", "start-goal", "start-puzzles-failed",
     "home", "configure", "manual", "review", "opening", "summary", "history", "history-list",
     "settings", "settings-light", "settings-analysis", "settings-storage",
     "palette", "palette-results", "palette-loading", "palette-none", "palette-error", "palette-run",
@@ -56,7 +56,7 @@ for scene in SCENES:
     else:
         assert "chessboard" not in keyed, scene
     if scene == "home":
-        assert all(key in keyed for key in ("pgn-editor", "profile-trigger", "start-review"))
+        assert all(key in keyed for key in ("pgn-editor", "profile-fast", "start-review"))
     if scene.startswith("start"):
         assert "start-page" in keyed and "pgn-editor" in keyed, scene
         resumes = scene != "start-empty"
