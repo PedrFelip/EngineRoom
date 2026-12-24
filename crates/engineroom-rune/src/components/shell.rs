@@ -1048,7 +1048,7 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
             .gap(8.0)
             .child(el().grow(1.0))
             .child(
-                Button::new("Cancelar")
+                ui::escape_button("Cancelar")
                     .variant(ButtonVariant::Ghost)
                     .on_press(|s: &mut State| s.sessions.folder_editor = None)
                     .build(k),

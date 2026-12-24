@@ -142,12 +142,15 @@ pub fn card(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
     let mut actions = row().key("verdict-actions").gap(8.0).h(32.0).center_y();
     if s.active_variation().is_some() {
         actions = actions.child(
-            action("card-return", "Voltar à partida", ButtonVariant::Submit).on_press(
-                |s: &mut State, tx: &mut rune::Tx| {
+            ui::escape_button("Voltar à partida")
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Large)
+                .build(k)
+                .key("card-return")
+                .on_press(|s: &mut State, tx: &mut rune::Tx| {
                     s.return_to_game();
                     crate::reveal_move(s, tx);
-                },
-            ),
+                }),
         );
     } else {
         if verdict.better.is_some() {

@@ -40,11 +40,9 @@ fn shortcut_button(key: &str, title: &str, shortcut: &str, primary: bool, k: &Ki
 }
 /// The bar of a screen reached from the hub.
 fn inner_bar(title: &str, k: &Kit) -> El {
-    let back = Button::new("Voltar")
+    let back = ui::escape_button("Voltar")
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Large)
-        .shortcut("Esc")
-        .show_shortcut()
         .build(k)
         .key("puzzle-home")
         .on_press(|s: &mut State| s.puzzles.home());
@@ -690,8 +688,14 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                         .gap(8.)
                         .flex_wrap()
                         .child(
-                            shortcut_button("puzzle-retry", "Tentar de novo", "N", true, k)
-                                .on_press(|s: &mut State| s.puzzles.open_next()),
+                            shortcut_button(
+                                "puzzle-retry",
+                                "Tentar de novo",
+                                crate::shortcuts::NEXT,
+                                true,
+                                k,
+                            )
+                            .on_press(|s: &mut State| s.puzzles.open_next()),
                         )
                         .child(
                             ui::secondary_button("puzzle-error-library", "Abrir biblioteca", k)
@@ -870,13 +874,17 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                 .gap(8.)
                 .key("puzzle-promotion")
                 .child(ui::label("Promover para", 14., k.c.text_base))
-                .child(buttons.child(
-                    shortcut_button("promotion-cancel", "Cancelar", "Esc", false, k).on_press(
-                        |s: &mut State| {
-                            s.puzzles.key(&rune::Key::Escape, false);
-                        },
+                .child(
+                    buttons.child(
+                        ui::escape_button("Cancelar")
+                            .control_size(ControlSize::ExtraLarge)
+                            .build(k)
+                            .key("promotion-cancel")
+                            .on_press(|s: &mut State| {
+                                s.puzzles.key(&rune::Key::Escape, false);
+                            }),
                     ),
-                ));
+                );
             if stacked {
                 content = content.child(choice)
             } else {
@@ -905,15 +913,21 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             }
             if !s.preferences.reduced_motion {
                 panel = panel.child(
-                    shortcut_button("puzzle-replay", "Rever lances", "R", false, k)
-                        .on_press(|s: &mut State| s.puzzles.replay()),
+                    shortcut_button(
+                        "puzzle-replay",
+                        "Rever lances",
+                        crate::shortcuts::REPLAY,
+                        false,
+                        k,
+                    )
+                    .on_press(|s: &mut State| s.puzzles.replay()),
                 );
             }
         } else {
             let hint = shortcut_button(
                 "puzzle-hint",
                 if r.hint == 0 { "Dica" } else { "Destino" },
-                "H",
+                crate::shortcuts::HINT,
                 false,
                 k,
             )
@@ -926,9 +940,15 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                     .flex_wrap()
                     .child(hint)
                     .child(
-                        shortcut_button("puzzle-reveal", "Ver solução", "S", false, k)
-                            .disabled(r.promotion.is_some())
-                            .on_press(|s: &mut State| s.puzzles.press_reveal()),
+                        shortcut_button(
+                            "puzzle-reveal",
+                            "Ver solução",
+                            crate::shortcuts::SOLUTION,
+                            false,
+                            k,
+                        )
+                        .disabled(r.promotion.is_some())
+                        .on_press(|s: &mut State| s.puzzles.press_reveal()),
                     ),
             );
             if !r.failed {
@@ -948,8 +968,14 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             }
         }
         panel = panel.child(
-            shortcut_button("puzzle-flip", "Virar tabuleiro", "F", false, k)
-                .on_press(|s: &mut State| s.puzzles.round.flipped = !s.puzzles.round.flipped),
+            shortcut_button(
+                "puzzle-flip",
+                "Virar tabuleiro",
+                crate::shortcuts::FLIP,
+                false,
+                k,
+            )
+            .on_press(|s: &mut State| s.puzzles.round.flipped = !s.puzzles.round.flipped),
         );
         if t.mode != Mode::Daily {
             panel = panel.child(
@@ -958,7 +984,7 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                     .center_y()
                     .gap(8.)
                     .child(ui::label("Avançar ao acertar", 14., k.c.text_base))
-                    .child(ui::label("A", 14., k.c.text_muted).a11y_hidden())
+                    .child(ui::label(crate::shortcuts::AUTO, 14., k.c.text_muted).a11y_hidden())
                     .child(el().grow(1.))
                     .child(ui::switch(
                         "puzzle-auto",
@@ -1097,7 +1123,7 @@ fn next_button(s: &State, k: &Kit) -> El {
         Mode::Daily => "Treino adaptativo",
     };
     // A pending save only delays it, so the press is never lost.
-    shortcut_button("puzzle-next", title, "N", true, k)
+    shortcut_button("puzzle-next", title, crate::shortcuts::NEXT, true, k)
         .on_press(|s: &mut State| s.puzzles.open_next())
 }
 

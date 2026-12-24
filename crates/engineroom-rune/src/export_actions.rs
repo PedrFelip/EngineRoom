@@ -147,6 +147,7 @@ impl State {
         let request_id = self.export.next_job();
         let choice = self.export_choice().policy;
         self.export.preview = Some(Preview {
+            flipped: false,
             key,
             policy: choice,
             request_id,

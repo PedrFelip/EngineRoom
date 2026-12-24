@@ -45,7 +45,8 @@ acertos da semana, o nível e os temas:
 
 Durante o treino, use `H` para dica, `S` para solução, `N` ou `Enter` para o próximo,
 `R` para rever os lances, `F` para virar o tabuleiro, `A` para o avanço
-automático e `Esc` para voltar. Na promoção, `1` a `4` escolhem dama, torre,
+automático e `Esc` para cancelar a promoção, limpar a seleção ou voltar ao início
+de Puzzles, um nível por vez. Na promoção, `1` a `4` escolhem dama, torre,
 bispo ou cavalo. Trocar de modalidade preserva o puzzle de cada uma.
 
 A seleção acompanha o rating de puzzles e evita os últimos 100 exercícios, inclusive entre sessões,
@@ -150,7 +151,7 @@ antes do lance anterior do adversário, anima esse lance e esconde linhas,
 avaliações e o lance jogado. Na posição do desafio, uma única busca
 do Stockfish compara a tentativa, o melhor lance e o lance da partida.
 Lances que encerram a partida são avaliados sem busca. É possível tentar de novo, revelar a melhor
-linha (R), pular (S), avançar (N), percorrer a linha com as setas e abrir o
+linha (`S`), pular (`P`), avançar (`N`), percorrer a linha com as setas e abrir o
 momento na revisão. Ctrl+Alt+B mostra ou oculta o painel à direita. O treino
 nunca altera a navegação, as variações ou o tabuleiro da revisão.
 

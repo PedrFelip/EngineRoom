@@ -21,6 +21,7 @@ mod review_data;
 mod review_session;
 mod session_store;
 mod session_style;
+mod shortcuts;
 mod startup;
 mod state;
 mod theme;
@@ -108,11 +109,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     })
 }
 fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
-    if !matches!(s.page, Page::Review | Page::Play | Page::Puzzles)
+    if tx.text_focused()
+        || key.key == rune::Key::Escape
+        || !matches!(s.page, Page::Review | Page::Play | Page::Puzzles)
         || (s.page == Page::Play && s.play.game().is_none())
-        || s.palette.open
-        || s.review.dialog_open()
-        || s.sessions.folder_editor.is_some()
+        || shortcuts::layer_open(s)
         || s.sessions.drag.is_some()
         || s.promotion_pending().is_some()
         || s.training_active()
@@ -151,7 +152,7 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
         rune::Key::Left => s.previous(),
         rune::Key::Home if !key.mods.shift => s.first(),
         rune::Key::End if !key.mods.shift => s.last(),
-        rune::Key::Text(text) if !key.mods.shift && text.eq_ignore_ascii_case("f") => {
+        rune::Key::Text(text) if !key.mods.shift && text.eq_ignore_ascii_case(shortcuts::FLIP) => {
             if !tx.key_repeat() {
                 s.flip_board();
             }
@@ -176,10 +177,17 @@ fn mode_key(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
             .preview()
             .is_some_and(|p| p.policy == features::export::PolicyChoice::Worksheet);
         match &key.key {
-            rune::Key::Escape => {
-                tx.settle();
-                s.close_annotation_preview();
-                return true;
+            rune::Key::Text(t)
+                if !key.mods.ctrl
+                    && !key.mods.alt
+                    && !key.mods.logo
+                    && t.eq_ignore_ascii_case(shortcuts::FLIP) =>
+            {
+                if !tx.key_repeat()
+                    && let Some(preview) = &mut s.export.preview
+                {
+                    preview.flipped = !preview.flipped;
+                }
             }
             // Worksheet is a question sheet: no keyboard move navigation.
             rune::Key::Right if !worksheet && !tx.key_repeat() => s.preview_step(true),
@@ -195,9 +203,6 @@ fn mode_key(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     // While the entry replay runs every key is consumed so no shortcut can
     // navigate, toggle the pane or mutate the challenge. Escape still exits.
     if s.training.intro_running() {
-        if matches!(key.key, rune::Key::Escape) {
-            s.exit_training();
-        }
         return true;
     }
     if s.promotion_pending().is_some() {
@@ -206,10 +211,18 @@ fn mode_key(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.logo;
     let revealed = s.training.phase == Phase::Revealed;
     let action: fn(&mut State) = match &key.key {
-        rune::Key::Escape => State::exit_training,
-        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case("r") => State::training_reveal,
-        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case("s") => State::training_skip,
-        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case("n") => State::training_next,
+        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case(shortcuts::FLIP) => {
+            State::flip_board
+        }
+        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case(shortcuts::SOLUTION) => {
+            State::training_reveal
+        }
+        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case(shortcuts::SKIP) => {
+            State::training_skip
+        }
+        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case(shortcuts::NEXT) => {
+            State::training_next
+        }
         rune::Key::Right if revealed => State::training_pv_next,
         rune::Key::Left if revealed => State::training_pv_previous,
         rune::Key::Home if revealed => State::training_pv_reset,
@@ -1050,28 +1063,14 @@ fn spec() -> AppSpec<State> {
                 }
                 return true;
             }
-            if s.palette.open {
+            if shortcuts::layer_open(s) {
                 return false;
             }
-            if s.page == Page::History
-                && s.history.confirm_delete.is_some()
-                && matches!(key.key, rune::Key::Escape)
-            {
-                components::history::cancel_delete(s, tx);
-                return true;
+            if key.key == rune::Key::Escape {
+                return shortcuts::escape(s, tx);
             }
-            // Settings is a detour: Escape goes back to where it started.
-            if s.page == Page::Settings
-                && matches!(key.key, rune::Key::Escape)
-                && !s.review.select_open
-                && s.can_open_palette()
-            {
-                if s.storage.confirm_clear_history {
-                    s.cancel_clear_history();
-                } else {
-                    s.navigate(s.previous_page);
-                }
-                return true;
+            if tx.text_focused() && !key.mods.ctrl && !key.mods.logo {
+                return false;
             }
             if mode_key(s, key, tx) {
                 return true;
@@ -1107,6 +1106,10 @@ fn spec() -> AppSpec<State> {
         ..AppSpec::new("EngineRoom · Rune", (1220.0, 900.0), initial_state, view)
     }
 }
+fn app() -> rune::App<State> {
+    rune::App::new(spec()).on_key_capture(shortcuts::capture)
+}
+
 fn main() {
     #[cfg(any(target_os = "linux", windows))]
     updater::verify_version_request();
@@ -1122,7 +1125,7 @@ fn main() {
     // windows refuse `launch.painted`). Desktop windows only; gated on the bench flag.
     let mut drawn_frame_reported = false;
     let draw_metrics = std::env::var_os("ENGINE_ROOM_STARTUP_METRICS").is_some();
-    rune::App::new(spec())
+    app()
         .on_frame_drawn(move |_| {
             if draw_metrics && !drawn_frame_reported {
                 drawn_frame_reported = true;

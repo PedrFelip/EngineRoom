@@ -72,3 +72,9 @@ pub fn icon_feedback(button: rune::El, k: &rune_kit::Kit) -> rune::El {
         .motion(k.motion.control)
         .hover_motion(k.motion.control, k.motion.control)
 }
+
+pub fn escape_button(title: &str) -> rune_kit::Button {
+    rune_kit::Button::new(title)
+        .shortcut(crate::shortcuts::ESC)
+        .show_shortcut()
+}

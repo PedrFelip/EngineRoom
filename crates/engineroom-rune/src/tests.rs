@@ -1,7 +1,7 @@
 use super::*;
 use rune::{Env, Runtime};
 pub(crate) fn runtime() -> Runtime<State> {
-    let mut rt = rune::App::new(spec()).headless_runtime(
+    let mut rt = app().headless_runtime(
         (1220.0, 900.0),
         Env {
             system_dark: true,
@@ -667,6 +667,38 @@ fn promotion_dialog_applies_selected_piece() {
     assert_eq!(rt.state.promotion_pending(), None);
 }
 #[test]
+fn promotion_keyboard_cancels_then_underpromotes_and_exits_the_variation() {
+    let mut rt = runtime();
+    tap(&mut rt, "session-1");
+    rt.state.data_mut().game =
+        game::parse("[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *")
+            .unwrap();
+    rt.state.go_to(0);
+    rt.state.data_mut().variations.clear();
+    rt.state.click_square(8);
+    rt.state.click_square(0);
+    rt.invalidate();
+    rt.frame(0.0);
+    let key = |key| rune::KeyEvent {
+        key,
+        mods: Default::default(),
+    };
+    rt.key(key(rune::Key::Escape));
+    rt.frame(0.);
+    assert_eq!(rt.state.promotion_pending(), None);
+    assert!(rt.state.variations().is_empty());
+    rt.state.click_square(8);
+    rt.state.click_square(0);
+    rt.invalidate();
+    rt.frame(0.);
+    rt.key(key(rune::Key::Text("4".into())));
+    rt.frame(0.);
+    assert_eq!(rt.state.variations().san(0), ["a8=N"]);
+    rt.key(key(rune::Key::Escape));
+    rt.frame(0.);
+    assert!(rt.state.active_variation().is_none());
+}
+#[test]
 fn review_settings_and_analysis_states_work() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
@@ -924,7 +956,7 @@ fn summary(id: i64) -> engineroom_backend::db::games::GameSummary {
 #[test]
 fn history_actions_remain_available_at_desktop_and_small_sizes() {
     for size in [(1920.0, 1080.0), (1024.0, 768.0), (720.0, 560.0)] {
-        let mut rt = rune::App::new(spec()).headless_runtime(
+        let mut rt = app().headless_runtime(
             size,
             Env {
                 system_dark: true,
@@ -996,7 +1028,7 @@ fn history_pages_append_without_duplicates_and_track_total() {
 #[test]
 fn file_drop_zone_works_at_desktop_and_small_sizes() {
     for size in [(1920.0, 1080.0), (1024.0, 768.0), (720.0, 560.0)] {
-        let mut rt = rune::App::new(spec()).headless_runtime(
+        let mut rt = app().headless_runtime(
             size,
             Env {
                 system_dark: true,
@@ -1336,7 +1368,7 @@ fn history_menu_and_delete_confirmation_handle_errors_and_escape() {
 
 #[test]
 fn history_delete_confirmation_and_error_are_visible_at_minimum_size() {
-    let mut rt = rune::App::new(spec()).headless_runtime(
+    let mut rt = app().headless_runtime(
         (720.0, 560.0),
         Env {
             system_dark: true,
@@ -1433,7 +1465,7 @@ fn board_candidate_roots_match_playable_lines() {
 
 #[test]
 fn plays_stockfish_and_opens_the_completed_game_for_review_at_minimum_size() {
-    let mut rt = rune::App::new(spec()).headless_runtime(
+    let mut rt = app().headless_runtime(
         (720.0, 560.0),
         Env {
             system_dark: true,
@@ -1469,7 +1501,7 @@ fn plays_stockfish_and_opens_the_completed_game_for_review_at_minimum_size() {
 #[test]
 fn play_move_list_navigates_without_overwriting_the_match_in_small_and_large_windows() {
     for size in [(720.0, 560.0), (1440.0, 1080.0)] {
-        let mut rt = rune::App::new(spec()).headless_runtime(
+        let mut rt = app().headless_runtime(
             size,
             Env {
                 system_dark: true,

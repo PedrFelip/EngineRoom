@@ -3,7 +3,7 @@ use super::*;
 use rune::{Env, Key, KeyEvent, Runtime};
 
 fn runtime() -> Runtime<State> {
-    let mut rt = rune::App::new(spec()).headless_runtime(
+    let mut rt = app().headless_runtime(
         (1220.0, 900.0),
         Env {
             system_dark: true,
@@ -272,4 +272,167 @@ fn the_daily_goal_is_chosen_from_its_menu() {
     assert!(rt.state.puzzles.goal_open);
     tap(&mut rt, "option2");
     assert!(!rt.state.puzzles.goal_open);
+}
+
+fn repeat_escape(rt: &mut Runtime<State>) {
+    rt.repeat_key(plain(Key::Escape));
+    rt.frame(0.);
+}
+
+#[test]
+fn escape_closes_search_then_selection_then_training() {
+    let mut rt = runtime();
+    rt.state = fixtures::training_scene(features::training::Phase::Concealed);
+    rt.state.training.board.selected_square = Some(12);
+    rt.state.open_palette();
+    rt.invalidate();
+    rt.frame(0.);
+    assert!(rt.state.palette.open);
+    repeat_escape(&mut rt);
+    assert!(rt.state.palette.open);
+    press(&mut rt, plain(Key::Escape));
+    assert!(!rt.state.palette.open);
+    repeat_escape(&mut rt);
+    assert_eq!(rt.state.selected_square(), Some(12));
+    press(&mut rt, plain(Key::Escape));
+    assert_eq!(rt.state.selected_square(), None);
+    repeat_escape(&mut rt);
+    assert!(rt.state.training_active());
+    press(&mut rt, plain(Key::Escape));
+    assert!(!rt.state.training_active());
+    assert_eq!(rt.state.page, Page::Review);
+}
+
+#[test]
+fn escape_preserves_preview_source_and_draft() {
+    let mut rt = runtime();
+    tap(&mut rt, "pgn-editor/scroll/input");
+    for c in ["f", "n", "s", "r"] {
+        press(&mut rt, plain(Key::Text(c.into())));
+    }
+    press(&mut rt, plain(Key::Escape));
+    assert_eq!(rt.state.import.pgn.text, "fnsr");
+    assert_eq!(rt.state.page, Page::Home);
+    rt.state = fixtures::preview_scene(
+        features::export::PolicyChoice::Coach,
+        features::export::PreviewStatus::Ready,
+    );
+    let original = rt.state.flipped();
+    rt.invalidate();
+    rt.frame(0.);
+    press(&mut rt, plain(Key::Text("f".into())));
+    assert!(rt.state.preview().unwrap().flipped);
+    repeat_escape(&mut rt);
+    assert!(rt.state.preview_open());
+    press(&mut rt, plain(Key::Escape));
+    assert!(!rt.state.preview_open());
+    assert_eq!(rt.state.flipped(), original);
+    assert_eq!(rt.state.page, Page::Review);
+}
+
+#[test]
+fn escape_steps_out_of_play_setup_and_never_resigns() {
+    let mut rt = runtime();
+    rt.state.open_play_setup();
+    rt.state.play.setup = play::PlaySetup::Draw;
+    rt.invalidate();
+    rt.frame(0.);
+    press(&mut rt, plain(Key::Escape));
+    repeat_escape(&mut rt);
+    assert_eq!(rt.state.play.setup, play::PlaySetup::SpecialModes);
+    press(&mut rt, plain(Key::Escape));
+    assert_eq!(rt.state.play.setup, play::PlaySetup::Normal);
+    tap(&mut rt, "play-start");
+    tap(&mut rt, "square-e2");
+    assert!(rt.state.selected_square().is_some());
+    press(&mut rt, plain(Key::Escape));
+    assert!(rt.state.selected_square().is_none());
+    press(&mut rt, plain(Key::Escape));
+    assert!(rt.state.play.game().unwrap().result.is_none());
+}
+
+#[test]
+fn escape_steps_out_of_puzzles_and_settings() {
+    let mut rt = runtime();
+    rt.state.page = Page::Puzzles;
+    rt.state.puzzles = puzzles::Training::fixture();
+    rt.state.puzzles.open_adaptive();
+    rt.state.puzzles.round.selected = Some(12);
+    rt.invalidate();
+    rt.frame(0.);
+    press(&mut rt, plain(Key::Escape));
+    repeat_escape(&mut rt);
+    assert!(rt.state.puzzles.training());
+    assert!(rt.state.selected_square().is_none());
+    press(&mut rt, plain(Key::Escape));
+    assert!(!rt.state.puzzles.training());
+    rt.state.open_settings();
+    rt.state.storage.confirm_clear_history = true;
+    rt.invalidate();
+    rt.frame(0.);
+    press(&mut rt, plain(Key::Escape));
+    repeat_escape(&mut rt);
+    assert!(!rt.state.storage.confirm_clear_history);
+    assert_eq!(rt.state.page, Page::Settings);
+    press(&mut rt, plain(Key::Escape));
+    assert_eq!(rt.state.page, Page::Puzzles);
+}
+
+#[test]
+fn escape_keeps_the_configured_pgn_and_returns_to_the_live_position() {
+    let mut rt = runtime();
+    rt.state.load_fixture();
+    rt.state.prepare();
+    rt.invalidate();
+    rt.frame(0.);
+    assert_eq!(rt.state.page, Page::Configure);
+    let draft = rt.state.import.pgn.text.clone();
+    press(&mut rt, plain(Key::Escape));
+    assert_eq!(rt.state.page, Page::Home);
+    assert_eq!(rt.state.import.pgn.text, draft);
+
+    rt.state = fixtures::play_scene(1);
+    let live = rt.state.play.cursor();
+    rt.state.previous();
+    rt.invalidate();
+    rt.frame(0.);
+    assert!(rt.state.play.cursor() < live);
+    press(&mut rt, plain(Key::Escape));
+    assert_eq!(rt.state.play.cursor(), live);
+    assert!(rt.state.play.game().unwrap().result.is_none());
+}
+
+#[test]
+fn training_and_puzzles_share_solution_and_next_keys() {
+    use features::training::Phase;
+    let mut rt = runtime();
+    let letter = |text: &str| plain(Key::Text(text.into()));
+    rt.state = fixtures::training_scene(Phase::Concealed);
+    rt.invalidate();
+    rt.frame(0.);
+    press(&mut rt, letter("r"));
+    assert_eq!(rt.state.training.phase, Phase::Concealed);
+    press(&mut rt, letter("s"));
+    assert_eq!(rt.state.training.phase, Phase::Revealed);
+    let index = rt.state.training.index;
+    press(&mut rt, letter("n"));
+    assert!(rt.state.training.index > index || rt.state.training.phase == Phase::Summary);
+
+    rt.state = fixtures::training_scene(Phase::Concealed);
+    rt.invalidate();
+    rt.frame(0.);
+    let index = rt.state.training.index;
+    press(&mut rt, letter("p"));
+    assert!(rt.state.training.index > index || rt.state.training.phase == Phase::Summary);
+
+    rt.state = State::fixture();
+    rt.state.page = Page::Puzzles;
+    rt.state.puzzles = puzzles::Training::fixture();
+    rt.state.puzzles.open_adaptive();
+    rt.invalidate();
+    rt.frame(0.);
+    press(&mut rt, letter("s"));
+    assert!(rt.state.puzzles.round.done());
+    press(&mut rt, letter("n"));
+    assert!(!rt.state.puzzles.round.done());
 }

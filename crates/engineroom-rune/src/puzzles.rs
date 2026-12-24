@@ -312,41 +312,42 @@ impl Training {
     /// Keyboard commands of the visible screen. Returns whether the key was used.
     pub fn key(&mut self, key: &rune::Key, reduced_motion: bool) -> bool {
         let letter = match key {
-            rune::Key::Text(text) => text.to_lowercase(),
-            rune::Key::Escape => "esc".into(),
-            rune::Key::Enter => "enter".into(),
+            rune::Key::Text(text) => text.to_ascii_uppercase(),
+            rune::Key::Escape => crate::shortcuts::ESC.into(),
+            rune::Key::Enter => "Enter".into(),
             _ => return false,
         };
         let done = self.round.done();
         let playing = self.round.current.is_some() && !done;
         match (self.screen, letter.as_str()) {
-            (Screen::Home, "1" | "enter") => self.open_adaptive(),
+            (Screen::Home, "1" | "Enter") => self.open_adaptive(),
             (Screen::Home, "2") => self.open_daily(),
-            (Screen::History | Screen::Library, "esc") => self.home(),
+            (Screen::History | Screen::Library, crate::shortcuts::ESC) => self.home(),
             (Screen::Training, letter) => {
                 if let Some(index) = self.round.promotion {
-                    match letter {
-                        "1" => self.click(index, Some(Role::Queen)),
-                        "2" => self.click(index, Some(Role::Rook)),
-                        "3" => self.click(index, Some(Role::Bishop)),
-                        "4" => self.click(index, Some(Role::Knight)),
-                        "esc" => {
-                            self.round.promotion = None;
-                            self.round.selected = None;
-                        }
-                        _ => return false,
+                    if letter == crate::shortcuts::ESC {
+                        self.round.promotion = None;
+                        self.round.selected = None;
+                    } else if let Some(role) = crate::shortcuts::promotion(letter) {
+                        self.click(index, Some(role));
+                    } else {
+                        return false;
                     }
                     return true;
                 }
                 match letter {
-                    "h" if playing => self.help(),
-                    "s" if playing => self.reveal(),
-                    "n" | "enter" if done || self.fetch_error.is_some() => self.open_next(),
-                    "r" if done && !reduced_motion => self.replay(),
-                    "f" => self.round.flipped = !self.round.flipped,
-                    "a" if self.mode != Mode::Daily => self.toggle_auto(),
-                    "esc" if self.round.selected.is_some() => self.round.selected = None,
-                    "esc" => self.home(),
+                    crate::shortcuts::HINT if playing => self.help(),
+                    crate::shortcuts::SOLUTION if playing => self.reveal(),
+                    crate::shortcuts::NEXT | "Enter" if done || self.fetch_error.is_some() => {
+                        self.open_next()
+                    }
+                    crate::shortcuts::REPLAY if done && !reduced_motion => self.replay(),
+                    crate::shortcuts::FLIP => self.round.flipped = !self.round.flipped,
+                    crate::shortcuts::AUTO if self.mode != Mode::Daily => self.toggle_auto(),
+                    crate::shortcuts::ESC if self.round.selected.is_some() => {
+                        self.round.selected = None
+                    }
+                    crate::shortcuts::ESC => self.home(),
                     _ => return false,
                 }
             }

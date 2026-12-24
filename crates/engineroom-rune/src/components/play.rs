@@ -225,12 +225,11 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
     let (title, other) = if draw_mode {
         (
             "Busca pelo empate",
-            ui::ghost_button(
-                "play-special-back",
-                "Voltar aos modos especiais",
-                ControlSize::Large,
-                k,
-            ),
+            ui::escape_button("Voltar aos modos especiais")
+                .variant(rune_kit::ButtonVariant::Ghost)
+                .control_size(ControlSize::Large)
+                .build(k)
+                .key("play-special-back"),
         )
     } else {
         (
@@ -286,13 +285,12 @@ fn setup_preview(s: &State, side: Side, draw_mode: bool, size: f32, k: &Kit) -> 
     position_preview::game(&game, black, size, caption, k)
 }
 fn special_modes(k: &Kit, layout: Layout) -> El {
-    let back = ui::ghost_button(
-        "play-normal-back",
-        "Voltar à partida normal",
-        ControlSize::Large,
-        k,
-    )
-    .on_press(|s: &mut State| s.play.setup = PlaySetup::Normal);
+    let back = ui::escape_button("Voltar à partida normal")
+        .variant(rune_kit::ButtonVariant::Ghost)
+        .control_size(ControlSize::Large)
+        .build(k)
+        .key("play-normal-back")
+        .on_press(|s: &mut State| s.play.setup = PlaySetup::Normal);
     ui::screen(ui::bar("Modos especiais", Some(back), k), ui::page(
         "special-modes-page",
         col()
@@ -440,7 +438,7 @@ fn actions(s: &State, k: &Kit, docked: bool) -> El {
         } else {
             if s.play.cursor() < game.moves.len() {
                 actions = actions.child(
-                    Button::new("Voltar à posição atual")
+                    ui::escape_button("Voltar à posição atual")
                         .build(k)
                         .key("play-current")
                         .on_press(|s: &mut State| s.last()),
@@ -496,7 +494,7 @@ pub(super) fn inspector(s: &State, k: &Kit, docked: bool) -> El {
                 Callout::neutral()
                     .description("Consultando um lance anterior.")
                     .action(
-                        Button::new("Voltar ao lance atual")
+                        ui::escape_button("Voltar ao lance atual")
                             .build(k)
                             .key("play-return-live")
                             .on_press(|s: &mut State| s.last()),

@@ -208,7 +208,7 @@ pub(super) fn flip_button(s: &State, k: &Kit) -> El {
             .control_size(ControlSize::Large)
             .label("Virar tabuleiro")
             .help("Virar tabuleiro")
-            .shortcut("F")
+            .shortcut(crate::shortcuts::FLIP)
             .on_press(|s: &mut State| s.flip_board())
             .build(k),
         k,
@@ -355,6 +355,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                     .control_size(ControlSize::Large)
                     .label("Voltar à partida")
                     .help("Voltar à partida")
+                    .shortcut(crate::shortcuts::ESC)
                     .on_press(|s: &mut State, tx: &mut rune::Tx| {
                         s.return_to_game();
                         crate::reveal_move(s, tx);
@@ -1173,6 +1174,8 @@ pub(super) fn promotion_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
     {
         choice_row = choice_row.child(
             Button::new(name)
+                .shortcut((index + 1).to_string())
+                .show_shortcut()
                 .icon(icon)
                 .control_size(ControlSize::ExtraLarge)
                 .build(k)

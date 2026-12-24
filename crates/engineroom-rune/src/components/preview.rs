@@ -18,10 +18,14 @@ use rune_kit::Kit;
 
 /// Leaves preview in a single frame so no review surface crossfades back in.
 fn exit_button(key: &str, title: &str, k: &Kit) -> El {
-    ui::button(key, title, k).on_press(|s: &mut State, tx: &mut Tx| {
-        tx.settle();
-        s.close_annotation_preview();
-    })
+    ui::escape_button(title)
+        .control_size(rune_kit::ControlSize::ExtraLarge)
+        .build(k)
+        .key(key)
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            tx.settle();
+            s.close_annotation_preview();
+        })
 }
 
 /// Policy name shown in the preview header and panel.
@@ -60,7 +64,7 @@ pub fn docked_sidebar(s: &State, k: &Kit) -> El {
 
 fn board_area(s: &State, k: &Kit, size: f32, compact: bool) -> El {
     let game = s.game();
-    let flipped = s.flipped();
+    let flipped = s.flipped() ^ s.preview().is_some_and(|p| p.flipped);
     let (top, bottom) = if flipped {
         ((&game.white, "Brancas"), (&game.black, "Pretas"))
     } else {

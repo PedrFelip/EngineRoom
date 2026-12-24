@@ -8,7 +8,7 @@ use crate::{
 use engineroom_backend::db::games::GameSummary;
 use rune::{El, GrowthSpec, ScrollSpec, col, row};
 use rune_kit::{
-    Button, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Select, TextInput,
+    ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Select, TextInput,
 };
 use std::rc::Rc;
 
@@ -264,7 +264,7 @@ fn confirmation(s: &State, game: &GameSummary, k: &Kit) -> El {
             .flex_wrap()
             .gap(8.0)
             .child(
-                Button::new("Cancelar")
+                ui::escape_button("Cancelar")
                     .control_size(ControlSize::ExtraLarge)
                     .build(k)
                     .key("history-delete-cancel")

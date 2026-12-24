@@ -118,16 +118,16 @@ fn shortcuts(k: &Kit) -> El {
     } else {
         &["Ctrl", "K"]
     };
-    let rows: [(&str, &str, &[&str]); 19] = [
+    let rows: &[(&str, &str, &[&str])] = &[
         (
             "Buscar",
             "Encontra sessões, revisões salvas e ações.",
             search_keys,
         ),
         (
-            "Sair das configurações",
-            "Volta à tela de onde você veio.",
-            &["Esc"],
+            "Fechar ou voltar",
+            "Fecha a camada aberta, cancela a ação ou volta uma tela por vez.",
+            &[crate::shortcuts::ESC],
         ),
         (
             "Lance anterior",
@@ -155,7 +155,11 @@ fn shortcuts(k: &Kit) -> El {
             "Pula para o momento crítico próximo na revisão.",
             &["Shift", "→"],
         ),
-        ("Virar tabuleiro", "Inverte a orientação das cores.", &["F"]),
+        (
+            "Virar tabuleiro",
+            "Inverte a orientação das cores.",
+            &[crate::shortcuts::FLIP],
+        ),
         (
             "Painéis da revisão",
             "Mostra ou oculta o painel lateral da revisão.",
@@ -184,31 +188,61 @@ fn shortcuts(k: &Kit) -> El {
         (
             "Dica do puzzle",
             "Mostra a peça e depois o destino. Conta como erro.",
-            &["H"],
+            &[crate::shortcuts::HINT],
         ),
         (
-            "Solução do puzzle",
-            "Mostra os lances restantes. Conta como erro.",
-            &["S"],
+            "Mostrar solução",
+            "Revela a solução no treino da revisão ou em Puzzles. Em Puzzles, conta como erro.",
+            &[crate::shortcuts::SOLUTION],
         ),
         (
-            "Próximo puzzle",
-            "Avança depois de concluir, também com Enter. R revê os lances.",
-            &["N"],
+            "Próximo desafio",
+            "Avança no treino da revisão ou após concluir um puzzle.",
+            &[crate::shortcuts::NEXT],
         ),
         (
             "Avanço automático",
             "Liga ou desliga o avanço ao acertar um puzzle.",
-            &["A"],
+            &[crate::shortcuts::AUTO],
         ),
         (
-            "Voltar aos puzzles",
-            "Sai do treino e pausa o relógio.",
-            &["Esc"],
+            "Sair do modo",
+            "Volta à revisão após treino, prévia ou variante. Em puzzles, pausa o treino.",
+            &[crate::shortcuts::ESC],
+        ),
+        (
+            "Rever puzzle",
+            "Repete os lances com animações ativadas.",
+            &[crate::shortcuts::REPLAY],
+        ),
+        (
+            "Treino ou próximo puzzle",
+            "Inicia o adaptativo ou avança após a solução.",
+            &["Enter"],
+        ),
+        (
+            "Promover peão",
+            "Escolhe dama, torre, bispo ou cavalo.",
+            &["1–4"],
+        ),
+        (
+            "Pular no treino",
+            "Pula o desafio da revisão.",
+            &[crate::shortcuts::SKIP],
+        ),
+        (
+            "Navegar na prévia ou solução",
+            "Percorre anotações ou a linha revelada no treino.",
+            &["← / →"],
+        ),
+        (
+            "Reiniciar linha",
+            "Volta ao início da solução revelada no treino.",
+            &["Home"],
         ),
     ];
     let mut content = col().w_full();
-    for (title, description, keys) in rows {
+    for &(title, description, keys) in rows {
         content = content.child(ui::setting(
             title,
             description,
@@ -473,7 +507,11 @@ fn storage(s: &State, k: &Kit) -> El {
                         .flex_wrap()
                         .gap(8.0)
                         .child(
-                            storage_action("cancel-clear-history", "Cancelar", disabled, k)
+                            ui::escape_button("Cancelar")
+                                .control_size(ControlSize::ExtraLarge)
+                                .disabled(disabled)
+                                .build(k)
+                                .key("cancel-clear-history")
                                 .on_press(|s: &mut State| s.cancel_clear_history()),
                         )
                         .child(

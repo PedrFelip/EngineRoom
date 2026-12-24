@@ -632,7 +632,11 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
     let width = (layout.width - padding * 2.0).min((ui::PANEL_WIDTH - ui::PANEL_GAP) / 2.0);
     // The row naming the page's game sits over the board.
     let room = layout.height - engineroom_ui::BAR_HEIGHT - padding * 2.0 - 48.0;
-    let back = ui::ghost_button("import-back", "Trocar partida", ControlSize::Large, k)
+    let back = ui::escape_button("Trocar partida")
+        .variant(rune_kit::ButtonVariant::Ghost)
+        .control_size(ControlSize::Large)
+        .build(k)
+        .key("import-back")
         .on_press(|s: &mut State| s.navigate(Page::Home));
     let action = ui::primary_button("start-review", "Analisar partida", k)
         .on_press(|s: &mut State| s.start_review());

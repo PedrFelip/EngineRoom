@@ -116,18 +116,15 @@ fn labelled_size(key: &str, title: &str, k: &Kit, size: ControlSize) -> El {
         .min_h(36.0)
 }
 
-fn labelled_variant(key: &str, title: &str, k: &Kit, size: ControlSize, primary: bool) -> El {
-    Button::new(title)
-        .variant(if primary {
-            ButtonVariant::Submit
-        } else {
-            ButtonVariant::Ghost
-        })
+fn exit_button(title: &str, size: ControlSize, variant: ButtonVariant, k: &Kit) -> El {
+    ui::escape_button(title)
+        .variant(variant)
         .control_size(size)
         .build(k)
-        .key(key)
+        .key("training-exit")
         .label(title)
-        .min_h(36.0)
+        .min_h(36.)
+        .on_press(State::exit_training)
 }
 
 fn labelled(key: &str, title: &str, k: &Kit) -> El {
@@ -204,10 +201,12 @@ fn gate(s: &State, k: &Kit) -> El {
                 ),
             );
     }
-    body.child(
-        row()
-            .child(labelled("training-exit", "Voltar à revisão", k).on_press(State::exit_training)),
-    )
+    body.child(row().child(exit_button(
+        "Voltar à revisão",
+        ControlSize::Large,
+        ButtonVariant::Neutral,
+        k,
+    )))
 }
 
 /// Side to move in a challenge, from its FEN letter.
@@ -705,23 +704,29 @@ fn actions(s: &State) -> Vec<Action> {
 }
 
 fn action_button(action: &Action, k: &Kit, stacked: bool) -> El {
-    Button::new(if stacked { action.short } else { action.long })
-        .variant(match action.weight {
-            Weight::Primary => ButtonVariant::Submit,
-            Weight::Secondary => ButtonVariant::Neutral,
-            Weight::Quiet => ButtonVariant::Ghost,
-        })
-        .control_size(if stacked {
-            ControlSize::Large
-        } else {
-            ControlSize::ExtraLarge
-        })
-        .build(k)
-        .key(action.key)
-        .label(action.long)
-        .help(action.long)
-        .min_h(36.0)
-        .on_press(action.press)
+    let button = Button::new(if stacked { action.short } else { action.long });
+    match action.key {
+        "training-next" => button.shortcut(crate::shortcuts::NEXT),
+        "training-reveal" => button.shortcut(crate::shortcuts::SOLUTION),
+        "training-skip" => button.shortcut(crate::shortcuts::SKIP),
+        _ => button,
+    }
+    .variant(match action.weight {
+        Weight::Primary => ButtonVariant::Submit,
+        Weight::Secondary => ButtonVariant::Neutral,
+        Weight::Quiet => ButtonVariant::Ghost,
+    })
+    .control_size(if stacked {
+        ControlSize::Large
+    } else {
+        ControlSize::ExtraLarge
+    })
+    .build(k)
+    .key(action.key)
+    .label(action.long)
+    .help(action.long)
+    .min_h(36.0)
+    .on_press(action.press)
 }
 
 fn controls(s: &State, k: &Kit, stacked: bool) -> El {
@@ -927,16 +932,12 @@ fn summary(s: &State, k: &Kit, stacked: bool) -> El {
         controls_row = controls_row.sticky_bottom(0.0).fill(k.c.page).py(4.0);
     }
     controls_row = controls_row
-        .child(
-            labelled_variant(
-                "training-exit",
-                "Concluir treino",
-                k,
-                ControlSize::ExtraLarge,
-                true,
-            )
-            .on_press(State::exit_training),
-        )
+        .child(exit_button(
+            "Concluir treino",
+            ControlSize::ExtraLarge,
+            ButtonVariant::Submit,
+            k,
+        ))
         .child(
             labelled_size(
                 "training-restart",
@@ -990,10 +991,12 @@ pub fn view(
         .gap(8.0)
         .center_y()
         .children((!docked && !s.training.is_full_page()).then(|| panel_toggle(s, k)))
-        .child(
-            labelled_size("training-exit", "Sair do treino", k, ControlSize::Large)
-                .on_press(State::exit_training),
-        );
+        .child(exit_button(
+            "Sair do treino",
+            ControlSize::Large,
+            ButtonVariant::Neutral,
+            k,
+        ));
     let header = ui::bar_with(
         review::players_title(
             s,

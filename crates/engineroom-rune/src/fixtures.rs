@@ -462,6 +462,7 @@ pub fn preview_scene(
         }
     }
     let mut preview = Preview {
+        flipped: false,
         key,
         policy,
         request_id: 1,
