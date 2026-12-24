@@ -37,10 +37,10 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
             TextInput::new(&s.history.filter)
                 .label("Buscar jogador nas partidas carregadas")
                 .placeholder("Nome de jogador")
-                .height(40.0)
+                .height(36.0)
                 .width(None)
                 .on_edit(|s: &mut State| &mut s.history.filter)
-                .build(k)
+                .build(&ui::field_kit(k))
                 .key("history-search"),
         );
     }
@@ -184,33 +184,35 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         let kit = Rc::new(k.clone());
         let keys = filtered.clone();
         content = content.child(
-            col()
-                .key("history-list")
-                .w_full()
-                .gap(8.0)
-                .growth(GrowthSpec::default())
-                .virtual_rows(
-                    filtered.len(),
-                    ENTRY_HEIGHT,
-                    move |s: &State, i| {
-                        keys.get(i)
-                            .and_then(|&index| s.history.items.get(index))
-                            .map_or_else(
-                                || format!("history-entry-stale-{i}"),
-                                |game| format!("history-entry-{}", game.id),
-                            )
-                            .into()
-                    },
-                    move |s: &State, i| {
-                        filtered
-                            .get(i)
-                            .and_then(|&index| s.history.items.get(index))
-                            .map_or_else(el, |game| entry(s, game, &kit))
-                    },
-                )
-                // Row keys are read again only when the matching games change.
-                .virtual_rows_version(version)
-                .virtual_overscan(ui::LIST_OVERSCAN.0, ui::LIST_OVERSCAN.1),
+            ui::list(k).child(
+                col()
+                    .key("history-list")
+                    .w_full()
+                    .gap(2.0)
+                    .growth(GrowthSpec::default())
+                    .virtual_rows(
+                        filtered.len(),
+                        ENTRY_HEIGHT,
+                        move |s: &State, i| {
+                            keys.get(i)
+                                .and_then(|&index| s.history.items.get(index))
+                                .map_or_else(
+                                    || format!("history-entry-stale-{i}"),
+                                    |game| format!("history-entry-{}", game.id),
+                                )
+                                .into()
+                        },
+                        move |s: &State, i| {
+                            filtered
+                                .get(i)
+                                .and_then(|&index| s.history.items.get(index))
+                                .map_or_else(el, |game| entry(s, game, &kit))
+                        },
+                    )
+                    // Row keys are read again only when the matching games change.
+                    .virtual_rows_version(version)
+                    .virtual_overscan(ui::LIST_OVERSCAN.0, ui::LIST_OVERSCAN.1),
+            ),
         );
     }
     if s.history.cursor.is_some() {
@@ -220,7 +222,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 .on_press(State::next_history),
         );
     }
-    ui::page("history-page", content, layout.padding(), 800.0)
+    ui::page("history-page", content, layout.padding(), ui::PAGE_WIDTH)
 }
 
 /// One saved review. Built only while its row is in the virtual window.
@@ -252,7 +254,12 @@ fn entry(s: &State, game: &GameSummary, k: &Kit) -> El {
                     .truncate()
                     .min_w(0.0),
                 )
-                .child(Badge::new(&game.result).mono().build(k)),
+                .child(
+                    Badge::new(&game.result)
+                        .mono()
+                        .build(k)
+                        .radius(ui::RADIUS_DETAIL),
+                ),
         )
         .child(
             ui::label(
@@ -319,15 +326,16 @@ fn entry(s: &State, game: &GameSummary, k: &Kit) -> El {
                 tx.scroll_into_view("history-delete-confirm");
             }),
         );
-    ui::group(
+    ui::list_row(
         row()
-            .w_full()
+            .padding(12.0)
             .flex_wrap()
             .center_y()
             .gap(16.0)
             .child(summary)
             .child(accuracies)
             .child(actions),
+        false,
         k,
     )
 }

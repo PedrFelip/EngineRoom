@@ -6,6 +6,9 @@ use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Kit, Switch};
 /// Standard vertical rhythm between page-level blocks.
 pub const PAGE_GAP: f32 = 24.0;
 
+/// Width of every scrolling page, so titles keep their place between pages.
+pub const PAGE_WIDTH: f32 = 960.0;
+
 /// Viewports of rows a virtual list builds beyond each edge, and how close the
 /// view gets to that margin before it moves. Rune's default of two viewports
 /// builds five screens of rows on every commit to show one.
@@ -30,9 +33,9 @@ pub fn heading(value: &str, kit: &Kit) -> El {
         .min_w(0.0)
 }
 
-/// Creates a one-point separator line.
+/// Creates a one-point line between unrelated groups of one surface.
 pub fn rule(kit: &Kit) -> El {
-    el().h(1.0).w_full().fill(kit.c.border_base).a11y_hidden()
+    el().h(1.0).w_full().fill(kit.c.border_muted).a11y_hidden()
 }
 
 /// Creates a prominent button with a stable element key.
@@ -69,15 +72,37 @@ pub fn button_trailing(key: &str, title: &str, variant: ButtonVariant, kit: &Kit
         .key(key)
 }
 
-/// Wraps content in the standard bordered surface.
+/// Wraps content in the standard surface, set apart by its fill.
 pub fn group(content: El, kit: &Kit) -> El {
     col()
         .w_full()
         .padding(16.0)
-        .radius(12.0)
-        .border(1.0, kit.c.border_base)
+        .radius(super::RADIUS_SURFACE)
         .fill(kit.c.bg_base)
         .child(content)
+}
+
+/// Padding of a [`list`], which leaves its rows concentric with its corners.
+const LIST_PADDING: f32 = super::RADIUS_SURFACE - super::RADIUS_CONTROL;
+
+/// Creates the surface shared by the rows of one list.
+pub fn list(kit: &Kit) -> El {
+    col()
+        .w_full()
+        .gap(2.0)
+        .padding(LIST_PADDING)
+        .radius(super::RADIUS_SURFACE)
+        .fill(kit.c.bg_base)
+}
+
+/// Shapes one row of a [`list`], filled while it is the chosen one.
+pub fn list_row(row: El, selected: bool, kit: &Kit) -> El {
+    let row = row.w_full().radius(super::RADIUS_CONTROL);
+    if selected {
+        row.fill(super::selected(kit))
+    } else {
+        row
+    }
 }
 
 /// Creates the muted title that heads a section or a group of panels.
@@ -88,7 +113,7 @@ pub fn section_title(title: &str, kit: &Kit) -> El {
         .pl(4.0)
 }
 
-/// Creates a titled section with the standard bordered content surface.
+/// Creates a titled section with the standard content surface.
 pub fn section(title: &str, content: El, kit: &Kit) -> El {
     col()
         .gap(10.0)
@@ -99,11 +124,14 @@ pub fn section(title: &str, content: El, kit: &Kit) -> El {
 
 /// Creates the standard page header: heading, optional subtitle, optional trailing action.
 pub fn page_header(title: &str, subtitle: Option<&str>, action: Option<El>, kit: &Kit) -> El {
-    let mut copy = col()
-        .gap(8.0)
-        .grow(1.0)
-        .min_w(0.0)
-        .child(heading(title, kit));
+    // The title's line is as tall as an action, so it never moves between pages.
+    let mut copy = col().gap(4.0).grow(1.0).min_w(0.0).child(
+        row()
+            .w_full()
+            .min_h(36.0)
+            .center_y()
+            .child(heading(title, kit)),
+    );
     if let Some(subtitle) = subtitle {
         copy = copy.child(
             label(subtitle, SUBTITLE_SIZE, kit.c.text_muted)
@@ -114,7 +142,7 @@ pub fn page_header(title: &str, subtitle: Option<&str>, action: Option<El>, kit:
     row()
         .w_full()
         .gap(16.0)
-        .center_y()
+        .items_start()
         .child(copy)
         .children(action)
 }
@@ -143,7 +171,7 @@ pub fn page_actions(back: Option<El>, primary: El) -> El {
 
 /// Creates the prominent forward action of a screen (contrast surface, trailing chevron).
 pub fn primary_button(key: &str, title: &str, kit: &Kit) -> El {
-    button_trailing(key, title, ButtonVariant::Contrast, kit)
+    button_trailing(key, title, ButtonVariant::Submit, kit)
 }
 
 /// Creates a secondary ExtraLarge button (back, close, cancel, load more).
@@ -194,7 +222,7 @@ pub fn switch<S: 'static>(
         .key(key)
 }
 
-/// Creates a bordered empty state with a title, optional description, and optional action.
+/// Creates an empty state with a title, optional description, and optional action.
 pub fn empty_state(
     title: &str,
     description: Option<&str>,
@@ -327,7 +355,7 @@ pub fn sized_slider<S: 'static>(
             el().size(width, 4.0)
                 .radius(2.0)
                 .absolute(0.0, 12.0)
-                .fill(kit.c.border_base)
+                .fill(kit.c.layer_03)
                 .a11y_hidden(),
         )
         .child(

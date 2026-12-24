@@ -16,8 +16,8 @@ use rune_kit::{
 };
 use std::sync::{Arc, OnceLock};
 
-const SESSIONS_TITLE: &str = "SESSÕES ABERTAS";
-const LOGO_WIDTH: f32 = 116.0;
+const SESSIONS_TITLE: &str = "Sessões abertas";
+const LOGO_WIDTH: f32 = 88.0;
 const LOGO_HEIGHT: f32 = LOGO_WIDTH * 601.0 / 854.0;
 fn sidebar_logo(dark: bool, wake: Option<&rune::Waker>) -> &'static rune::Image {
     static DARK: OnceLock<rune::Image> = OnceLock::new();
@@ -61,7 +61,7 @@ fn session_menu(key: SessionKey, trigger: El, s: &State, k: &Kit, layers: &mut V
         return menu.build(k, layers);
     }
     let current = s.session_folder(key).map(|folder| folder.id.as_str());
-    let mut menu = menu.group_label("MOVER PARA PASTA");
+    let mut menu = menu.group_label("Mover para pasta");
     menu = menu.item(
         MenuItem::new("Sem pasta")
             .lead(session_style::marker(SessionColor::None, k))
@@ -972,7 +972,7 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
                 .placeholder("Ex.: Aberturas")
                 .width(None)
                 .on_edit(|s: &mut State| &mut s.sessions.folder_name)
-                .build(k)
+                .build(&ui::field_kit(k))
                 .key("folder-name"),
         );
     let mut colors = row()

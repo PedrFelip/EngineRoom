@@ -84,6 +84,7 @@ for scene in review review-light; do
   done
 done
 python3 scripts/check-right-sidebar.py
+python3 scripts/check-corners.py
 python3 scripts/check-review-matrix.py
 if grep -F "unkeyed sibling shift" "$stderr_log"; then
   echo "Rune reported unkeyed sibling shifts; give dynamic siblings .key(...)" >&2

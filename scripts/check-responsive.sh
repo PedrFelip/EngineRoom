@@ -23,6 +23,7 @@ run_app --scene settings --size 720x560 --script scripts/narrow-settings.json --
 run_app --scene review --size 720x560 --script scripts/sidebar-responsive.json --at 1 --snap artifacts/review-collapsed-720x560.png --tree artifacts/review-collapsed-720x560.json --scale 1
 run_app --scene settings --size 720x560 --script scripts/sidebar-wide.json --at 1 --snap artifacts/settings-sidebar-wide-720x560.png --tree artifacts/settings-sidebar-wide-720x560.json --scale 1
 python3 scripts/check-responsive.py
+python3 scripts/check-corners.py
 if grep -F "unkeyed sibling shift" "$stderr_log"; then
   echo "Rune reported unkeyed sibling shifts; give dynamic siblings .key(...)" >&2
   exit 1

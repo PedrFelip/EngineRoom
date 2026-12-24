@@ -312,6 +312,15 @@ impl WorkspaceReview {
                 (false, resumed)
             }
             Event::Completed { result } => {
+                // A first analysis opens on its summary, unless the person is
+                // already looking at a position.
+                if self.data.result().is_none()
+                    && self.data.ply == 0
+                    && self.data.active_variation.is_none()
+                {
+                    self.data.review_tab = ReviewTab::Summary;
+                    self.data.board.compact_panel = true;
+                }
                 self.data.set_result(Some(result));
                 self.data.real_progress = None;
                 if !std::mem::take(&mut self.data.live_during_review) {
@@ -962,7 +971,7 @@ mod tests {
         // Dirty the active entry through the single-entry accessors.
         state.data_mut().ply = 3;
         state.data_mut().board.flipped = true;
-        state.data_mut().review_tab = crate::state::ReviewTab::Analysis;
+        state.data_mut().review_tab = crate::state::ReviewTab::Summary;
         state.data_mut().board.compact_panel = true;
         state.data_mut().active_variation = Some(0);
         state.data_mut().selected_candidate = 2;
@@ -998,7 +1007,7 @@ mod tests {
         assert!(first_entry.data.board.flipped);
         assert_eq!(
             first_entry.data.review_tab,
-            crate::state::ReviewTab::Analysis
+            crate::state::ReviewTab::Summary
         );
         assert_eq!(first_entry.data.active_variation, Some(0));
         assert_eq!(first_entry.data.selected_candidate, 2);
@@ -1019,7 +1028,7 @@ mod tests {
         state.activate_review(first);
         assert_eq!(state.data().ply, 3);
         assert!(state.data().board.flipped);
-        assert_eq!(state.data().review_tab, crate::state::ReviewTab::Analysis);
+        assert_eq!(state.data().review_tab, crate::state::ReviewTab::Summary);
         assert_eq!(state.data().active_variation, Some(0));
         assert_eq!(state.data().selected_candidate, 2);
         assert_eq!(state.data().live_error.as_deref(), Some("boom"));

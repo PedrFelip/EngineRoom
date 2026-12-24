@@ -13,6 +13,9 @@ pub struct ReviewUi {
     /// The export dialog is open.
     pub export_open: bool,
     pub select_open: bool,
+    /// Mainline ply whose better move is on the board; leaving that line
+    /// returns to it instead of to the position before it.
+    pub return_ply: Option<usize>,
     /// Drop focus once after entering Review so the opening control's
     /// successor (a sidebar grip) cannot swallow review shortcuts.
     pub blur_focus_after_enter: bool,
@@ -28,6 +31,7 @@ impl Default for ReviewUi {
             settings_open: false,
             export_open: false,
             select_open: false,
+            return_ply: None,
             blur_focus_after_enter: false,
         }
     }

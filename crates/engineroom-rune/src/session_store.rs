@@ -847,7 +847,7 @@ mod tests {
         let variation = s
             .variations()
             .san(s.active_variation().expect("candidate variation"));
-        s.data_mut().review_tab = ReviewTab::Analysis;
+        s.data_mut().review_tab = ReviewTab::Summary;
         for i in 0..15 {
             s.open_play_setup();
             s.play.rating = 1400 + i * 50;
@@ -882,7 +882,7 @@ mod tests {
         restored.activate_play(2);
         assert_eq!(restored.play.cursor(), 1);
         restored.activate_review(key);
-        assert_eq!(restored.review_tab(), ReviewTab::Analysis);
+        assert_eq!(restored.review_tab(), ReviewTab::Summary);
         assert_eq!(
             restored
                 .variations()

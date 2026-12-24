@@ -150,9 +150,8 @@ fn gate(s: &State, k: &Kit) -> El {
         .gap(12.0)
         .padding(20.0)
         .max_w(640.0)
-        .radius(k.radius.md)
+        .radius(k.radius.lg)
         .fill(k.c.layer_01)
-        .border(1.0, k.c.border_muted)
         .child(ui::label("Treino indisponível", 18.0, k.c.text_base))
         .child(
             ui::label(
@@ -402,9 +401,8 @@ fn attempt_view(s: &State, k: &Kit, stacked: bool) -> El {
                         .key("training-mistake")
                         .gap(4.0)
                         .padding(10.0)
-                        .radius(k.radius.md)
+                        .radius(k.radius.lg)
                         .fill(k.c.layer_01)
-                        .border(1.0, k.c.border_muted)
                         .child(ui::label("Na partida", 12.0, k.c.text_muted))
                         .child(
                             ui::label(
@@ -577,8 +575,7 @@ fn line_navigation(s: &State, k: &Kit) -> El {
         .padding(1.0)
         .center_y()
         .radius(k.radius.md)
-        .border(1.0, k.c.border_base)
-        .fill(k.c.bg_deep)
+        .fill(ui::well(k))
         .child(nav(
             "training-pv-reset",
             "Início da linha",
@@ -842,7 +839,10 @@ fn outcome_badge(outcome: Outcome, k: &Kit) -> El {
         Outcome::Revealed => ("Revelado", BadgeVariant::Warning),
         Outcome::Solved => ("Resolvido", BadgeVariant::Success),
     };
-    Badge::new(label).variant(variant).build(k)
+    Badge::new(label)
+        .variant(variant)
+        .build(k)
+        .radius(ui::RADIUS_DETAIL)
 }
 
 fn stat(label: &str, value: usize, color: rune::Color, k: &Kit) -> El {
@@ -851,9 +851,8 @@ fn stat(label: &str, value: usize, color: rune::Color, k: &Kit) -> El {
         .grow(1.0)
         .min_w(0.0)
         .padding(12.0)
-        .radius(k.radius.md)
+        .radius(k.radius.lg)
         .fill(k.c.layer_01)
-        .border(1.0, k.c.border_muted)
         .child(ui::label(value.to_string(), 22.0, color))
         .child(ui::label(label, 12.0, k.c.text_muted))
 }
@@ -882,17 +881,17 @@ fn summary(s: &State, k: &Kit, stacked: bool) -> El {
                 k,
             )
         });
-    let mut list = col().gap(0.0).w_full();
+    let mut list = ui::list(k);
     for (index, challenge) in s.training.challenges.iter().enumerate() {
         let outcome = s.training.outcome(index).unwrap_or_default();
         let side = side_label(challenge_side(&challenge.side));
         list = list.child(
-            row()
+            ui::list_row(row(), false, k)
                 .key(format!("training-summary-row-{index}"))
                 .gap(12.0)
                 .center_y()
+                .px(12.0)
                 .py(8.0)
-                .w_full()
                 .child(
                     col()
                         .gap(2.0)
@@ -929,11 +928,7 @@ fn summary(s: &State, k: &Kit, stacked: bool) -> El {
     }
     let mut controls_row = row().key("training-controls").gap(8.0).flex_wrap();
     if stacked {
-        controls_row = controls_row
-            .sticky_bottom(0.0)
-            .fill(k.c.bg_deep)
-            .px(8.0)
-            .py(4.0);
+        controls_row = controls_row.sticky_bottom(0.0).fill(k.c.page).py(4.0);
     }
     controls_row = controls_row
         .child(
@@ -978,7 +973,6 @@ fn summary(s: &State, k: &Kit, stacked: bool) -> El {
                 .child(stat("Revelados", sum(2), k.c.warning.fg, k))
                 .child(stat("Pulados", sum(1) + sum(0), k.c.text_base, k)),
         )
-        .child(ui::rule(k))
         .child(list)
         .child(controls_row);
     col().w_full().items_center().child(card)

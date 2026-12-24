@@ -3,6 +3,9 @@
 use super::*;
 use crate::positions::PosId;
 
+/// Moves of each candidate line shown in the panel; more never fits its row.
+const PREVIEW_PLIES: usize = 6;
+
 impl State {
     pub fn classification(&self, ply: usize) -> Option<review_data::Classification> {
         if ply == 0 {
@@ -73,7 +76,30 @@ impl State {
     pub fn candidates(&self) -> Vec<review_data::Candidate> {
         self.build_candidates(false)
     }
-    /// Only the selected line needs a continuation in the analysis panel.
+    /// The engine's better move for an analyzed mainline ply, when it differs
+    /// from the move played.
+    pub fn better_move(&self, ply: usize) -> Option<(shakmaty::Move, String)> {
+        let index = ply.checked_sub(1)?;
+        let data = self.data();
+        let analyzed = data.result().as_ref()?.moves.get(index)?;
+        if analyzed.played.ply != ply {
+            return None;
+        }
+        let before = data.game.positions().get(index)?;
+        let best = analyzed
+            .best_uci
+            .as_ref()?
+            .parse::<shakmaty::uci::UciMove>()
+            .ok()?
+            .to_move(before)
+            .ok()?;
+        if analyzed.played.uci.uci().to_move(before).ok() == Some(best) {
+            return None;
+        }
+        let san = shakmaty::san::SanPlus::from_move_and_play_unchecked(&mut before.clone(), best);
+        Some((best, san.to_string()))
+    }
+    /// Every listed line shows how it continues, up to [`PREVIEW_PLIES`].
     #[cfg(test)]
     pub fn candidate_previews(&self) -> Vec<review_data::Candidate> {
         self.build_candidates(true)
@@ -97,13 +123,12 @@ impl State {
                     } else {
                         usize::MAX
                     })
-                    .enumerate()
-                    .map(|(index, line)| {
+                    .map(|line| {
                         let mut board = self.position().clone();
                         let mut moves = Vec::new();
                         let mut san = Vec::new();
-                        let depth = if preview && index != self.data().selected_candidate {
-                            1
+                        let depth = if preview {
+                            line.pv.len().min(PREVIEW_PLIES)
                         } else {
                             line.pv.len()
                         };
@@ -120,7 +145,6 @@ impl State {
                             moves,
                             san,
                             cp: line.cp,
-                            win_pct: line.win_pct,
                             depth: line.depth.unwrap_or(position.depth) as usize,
                         }
                     })

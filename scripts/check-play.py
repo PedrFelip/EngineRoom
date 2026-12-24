@@ -31,7 +31,7 @@ for scene in scenes:
         width, height = tree["viewport"]
         if scene in ("play", "play-special", "play-draw-preview"):
             if "play-setup-card" in keyed:
-                assert keyed["play-setup-card"]["rect"][2] <= 520.5, name
+                assert keyed["play-setup-card"]["rect"][2] <= 536.5, name
             keys = ("play-setup-card", "play-color", "play-start")
             if scene == "play-special":
                 keys = ("play-special-card", "play-draw-preview", "play-normal-back")

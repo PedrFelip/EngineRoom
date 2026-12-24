@@ -1,13 +1,14 @@
 //! Full review presentation with deterministic fixture scenes and legal board exploration.
-use super::{board, player, review_analysis, review_feedback, review_graph, review_summary, ui};
+use super::{board, review_analysis, review_feedback, review_graph, review_summary, ui};
 use crate::{
     layout::Layout,
+    review_data::Classification,
     state::{FrameAnalysis, Page, ReviewTab, State},
 };
 use rune::{Color, Cursor, Drag, El, GrowthSpec, Icon, Phase, ScrollSpec, col, el, row};
 use rune_kit::{
     Button, ButtonVariant, Callout, ControlSize, Dialog, IconButton, IconButtonVariant, Kit,
-    Progress, SegmentedControl, Switch,
+    Progress, SegmentedControl,
 };
 use shakmaty::Position;
 use std::{borrow::Cow, rc::Rc};
@@ -62,7 +63,13 @@ pub(super) fn panel_toggle(s: &State, k: &Kit) -> El {
 
 /// Right-docked pane: Play's inspector, the training or preview panel while
 /// one of those modes is open, otherwise the review inspector.
-pub fn docked_sidebar(s: &State, k: &Kit, top_inset: f32, frame: &FrameAnalysis<'_>) -> El {
+pub fn docked_sidebar(
+    s: &State,
+    k: &Kit,
+    layout: Layout,
+    top_inset: f32,
+    frame: &FrameAnalysis<'_>,
+) -> El {
     if s.page == Page::Play {
         return docked_pane(
             s,
@@ -86,7 +93,7 @@ pub fn docked_sidebar(s: &State, k: &Kit, top_inset: f32, frame: &FrameAnalysis<
         "review-sidebar-grip",
         "Redimensionar painéis da revisão",
         "focus-board",
-        inspector(s, k, false, frame),
+        inspector(s, k, false, layout, frame),
         top_inset,
     )
 }
@@ -253,8 +260,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                 .padding(1.0)
                 .center_y()
                 .radius(k.radius.md)
-                .border(1.0, k.c.border_base)
-                .fill(k.c.bg_deep)
+                .fill(ui::well(k))
                 .child(nav(
                     "first",
                     "Primeiro lance",
@@ -323,8 +329,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                     .label("Voltar à partida")
                     .help("Voltar à partida")
                     .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                        s.clear_square_selection();
-                        s.go_to(s.ply());
+                        s.return_to_game();
                         crate::reveal_move(s, tx);
                     })
                     .build(k),
@@ -363,13 +368,32 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
             .size(32.0, 32.0)
         }))
 }
+fn playing_page(s: &State) -> bool {
+    s.page == Page::Play
+}
+
 pub(super) fn workspace(
     s: &State,
     k: &Kit,
     size: f32,
     compact: bool,
+    // The review panel is out of sight: say what the move was under the board.
+    verdict: bool,
     frame: &FrameAnalysis<'_>,
 ) -> El {
+    let accuracy = |white: bool| {
+        let result = s.real_result().as_ref().filter(|_| !playing_page(s))?;
+        Some(if white {
+            result.accuracy.white
+        } else {
+            result.accuracy.black
+        })
+    };
+    let row_width = if playing_page(s) && !s.play.game().is_some_and(|g| g.show_eval) {
+        size
+    } else {
+        size + review_graph::METER_WIDTH + review_graph::METER_GAP
+    };
     let game = s.displayed_game();
     let playing = s.page == Page::Play;
     let show_eval = if playing {
@@ -393,7 +417,7 @@ pub(super) fn workspace(
         .items_center()
         .gap(4.0)
         .py(if compact { 2.0 } else { 8.0 })
-        .child(board::player(
+        .child(board::player_with(
             top.0,
             top.1,
             if playing {
@@ -402,8 +426,9 @@ pub(super) fn workspace(
                 s.avatar(if s.flipped() { 0 } else { 1 })
             },
             &ratings[if s.flipped() { 0 } else { 1 }],
+            accuracy(s.flipped()),
             k,
-            size + 24.0,
+            row_width,
             compact,
         ))
         .child(
@@ -411,16 +436,15 @@ pub(super) fn workspace(
                 .key("position-evaluation")
                 .items_center()
                 .gap(0.0)
-                .children(show_eval.then(|| review_graph::readout(s, k, size, frame)))
                 .child(
                     row()
-                        .gap(10.0)
+                        .gap(review_graph::METER_GAP)
                         .items_start()
                         .children(show_eval.then(|| review_graph::meter(s, k, size, frame)))
                         .child(board::view(s, k, size, frame)),
                 ),
         )
-        .child(board::player(
+        .child(board::player_with(
             bottom.0,
             bottom.1,
             if playing {
@@ -429,66 +453,13 @@ pub(super) fn workspace(
                 s.avatar(if s.flipped() { 1 } else { 0 })
             },
             &ratings[if s.flipped() { 1 } else { 0 }],
+            accuracy(!s.flipped()),
             k,
-            size + 24.0,
+            row_width,
             compact,
         ))
+        .children(verdict.then(|| review_feedback::strip(s, k, row_width, frame)))
         .child(playback(s, k))
-}
-/// Compact strip above the move list: pick a side, jump to its critical moments
-/// or train them. The Resumo tab explains the training in full.
-fn learning(s: &State, k: &Kit) -> El {
-    let mut items = col()
-        .key("learning")
-        .role("group")
-        .label("Aprenda com os erros")
-        .gap(10.0)
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    player::side_selector(s.data(), k, "learning-filter", "Escolher jogador")
-                        .grow(1.0)
-                        .min_w(0.0),
-                )
-                .children(player::training_shortcut(s.data(), k)),
-        );
-    let critical: Vec<usize> = (1..=s.game().moves.len())
-        .filter(|&p| s.critical_matches(p))
-        .collect();
-    items = items.child(ui::label(
-        match critical.len() {
-            0 => "Nenhum momento crítico deste lado".to_owned(),
-            1 => "1 momento crítico".to_owned(),
-            count => format!("{count} momentos críticos"),
-        },
-        12.0,
-        k.c.text_muted,
-    ));
-    let mut moves = row().gap(6.0).flex_wrap();
-    for ply in critical {
-        let notation = &s.game().moves[ply - 1];
-        let label = format!(
-            "{}{} {}",
-            s.game().positions()[ply - 1].fullmoves(),
-            if s.game().positions()[ply - 1].turn().is_black() {
-                "…"
-            } else {
-                "."
-            },
-            notation
-        );
-        moves = moves.child(
-            ui::chip_button(&format!("critical-{ply}"), &label, k).on_press(
-                move |s: &mut State, tx: &mut rune::Tx| {
-                    s.go_to(ply);
-                    crate::reveal_move(s, tx);
-                },
-            ),
-        );
-    }
-    items.child(moves).child(ui::rule(k))
 }
 fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option<El> {
     if indices.is_empty() {
@@ -498,8 +469,7 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
         .key(format!("branches-{root_ply}"))
         .gap(8.0)
         .padding(10.0)
-        .radius(k.radius.md)
-        .border(1.0, k.c.border_base)
+        .radius(k.radius.lg)
         .fill(k.c.layer_01);
     for &i in indices {
         let v = &s.variations()[i];
@@ -527,7 +497,7 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
                 .radius(k.radius.md)
                 .motion(rune::Spring::new(0.18, 0.0))
                 .fill(if selected {
-                    k.c.bg_accent.alpha(0.25)
+                    ui::selected(k)
                 } else {
                     Color::TRANSPARENT
                 });
@@ -777,7 +747,7 @@ pub(crate) fn move_row_key(s: &State, ply: usize) -> Option<String> {
 }
 
 /// Estimated height of an unvisited row; measured rows keep their own.
-const MOVE_ROW_HEIGHT: f32 = 40.0;
+const MOVE_ROW_HEIGHT: f32 = 34.0;
 
 pub(super) fn move_list(s: &State, k: &Kit) -> El {
     let index = move_index(s);
@@ -788,7 +758,7 @@ pub(super) fn move_list(s: &State, k: &Kit) -> El {
     col()
         .key("move-list")
         .w_full()
-        .gap(4.0)
+        .gap(2.0)
         .growth(GrowthSpec::default())
         .virtual_rows(
             index.rows.len(),
@@ -872,13 +842,13 @@ fn move_line(s: &State, k: &Kit, start: usize, len: usize, split: bool) -> El {
             ))
             .grow(1.0)
             .min_w(0.0)
-            .h(36.0)
+            .h(32.0)
             .px(8.0)
             .gap(5.0)
             .center_y()
             .radius(k.radius.md)
             .fill(if selected {
-                k.c.bg_accent.alpha(0.25)
+                ui::selected(k)
             } else {
                 Color::TRANSPARENT
             })
@@ -900,7 +870,9 @@ fn move_line(s: &State, k: &Kit, start: usize, len: usize, split: bool) -> El {
                 .filter(|g| g.show_feedback)
                 .and_then(|g| g.training_classification(ply))
         } else if s.preferences.feedback {
+            // The list points at what to look into; the card names every move.
             s.classification(ply)
+                .filter(|class| class.critical() || *class == Classification::Inaccuracy)
         } else {
             None
         };
@@ -915,10 +887,7 @@ fn move_line(s: &State, k: &Kit, start: usize, len: usize, split: bool) -> El {
     line
 }
 fn moves_panel(s: &State, k: &Kit) -> El {
-    let mut content = col().gap(16.0);
-    if s.real_result().is_some() {
-        content = content.child(learning(s, k));
-    }
+    let mut content = col().gap(12.0);
     if s.active_variation().is_none()
         && let Some(verification) = s
             .ply()
@@ -936,84 +905,100 @@ fn moves_panel(s: &State, k: &Kit) -> El {
     content = content.child(move_list(s, k));
     content
 }
-fn status(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
+/// The analysis itself while it runs or fails; the visible move once it is done.
+fn status(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> Option<El> {
     if let Some(error) = s.review_error() {
-        return Callout::danger()
-            .title("Não foi possível concluir a análise.")
-            .description(error.as_str())
-            .action(
-                ui::button("retry-analysis", "Tentar novamente", k).on_press(State::retry_review),
-            )
-            .role("alert")
-            .build(k)
-            .key("analysis-error")
-            .w_full();
+        return Some(
+            Callout::danger()
+                .title("Não foi possível concluir a análise.")
+                .description(error.as_str())
+                .action(
+                    ui::button("retry-analysis", "Tentar novamente", k)
+                        .on_press(State::retry_review),
+                )
+                .role("alert")
+                .build(k)
+                .key("analysis-error")
+                .w_full(),
+        );
     }
     if let Some((done, total)) = s.real_progress() {
-        return col()
-            .gap(8.0)
-            .child(ui::analysis_label(
-                &format!("Analisando posições: {done} de {total}"),
-                rune::TextStyle::new(13.0, 400.0),
-                s,
-                k,
-            ))
-            .child(
-                Progress::new(Some(done as f32 / total.max(1) as f32))
-                    .build(k)
-                    .key("analysis-progress"),
-            )
-            .child(
-                ui::button("cancel-analysis", "Cancelar análise", k).on_press(State::cancel_review),
-            );
+        return Some(
+            col()
+                .gap(8.0)
+                .child(ui::analysis_label(
+                    &format!("Analisando posições: {done} de {total}"),
+                    rune::TextStyle::new(13.0, 400.0),
+                    s,
+                    k,
+                ))
+                .child(
+                    Progress::new(Some(done as f32 / total.max(1) as f32))
+                        .build(k)
+                        .key("analysis-progress"),
+                )
+                .child(
+                    ui::button("cancel-analysis", "Cancelar análise", k)
+                        .on_press(State::cancel_review),
+                ),
+        );
     }
     if s.real_result().is_some() {
-        return if s.review_tab() == ReviewTab::Summary {
-            ui::label("Análise concluída", 13.0, k.c.text_base)
-        } else {
-            review_feedback::current(s, k, frame).w_full()
-        };
+        return (s.review_tab() == ReviewTab::Moves).then(|| review_feedback::card(s, k, frame));
     }
-    col()
-        .gap(8.0)
-        .child(
-            ui::label(
-                "Nenhuma análise concluída nesta sessão.",
-                12.0,
-                k.c.text_muted,
+    Some(
+        col()
+            .gap(8.0)
+            .child(
+                ui::label(
+                    "Nenhuma análise concluída nesta sessão.",
+                    12.0,
+                    k.c.text_muted,
+                )
+                .wrap()
+                .w_full(),
             )
-            .wrap()
-            .w_full(),
-        )
-        .child(ui::button("resume-analysis", "Retomar análise", k).on_press(State::retry_review))
+            .child(
+                ui::button("resume-analysis", "Retomar análise", k).on_press(State::retry_review),
+            ),
+    )
 }
-fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El {
-    let selected = match s.review_tab() {
-        ReviewTab::Moves => 0,
-        ReviewTab::Analysis => 1,
-        ReviewTab::Summary => 2,
-    };
-    let tabs = SegmentedControl::new(&["Lances", "Análise", "Resumo"], Some(selected))
+/// Height of the graph pinned under the move list.
+const TIMELINE: f32 = 64.0;
+
+/// Low windows have no height for the graph, which stays in Resumo.
+fn inspector(s: &State, k: &Kit, stacked: bool, layout: Layout, frame: &FrameAnalysis<'_>) -> El {
+    let moves = s.review_tab() == ReviewTab::Moves;
+    let tight = layout.compact_height();
+    let width = if stacked {
+        layout.width
+    } else {
+        s.review_sidebar.width()
+    } - 32.0;
+    let tabs = SegmentedControl::new(&["Lances", "Resumo"], Some(usize::from(!moves)))
         .label("Painéis da revisão")
         .width(None)
         .on_pick(|s: &mut State, i, tx| {
-            s.set_review_tab(match i {
-                0 => ReviewTab::Moves,
-                1 => ReviewTab::Analysis,
-                _ => ReviewTab::Summary,
+            s.set_review_tab(if i == 0 {
+                ReviewTab::Moves
+            } else {
+                ReviewTab::Summary
             });
             s.review.playing = false;
             if i == 0 {
                 crate::reveal_move(s, tx);
             }
         })
-        .build(k)
-        .key("review-tabs");
-    let content = match s.review_tab() {
-        ReviewTab::Moves => moves_panel(s, k).key("review-moves"),
-        ReviewTab::Analysis => review_analysis::view(s, k, frame).key("review-analysis"),
-        ReviewTab::Summary => review_summary::view(s, k).key("review-summary"),
+        .build(&ui::segmented_kit(k))
+        .key("review-tabs")
+        .grow(1.0)
+        .min_w(0.0);
+    let content = if moves {
+        moves_panel(s, k).key("review-moves")
+    } else {
+        review_summary::view(s, k, width).key("review-summary")
     };
+    let limit = if tight { 2 } else { 5 };
     inspector_surface("review-inspector", "Painéis da revisão", "focus-board", k)
         .children((!stacked).then(|| {
             row()
@@ -1021,13 +1006,18 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
                 .center_y()
                 .gap(8.0)
                 .min_h(36.0)
-                .child(ui::label("Análise local", 13.0, k.c.text_muted).grow(1.0))
-                .child(engine_toggle(s, k))
+                .child(tabs)
                 .child(panel_toggle(s, k))
         }))
-        .children((!stacked).then_some(tabs))
-        .child(status(s, k, frame))
-        .child(ui::rule(k))
+        .children(
+            status(s, k, frame).map(|status| col().key("review-status").w_full().child(status)),
+        )
+        .children(
+            moves
+                .then(|| review_analysis::lines(s, k, limit, frame))
+                .flatten(),
+        )
+        .children(moves.then(|| ui::rule(k).key("review-moves-rule")))
         .child(
             col()
                 .key("review-panel-scroll")
@@ -1038,69 +1028,46 @@ fn inspector(s: &State, k: &Kit, stacked: bool, frame: &FrameAnalysis<'_>) -> El
                 })
                 .child(content),
         )
-        .child(
-            ui::label(
-                if s.real_result().is_some() {
-                    "Stockfish · análise local"
-                } else {
-                    "PGN validado"
-                },
-                12.0,
-                k.c.text_muted,
-            )
-            .wrap()
-            .w_full(),
+        .children(
+            (moves && !tight)
+                .then(|| review_graph::timeline(s, [width, TIMELINE], false, k))
+                .flatten(),
         )
 }
-fn engine_toggle(s: &State, k: &Kit) -> El {
-    Switch::new(s.preferences.live_engine)
-        .label("Linhas")
-        .on_toggle(|s: &mut State| s.toggle_live_engine())
-        .build(k)
-        .key("review-engine-toggle")
-}
-fn toolbar(s: &State, k: &Kit, compact: bool) -> El {
-    let selected = if !s.compact_panel() {
-        0
-    } else {
-        match s.review_tab() {
-            ReviewTab::Moves => 1,
-            ReviewTab::Analysis => 2,
-            ReviewTab::Summary => 3,
-        }
+/// Tabs of the stacked layout, where the board and the panels share one slot.
+fn toolbar(s: &State, k: &Kit) -> El {
+    let selected = match (s.compact_panel(), s.review_tab()) {
+        (false, _) => 0,
+        (true, ReviewTab::Moves) => 1,
+        (true, ReviewTab::Summary) => 2,
     };
-    let tabs = SegmentedControl::new(
-        &["Tabuleiro", "Lances", "Análise", "Resumo"],
-        Some(selected),
-    )
-    .label("Área da revisão")
-    .width(None)
-    .on_pick(|s: &mut State, i, tx| {
-        s.set_compact_panel(i != 0);
-        if i != 0 {
-            s.set_review_tab(match i {
-                1 => ReviewTab::Moves,
-                2 => ReviewTab::Analysis,
-                _ => ReviewTab::Summary,
-            });
-        }
-        s.review.playing = false;
-        if i == 1 {
-            crate::reveal_move(s, tx);
-        }
-    })
-    .build(k)
-    .key("compact-review-tabs")
-    .grow(1.0)
-    .min_w(0.0);
+    let tabs = SegmentedControl::new(&["Tabuleiro", "Lances", "Resumo"], Some(selected))
+        .label("Área da revisão")
+        .width(None)
+        .on_pick(|s: &mut State, i, tx| {
+            s.set_compact_panel(i != 0);
+            if i != 0 {
+                s.set_review_tab(if i == 1 {
+                    ReviewTab::Moves
+                } else {
+                    ReviewTab::Summary
+                });
+            }
+            s.review.playing = false;
+            if i == 1 {
+                crate::reveal_move(s, tx);
+            }
+        })
+        .build(&ui::segmented_kit(k))
+        .key("compact-review-tabs")
+        .grow(1.0)
+        .min_w(0.0);
     row()
         .key("review-toolbar")
-        .gap(8.0)
         .center_y()
         .px(12.0)
         .h(36.0)
-        .children(compact.then_some(tabs))
-        .child(engine_toggle(s, k))
+        .child(tabs)
 }
 static DOWNLOAD: Icon = Icon {
     name: "download",
@@ -1229,12 +1196,11 @@ pub fn view(
             .key("review-settings")
             .on_press(|s: &mut State| s.review.settings_open = true),
         );
-    let size = if s.review_sidebar.is_open() {
-        layout.board_size()
-    } else {
-        layout.focus_board_size()
-    };
-    let board = workspace(s, k, size, layout.compact_height(), frame);
+    let open = s.review_sidebar.is_open();
+    let docked = open && !layout.stacked_review();
+    // The tab row counts even while hidden: the board keeps its size then.
+    let size = layout.review_board_size(docked, layout.stacked_review());
+    let board = workspace(s, k, size, layout.compact_height(), !docked, frame);
     let body = if !s.review_sidebar.is_open() {
         col()
             .grow(1.0)
@@ -1250,7 +1216,7 @@ pub fn view(
                 .key("compact-panel")
                 .grow(1.0)
                 .min_h(0.0)
-                .child(inspector(s, k, true, frame).grow(1.0).min_h(0.0))
+                .child(inspector(s, k, true, layout, frame).grow(1.0).min_h(0.0))
                 .child(row().h(40.0).center().child(playback(s, k)))
         } else {
             col()
@@ -1286,10 +1252,7 @@ pub fn view(
                     .w_full(),
             )
         }))
-        .children(
-            (layout.stacked_review() || !s.review_sidebar.is_open())
-                .then(|| toolbar(s, k, layout.stacked_review() && s.review_sidebar.is_open())),
-        )
+        .children((layout.stacked_review() && s.review_sidebar.is_open()).then(|| toolbar(s, k)))
         .child(ui::rule(k))
         .child(body);
     // The caller keys this wrapper `page-body`; the keyed child is the page

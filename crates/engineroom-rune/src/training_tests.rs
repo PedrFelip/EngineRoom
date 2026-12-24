@@ -208,7 +208,7 @@ fn selects_up_to_five_challenges_and_never_touches_review_navigation() {
     let mut state = active_state();
     state.go_to(6);
     state.data_mut().board.flipped = true;
-    state.set_review_tab(ReviewTab::Analysis);
+    state.set_review_tab(ReviewTab::Summary);
     state.explore_candidate();
     let ply = state.ply();
     let tab = state.review_tab();
@@ -649,7 +649,7 @@ fn leaving_review_exits_training_cancels_live_and_keeps_navigation() {
     let mut state = active_state();
     with_bridge(&mut state);
     state.go_to(6);
-    state.set_review_tab(ReviewTab::Analysis);
+    state.set_review_tab(ReviewTab::Summary);
     let key = state.workspace.active.expect("review");
     state.start_training();
     let challenge = state.training.challenge().expect("challenge").clone();
@@ -665,7 +665,7 @@ fn leaving_review_exits_training_cancels_live_and_keeps_navigation() {
 
     state.activate_review(key);
     assert_eq!(state.ply(), 6);
-    assert_eq!(state.review_tab(), ReviewTab::Analysis);
+    assert_eq!(state.review_tab(), ReviewTab::Summary);
     assert!(!state.training.is_active(), "training never resumes alone");
 }
 
@@ -865,7 +865,7 @@ fn finishing_keeps_per_side_counts_and_opening_a_challenge_jumps_to_review() {
     let mut state = active_state();
     state.go_to(2);
     state.data_mut().board.flipped = true;
-    state.set_review_tab(ReviewTab::Analysis);
+    state.set_review_tab(ReviewTab::Summary);
     state.choose_player(FocusSide::White);
     state.start_training();
     let ply = state.training.challenge().expect("challenge").ply;

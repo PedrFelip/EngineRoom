@@ -17,7 +17,7 @@ fn form(s: &State, k: &Kit) -> El {
     .on_pick(|s: &mut State, index, _| {
         s.export_select_policy(PolicyChoice::ALL[index.min(PolicyChoice::ALL.len() - 1)])
     })
-    .build(k)
+    .build(&ui::segmented_kit(k))
     .key("export-policy");
     let mut card = col().key("export-card").gap(14.0).child(policy).child(
         ui::label(choice.policy.description(), 13.0, k.c.text_muted)

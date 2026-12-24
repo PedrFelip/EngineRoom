@@ -78,6 +78,76 @@ fn square_fill(rank: usize, file: usize) -> rune::Color {
     }
 }
 
+/// Outer radii of the square drawn at `rank` and `file`: only the four corners
+/// of the board are rounded. Rounding the squares instead of clipping the board
+/// keeps badges and selection borders whole.
+fn square_corners(rank: usize, file: usize, size: f32) -> [f32; 4] {
+    // A thumbnail's squares are too small for the full corner.
+    let radius = super::ui::RADIUS_CONTROL.min(size / 16.0);
+    [(0, 0), (0, 7), (7, 7), (7, 0)].map(|corner| if corner == (rank, file) { radius } else { 0.0 })
+}
+
+/// Smallest square that fits a readable coordinate beside its piece.
+const MIN_COORDINATE_SQUARE: f32 = 28.0;
+
+/// Coordinates printed inside the edge squares: ranks down the left side and
+/// files along the bottom, from the side the board is seen from.
+fn coordinates(
+    rank: usize,
+    file: usize,
+    flipped: bool,
+    square_size: f32,
+    highlighted: bool,
+) -> Vec<El> {
+    if square_size < MIN_COORDINATE_SQUARE {
+        return Vec::new();
+    }
+    let color = if highlighted || (rank + file).is_multiple_of(2) {
+        oklch(0.40, 0.055, 125.0)
+    } else {
+        oklch(0.97, 0.015, 90.0)
+    };
+    let size = (square_size * 0.2).clamp(9.0, 14.0);
+    // Smaller than `label` allows: on a small board it must clear the piece.
+    let text = |value: String| {
+        rune::text(value)
+            .font(rune::TextStyle::new(size, 600.0))
+            .color(color)
+            .inert()
+            .a11y_hidden()
+    };
+    let (number, column) = if flipped {
+        (rank + 1, 7 - file)
+    } else {
+        (8 - rank, file)
+    };
+    let mut labels = Vec::new();
+    if file == 0 {
+        labels.push(
+            text(number.to_string())
+                .key("rank-label")
+                .absolute(2.0, 0.0),
+        );
+    }
+    if rank == 7 {
+        let height = size * 1.35;
+        labels.push(
+            el().key("file-label")
+                .size(square_size - 2.0, height)
+                .absolute(0.0, square_size - height)
+                .inert()
+                .a11y_hidden()
+                .child(
+                    row()
+                        .w_full()
+                        .justify_end()
+                        .child(text(((b'a' + column as u8) as char).to_string())),
+                ),
+        );
+    }
+    labels
+}
+
 /// Pixel centre of a board index in the current orientation.
 fn square_center(index: usize, flipped: bool, square_size: f32) -> [f32; 2] {
     let display = if flipped { 63 - index } else { index };
@@ -186,7 +256,15 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 ))
                 .size(square_size, square_size)
                 .center()
-                .fill(square_fill(rank, file));
+                .corners(square_corners(rank, file, size))
+                .fill(square_fill(rank, file))
+                .children(coordinates(
+                    rank,
+                    file,
+                    s.flipped(),
+                    square_size,
+                    last.is_some_and(|(from, to)| from == index || to == index),
+                ));
             tile = tile
                 .role("button")
                 .focusable(true)
@@ -372,17 +450,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             );
         }
     }
-    col()
-        .gap(7.0)
-        .child(board)
-        .child((0..8).fold(row().w(size), |line, file| {
-            let file = if s.flipped() { 7 - file } else { file };
-            line.child(el().w(square_size).center().child(label(
-                ((b'a' + file) as char).to_string(),
-                10.0,
-                k.c.text_muted,
-            )))
-        }))
+    board
 }
 /// Non-interactive board for the annotation preview.
 ///
@@ -391,7 +459,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
 /// highlight or selection state. Its keys use a distinct `preview-square-`
 /// prefix so it never collides with the review board's accessibility tree.
 /// `board_label` describes which real position is displayed.
-pub fn read_only(pieces: [char; 64], flipped: bool, size: f32, board_label: String, k: &Kit) -> El {
+pub fn read_only(pieces: [char; 64], flipped: bool, size: f32, board_label: String) -> El {
     let square_size = size / 8.0;
     let mut board = col()
         .key("preview-chessboard")
@@ -411,7 +479,9 @@ pub fn read_only(pieces: [char; 64], flipped: bool, size: f32, board_label: Stri
                 .key(format!("preview-square-{square}"))
                 .size(square_size, square_size)
                 .center()
+                .corners(square_corners(rank, file, size))
                 .fill(square_fill(rank, file))
+                .children(coordinates(rank, file, flipped, square_size, false))
                 .a11y_hidden();
             if let Some((body, lines, white)) = piece_style(pieces[index]) {
                 tile = tile.child(glyph(body, lines, white, (square_size * 0.78).round()));
@@ -420,17 +490,7 @@ pub fn read_only(pieces: [char; 64], flipped: bool, size: f32, board_label: Stri
         }
         board = board.child(line);
     }
-    col()
-        .gap(7.0)
-        .child(board)
-        .child((0..8).fold(row().w(size), |line, file| {
-            let file = if flipped { 7 - file } else { file };
-            line.child(el().w(square_size).center().child(label(
-                ((b'a' + file) as char).to_string(),
-                10.0,
-                k.c.text_muted,
-            )))
-        }))
+    board
 }
 
 pub fn player(
@@ -438,6 +498,21 @@ pub fn player(
     side: &str,
     image: Option<&rune::Image>,
     rating: &Option<String>,
+    k: &Kit,
+    size: f32,
+    compact: bool,
+) -> El {
+    player_with(name, side, image, rating, None, k, size, compact)
+}
+
+/// [`player`] with the accuracy of an analyzed game beside the side's name.
+#[allow(clippy::too_many_arguments)]
+pub fn player_with(
+    name: &str,
+    side: &str,
+    image: Option<&rune::Image>,
+    rating: &Option<String>,
+    accuracy: Option<f64>,
     k: &Kit,
     size: f32,
     compact: bool,
@@ -451,7 +526,7 @@ pub fn player(
         .to_string();
     let mut avatar = el()
         .size(avatar_size, avatar_size)
-        .radius(if compact { 6.0 } else { 8.0 })
+        .radius(k.radius.md)
         .fill(k.c.layer_02)
         .center();
     if let Some(image) = image.filter(|image| image.is_ready() && image.error().is_none()) {
@@ -466,9 +541,16 @@ pub fn player(
         .center_y()
         .child(avatar.a11y_hidden())
         .child(
-            label(name, 13.0, k.c.text_base)
-                .truncate()
-                .max_w((size - avatar_size - 132.0).max(40.0)),
+            label(name, 13.0, k.c.text_base).truncate().max_w(
+                (size
+                    - avatar_size
+                    - if accuracy.is_some() && size >= 420.0 {
+                        176.0
+                    } else {
+                        132.0
+                    })
+                .max(40.0),
+            ),
         )
         .child(
             rating
@@ -476,7 +558,18 @@ pub fn player(
                 .map_or_else(el, |rating| label(rating, 12.0, k.c.text_base)),
         )
         .child(el().grow(1.0))
-        .child(label(side, 10.0, k.c.text_muted))
+        // Beside a small board the accuracy matters more than a side the
+        // pieces already show.
+        .children((accuracy.is_none() || size >= 420.0).then(|| label(side, 10.0, k.c.text_muted)))
+        .children(accuracy.map(|value| {
+            super::ui::mono(format!("{value:.1}%"), 12.0, k.c.text_base)
+                .label(format!("Acurácia das {}: {value:.1}%", side.to_lowercase()))
+                .help("Acurácia")
+                .px(7.0)
+                .py(3.0)
+                .radius(k.radius.md)
+                .fill(k.c.layer_02)
+        }))
 }
 
 #[cfg(test)]
@@ -499,5 +592,24 @@ mod tests {
         }
         assert!(piece_style('.').is_none());
         assert_ne!(square_fill(0, 0), square_fill(0, 1));
+    }
+
+    #[test]
+    fn coordinates_label_the_left_and_bottom_edges() {
+        let count = |rank, file, size| coordinates(rank, file, false, size, false).len();
+        assert_eq!(count(7, 0, 50.0), 2);
+        assert_eq!((count(0, 0, 50.0), count(7, 7, 50.0)), (1, 1));
+        assert_eq!((count(0, 7, 50.0), count(3, 3, 50.0)), (0, 0));
+        assert_eq!(count(7, 0, 22.0), 0, "a thumbnail has no room for them");
+    }
+
+    #[test]
+    fn only_the_board_corners_are_rounded() {
+        let rounded = (0..64)
+            .filter(|i| square_corners(i / 8, i % 8, 400.0) != [0.0; 4])
+            .collect::<Vec<_>>();
+        assert_eq!(rounded, [0, 7, 56, 63]);
+        assert_eq!(square_corners(0, 7, 400.0), [0.0, 8.0, 0.0, 0.0]);
+        assert_eq!(square_corners(7, 0, 160.0), [0.0, 0.0, 0.0, 8.0]);
     }
 }

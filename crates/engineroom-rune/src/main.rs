@@ -90,6 +90,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         components::review::docked_sidebar(
             s,
             k,
+            layout,
             if cfg!(target_os = "macos") && cx.titlebar_inset() > 0.0 {
                 40.0
             } else {
@@ -238,11 +239,7 @@ fn reveal_move(s: &State, tx: &mut rune::Tx) {
     }
     let row = |ply| components::review::move_row_key(s, ply).unwrap_or_else(|| "move-list".into());
     if s.page == Page::Play {
-        tx.scroll_into_view(if s.play.cursor() > 0 {
-            row(s.play.cursor())
-        } else {
-            "move-list".into()
-        });
+        tx.scroll_into_view(row(s.play.cursor().max(1)));
         return;
     }
     let data = s.data();
@@ -254,8 +251,9 @@ fn reveal_move(s: &State, tx: &mut rune::Tx) {
                 tx.scroll_into_view(format!("variation-{i}-move-{cursor}"));
             }
         }
-        None if data.ply > 0 => tx.scroll_into_view(row(data.ply)),
-        None => tx.scroll_into_view("move-list"),
+        // The start reveals the first row: the whole list already fills the
+        // view, so asking for the list itself would not scroll.
+        None => tx.scroll_into_view(row(data.ply.max(1))),
     }
 }
 
@@ -761,7 +759,7 @@ fn spec() -> AppSpec<State> {
                 s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
                 s.go_to(8);
-                s.data_mut().review_tab = state::ReviewTab::Analysis;
+                s.data_mut().review_tab = state::ReviewTab::Moves;
             }),
             ("demo-summary", |s| {
                 *s = State::fixture();

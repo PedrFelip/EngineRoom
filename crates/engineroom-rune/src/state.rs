@@ -64,9 +64,12 @@ pub enum Profile {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReviewTab {
+    /// The position: verdict, alternatives, moves and graph. Sessions saved
+    /// with the former analysis tab open here.
     #[default]
+    #[serde(alias = "Analysis")]
     Moves,
-    Analysis,
+    /// The whole game: accuracy, graph, move quality and training.
     Summary,
 }
 
@@ -259,6 +262,7 @@ impl State {
     pub fn variations(&self) -> &Variations {
         &self.data().variations
     }
+    #[cfg(test)]
     pub fn selected_candidate(&self) -> usize {
         self.data().selected_candidate
     }

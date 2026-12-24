@@ -7,7 +7,7 @@ use rune_kit::Kit;
 const GAP: f32 = 32.0;
 /// Narrowest content area that keeps both a usable form and a readable board.
 const MIN_CONTENT: f32 = 900.0;
-const MAX_CONTENT: f32 = 1160.0;
+const MAX_CONTENT: f32 = ui::PAGE_WIDTH;
 const MIN_BOARD: f32 = 280.0;
 const MAX_BOARD: f32 = 480.0;
 /// Player rows, coordinates, caption and gaps around the board.
@@ -80,7 +80,6 @@ pub fn game(game: &Game, flipped: bool, size: f32, caption: &str, k: &Kit) -> El
             flipped,
             size,
             format!("Posição: {} × {}", game.white, game.black),
-            k,
         ))
         .child(player(!flipped))
         .child(

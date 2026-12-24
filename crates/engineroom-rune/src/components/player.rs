@@ -10,23 +10,12 @@ use rune_kit::{Kit, SegmentedControl};
 
 /// White/Black selector bound to the shared learning focus.
 ///
-/// The review-summary card and the training panel render this control, and the
-/// Lances panel its [`side_selector`] form, so choosing a player updates the
-/// same persisted state and stays in sync across every entry point.
+/// The review-summary card and the training panel render this control, so
+/// choosing a player updates the same persisted state in both.
 pub(crate) fn selector(data: &ReviewData, k: &Kit, key: &'static str, label: &'static str) -> El {
     let white = format!("Brancas · {}", data.game.white);
     let black = format!("Pretas · {}", data.game.black);
     side_control(data, k, key, label, [&white, &black])
-}
-
-/// [`selector`] without player names, for panels beside the named board.
-pub(crate) fn side_selector(
-    data: &ReviewData,
-    k: &Kit,
-    key: &'static str,
-    label: &'static str,
-) -> El {
-    side_control(data, k, key, label, ["Brancas", "Pretas"])
 }
 
 fn side_control(
@@ -54,34 +43,8 @@ fn side_control(
                 s.retrain_side();
             }
         })
-        .build(k)
+        .build(&ui::segmented_kit(k))
         .key(key)
-}
-
-/// One-line training action for the Lances panel: the chosen side, or the
-/// opposite one when only it has eligible challenges.
-pub(crate) fn training_shortcut(data: &ReviewData, k: &Kit) -> Option<El> {
-    let focus = data.focus;
-    let count = data.training_count(focus.side);
-    if count > 0 {
-        return Some(
-            ui::chip_button("start-training", &format!("Treinar ({count})"), k)
-                .label(format!("{} ({count})", cta_label(&focus)))
-                .on_press(State::start_training),
-        );
-    }
-    let opposite = focus.side.opposite();
-    let count = data.training_count(opposite);
-    (count > 0).then(|| {
-        let side = side_label(opposite);
-        ui::chip_button(
-            "start-training-opposite",
-            &format!("Treinar {side} ({count})"),
-            k,
-        )
-        .label(format!("Treinar lances das {side} ({count})"))
-        .on_press(State::start_training_opposite)
-    })
 }
 
 /// Training action with an explicit zero state, shared by both review entries.

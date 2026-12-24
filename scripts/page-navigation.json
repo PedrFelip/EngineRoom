@@ -20,7 +20,6 @@
   {"t":6.5,"type":"tap","key":"home-nav"},
   {"t":6.8,"type":"tap","key":"session-1"},
   {"t":7.1,"type":"tap","key":"review-tabs/segment1"},
-  {"t":7.4,"type":"tap","key":"review-tabs/segment2"},
   {"t":7.7,"type":"tap","key":"review-tabs/segment0"},
   {"t":8.0,"type":"tap","key":"settings-nav"},
   {"t":8.3,"type":"tap","key":"play-nav"}

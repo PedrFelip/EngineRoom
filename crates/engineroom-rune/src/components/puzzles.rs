@@ -22,7 +22,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
 fn shortcut_button(key: &str, title: &str, shortcut: &str, primary: bool, k: &Kit) -> El {
     Button::new(title)
         .variant(if primary {
-            ButtonVariant::Contrast
+            ButtonVariant::Submit
         } else {
             ButtonVariant::Neutral
         })
@@ -45,7 +45,7 @@ pub(super) fn progress_bar(label: &str, value: f32, color: Color, k: &Kit) -> El
         .w_full()
         .h(6.)
         .radius(3.)
-        .fill(k.c.border_base)
+        .fill(k.c.layer_03)
         .child(el().h(6.).radius(3.).grow(value).fill(color))
         .child(el().grow(1. - value))
 }
@@ -281,7 +281,7 @@ fn home(s: &State, k: &Kit, layout: Layout) -> El {
                         .label("Acertos por dia")
                         .width(None)
                         .on_pick(|s: &mut State, i, _| s.puzzles.set_goal(GOALS[i]))
-                        .build(k)
+                        .build(&ui::segmented_kit(k))
                         .key("puzzle-goal"),
                     ),
             )
@@ -324,7 +324,7 @@ fn home(s: &State, k: &Kit, layout: Layout) -> El {
     let columns = (((width - 16.) / 166.) as usize).clamp(1, 5);
     let blanks = (0..(columns - 5 % columns) % columns).map(|_| el().w(0.).min_w(150.).grow(1.));
     let records = ui::section(
-        "RECORDES PESSOAIS",
+        "Recordes pessoais",
         row()
             .flex_wrap()
             .gap(16.)
@@ -353,7 +353,7 @@ fn home(s: &State, k: &Kit, layout: Layout) -> El {
     )
     .key("puzzle-records");
     let mut content = col()
-        .gap(16.)
+        .gap(ui::PAGE_GAP)
         .child(ui::page_header("Puzzles", None, Some(actions), k))
         .child(pair(adaptive, daily).key("puzzle-modes"))
         .child(pair(level_card, goal_card).key("puzzle-progress"))
@@ -361,7 +361,7 @@ fn home(s: &State, k: &Kit, layout: Layout) -> El {
     if !t.status.is_empty() {
         content = content.child(muted(t.status.clone()).role("status").key("puzzle-status"));
     }
-    ui::page("puzzles-home", content, layout.padding(), 960.)
+    ui::page("puzzles-home", content, layout.padding(), ui::PAGE_WIDTH)
 }
 
 fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El {
@@ -536,9 +536,8 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                 .w_full()
                 .px(12.)
                 .py(10.)
-                .radius(8.)
-                .border(1., k.c.success.fg)
-                .fill(k.c.layer_01)
+                .radius(k.radius.md)
+                .fill(k.c.success.fg.alpha(0.13))
                 .child(rune::icon(&icons::STAR, 20.).color(k.c.success.fg))
                 .child(
                     ui::label(&r.notice, 15., k.c.text_base)
@@ -670,13 +669,13 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             let color = match t.results.get(i) {
                 Some(true) => k.c.success.fg,
                 Some(false) => k.c.danger.fg,
-                None => k.c.border_base,
+                None => k.c.layer_03,
             };
             history = history.child(el().grow(1.).h(6.).radius(3.).fill(color));
         }
         let stats = col()
             .gap(14.)
-            .child(ui::section_title("NESTA SESSÃO", k))
+            .child(ui::section_title("Nesta sessão", k))
             .child(
                 row()
                     .gap(12.)
@@ -733,9 +732,10 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
 fn library(s: &State, k: &Kit, layout: Layout) -> El {
     let t = &s.puzzles;
     let muted = |text: String| ui::label(text, 14., k.c.text_muted).wrap();
-    let body = col()
-        .gap(16.)
-        .child(ui::page_header("Biblioteca", None, Some(back_button(k)), k));
+    let body =
+        col()
+            .gap(ui::PAGE_GAP)
+            .child(ui::page_header("Biblioteca", None, Some(back_button(k)), k));
     let mut library = col()
         .gap(12.)
         .child(ui::label("Biblioteca do Lichess", 18., k.c.text_base));
@@ -780,7 +780,7 @@ fn library(s: &State, k: &Kit, layout: Layout) -> El {
         "puzzles-page",
         body.child(ui::group(library.child(actions), k)),
         layout.padding(),
-        960.,
+        ui::PAGE_WIDTH,
     )
 }
 
@@ -845,9 +845,10 @@ fn history(s: &State, k: &Kit, layout: Layout) -> El {
     use engineroom_backend::puzzles::PAGE_SIZE;
     let t = &s.puzzles;
     let back = back_button(k);
-    let mut body = col()
-        .gap(12.)
-        .child(ui::page_header("Tentativas", None, Some(back), k));
+    let mut body =
+        col()
+            .gap(ui::PAGE_GAP)
+            .child(ui::page_header("Tentativas", None, Some(back), k));
     if let Some(error) = &t.history_error {
         body = body.child(ui::error_callout(error, k));
     } else if t.loading_history() {
@@ -866,11 +867,8 @@ fn history(s: &State, k: &Kit, layout: Layout) -> El {
             k,
         ));
     } else {
-        let mut list = col().gap(10.);
+        let mut list = ui::list(k);
         for (i, a) in t.history.iter().take(PAGE_SIZE).enumerate() {
-            if i > 0 {
-                list = list.child(ui::rule(k).key(format!("rule-{i}")));
-            }
             let color = match a.outcome.as_str() {
                 "Acerto" => k.c.success.fg,
                 "Erro" => k.c.danger.fg,
@@ -886,8 +884,10 @@ fn history(s: &State, k: &Kit, layout: Layout) -> El {
                 detail.push_str(&format!(" · +{} XP", a.xp));
             }
             list = list.child(
-                row()
+                ui::list_row(row(), false, k)
                     .key(format!("attempt-{i}"))
+                    .px(12.)
+                    .py(8.)
                     .center_y()
                     .gap(12.)
                     .child(
@@ -910,7 +910,7 @@ fn history(s: &State, k: &Kit, layout: Layout) -> El {
                     ),
             );
         }
-        body = body.child(ui::group(list, k));
+        body = body.child(list);
     }
     if t.page > 0 || t.history.len() > PAGE_SIZE {
         body = body.child(
@@ -930,5 +930,5 @@ fn history(s: &State, k: &Kit, layout: Layout) -> El {
                 ),
         );
     }
-    ui::page("puzzle-attempts", body, layout.padding(), 780.)
+    ui::page("puzzle-attempts", body, layout.padding(), ui::PAGE_WIDTH)
 }

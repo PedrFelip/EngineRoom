@@ -39,6 +39,11 @@ impl Layout {
         self.inspector_width
     }
     fn board_for(self, lateral: bool, toolbar: bool) -> f32 {
+        // Player rows, the position evaluation strip, coordinates, playback, gaps, and padding.
+        let workspace = if self.compact_height() { 154.0 } else { 184.0 };
+        self.board_with(lateral, toolbar, workspace)
+    }
+    fn board_with(self, lateral: bool, toolbar: bool, workspace: f32) -> f32 {
         let width = self.width
             - 84.0
             - if lateral {
@@ -46,8 +51,6 @@ impl Layout {
             } else {
                 0.0
             };
-        // Player rows, the position evaluation strip, coordinates, playback, gaps, and padding.
-        let workspace = if self.compact_height() { 154.0 } else { 184.0 };
         let chrome = self.header_height() + if toolbar { 36.0 } else { 0.0 } + 1.0;
         (width
             .min(self.height - chrome - workspace)
@@ -55,6 +58,12 @@ impl Layout {
             / 8.0)
             .floor()
             * 8.0
+    }
+    /// The review board. Without the docked panel a one-line verdict sits
+    /// under it; `tabs` counts the stacked layout's tab row.
+    pub fn review_board_size(self, docked: bool, tabs: bool) -> f32 {
+        let players = if self.compact_height() { 120.0 } else { 150.0 };
+        self.board_with(docked, tabs, players + if docked { 0.0 } else { 40.0 })
     }
     pub fn focus_board_size(self) -> f32 {
         self.board_for(false, true)

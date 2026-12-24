@@ -11,7 +11,6 @@ use rune_kit::{Badge, Button, ButtonVariant, ControlSize, Kit};
 use shakmaty::Chess;
 
 const GAP: f32 = 24.0;
-const MAX_WIDTH: f32 = 960.0;
 const MAX_BOARD: f32 = 400.0;
 /// Narrowest content that keeps two columns below the board.
 const TWO_COLUMNS: f32 = 640.0;
@@ -104,7 +103,7 @@ fn session(s: &State, key: SessionKey, k: &Kit) -> Option<Session> {
     }
 }
 
-/// A full-width button with an icon, a title and what it leads to.
+/// A row of a list: a full-width button with an icon, a title and what it leads to.
 fn link(
     key: String,
     glyph: &'static Icon,
@@ -115,8 +114,8 @@ fn link(
 ) -> El {
     let accessible = format!("{title} · {detail}");
     let muted = k.c.text_muted;
-    Button::new(accessible)
-        .variant(ButtonVariant::Outline)
+    let button = Button::new(accessible)
+        .variant(ButtonVariant::Ghost)
         .label_with(move |_font, ink| {
             row()
                 .w_full()
@@ -135,8 +134,8 @@ fn link(
         })
         .build(k)
         .h(56.0)
-        .w_full()
-        .key(key)
+        .key(key);
+    ui::list_row(button, false, k)
 }
 
 fn session_link(session: Session, k: &Kit) -> El {
@@ -204,7 +203,7 @@ fn resume(session: Session, others: Vec<Session>, size: f32, below: bool, k: &Ki
             .w_full()
             .gap(8.0)
             .child(ui::section_title("Também abertas", k))
-            .children(others.into_iter().map(|other| session_link(other, k)))
+            .child(ui::list(k).children(others.into_iter().map(|other| session_link(other, k))))
     });
     let hero = |details: El| {
         row()
@@ -218,7 +217,6 @@ fn resume(session: Session, others: Vec<Session>, size: f32, below: bool, k: &Ki
                     session.flipped,
                     size,
                     format!("Posição atual: {}", session.title),
-                    k,
                 )
                 .key("start-board"),
             )
@@ -240,9 +238,7 @@ fn actions(k: &Kit) -> El {
     let action = |key: &str, glyph, title: &str, detail: &str| {
         link(key.into(), glyph, title.into(), detail.into(), None, k)
     };
-    col()
-        .w_full()
-        .gap(8.0)
+    ui::list(k)
         .child(
             action(
                 "start-new-game",
@@ -279,7 +275,6 @@ fn welcome(size: f32, below: bool, k: &Kit) -> El {
         false,
         size,
         "Posição inicial".into(),
-        k,
     )
     .key("start-board");
     if below {
@@ -374,7 +369,12 @@ fn recent_review(game: &GameSummary, k: &Kit) -> El {
             "{day} · Brancas {:.1}% · Pretas {:.1}%",
             game.accuracy_white, game.accuracy_black
         ),
-        Some(Badge::new(&game.result).mono().build(k)),
+        Some(
+            Badge::new(&game.result)
+                .mono()
+                .build(k)
+                .radius(ui::RADIUS_DETAIL),
+        ),
         k,
     )
     .on_press(move |s: &mut State| s.history_open(id, false))
@@ -395,17 +395,19 @@ fn recents(s: &State, k: &Kit) -> El {
                         .on_press(|s: &mut State| s.navigate(Page::History)),
                 ),
         )
-        .children(
-            s.history
-                .items
-                .iter()
-                .take(RECENT_REVIEWS)
-                .map(|game| recent_review(game, k)),
+        .child(
+            ui::list(k).children(
+                s.history
+                    .items
+                    .iter()
+                    .take(RECENT_REVIEWS)
+                    .map(|game| recent_review(game, k)),
+            ),
         )
 }
 
 pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
-    let width = (layout.width - layout.padding() * 2.0).min(MAX_WIDTH);
+    let width = (layout.width - layout.padding() * 2.0).min(ui::PAGE_WIDTH);
     let size = board_size(layout, width);
     let two_columns = width >= TWO_COLUMNS;
     let current = s
@@ -467,5 +469,5 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     if !s.history.items.is_empty() {
         content = content.child(recents(s, k).key("start-recents"));
     }
-    ui::page("start-page", content, layout.padding(), MAX_WIDTH)
+    ui::page("start-page", content, layout.padding(), ui::PAGE_WIDTH)
 }

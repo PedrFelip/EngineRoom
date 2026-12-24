@@ -20,7 +20,7 @@ const LEVELS: [(u32, &str); 4] = [
 ];
 
 /// Widest setup card; the strength slider derives its geometry from it.
-const CARD_WIDTH: f32 = 520.0;
+const CARD_WIDTH: f32 = 536.0;
 
 /// A persisted play-aid switch flip for the active setup form.
 type Toggle = fn(&mut State);
@@ -121,7 +121,7 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
             s.play.side = picked;
         }
     })
-    .build(k)
+    .build(&ui::segmented_kit(k))
     .key("play-color");
     let level_names = LEVELS.map(|(_, label)| label);
     let levels = SegmentedControl::new(&level_names, Some(level_index(s.play.rating)))
@@ -130,7 +130,7 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
         .on_pick(|s: &mut State, i, _| {
             s.play.rating = LEVELS[i.min(LEVELS.len() - 1)].0;
         })
-        .build(k)
+        .build(&ui::segmented_kit(k))
         .key("play-level");
     let preview = preview_size.map(|size| (size, setup_preview(s, side, draw_mode, size, k)));
     position_preview::page(
@@ -435,7 +435,7 @@ fn actions(s: &State, k: &Kit) -> El {
             if !game.moves.is_empty() {
                 actions = actions.child(
                     Button::new("Analisar partida")
-                        .variant(ButtonVariant::Contrast)
+                        .variant(ButtonVariant::Submit)
                         .build(k)
                         .key("play-analyze")
                         .on_press(|s: &mut State| s.analyze_play()),
@@ -563,6 +563,7 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
                         Badge::new("Preliminar")
                             .variant(BadgeVariant::Subtle)
                             .build(k)
+                            .radius(ui::RADIUS_DETAIL)
                             .key("play-feedback-preliminary"),
                     )
             } else {
@@ -678,6 +679,7 @@ pub fn view(
             k,
             size,
             layout.compact_height(),
+            false,
             frame,
         ));
     let board = if compact || !s.review_sidebar.is_open() {
@@ -703,7 +705,7 @@ pub fn view(
             .label("Painéis da partida")
             .width(None)
             .on_pick(|s: &mut State, i, _| s.set_compact_panel(i == 1))
-            .build(k)
+            .build(&ui::segmented_kit(k))
             .key("play-panels")
         }))
         .child(ui::rule(k))

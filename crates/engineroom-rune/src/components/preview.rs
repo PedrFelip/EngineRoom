@@ -115,7 +115,6 @@ fn board_area(s: &State, k: &Kit, size: f32, compact: bool) -> El {
             flipped,
             size,
             format!("Tabuleiro da anotação · {position_label}"),
-            k,
         ))
         .child(board::player(
             bottom.0,

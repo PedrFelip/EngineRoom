@@ -50,7 +50,7 @@ fn import_preview(s: &State, chess_selected: Option<usize>, size: f32, k: &Kit) 
 }
 pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     let board_size = position_preview::board_size(layout);
-    let mut editor_kit = k.clone();
+    let mut editor_kit = ui::field_kit(k);
     editor_kit.ty.ui = k.ty.mono;
     let editor = TextArea::new(&s.import.pgn)
         .label("PGN da partida")
@@ -77,7 +77,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 _ => ImportSource::ChessCom,
             });
         })
-        .build(k)
+        .build(&ui::segmented_kit(k))
         .key("import-source");
     let paste_invalid = s.import.source == ImportSource::Paste
         && !s.import.pgn.text.trim().is_empty()
@@ -147,7 +147,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .w_full()
                     .padding(28.0)
                     .gap(12.0)
-                    .radius(12.0)
+                    .radius(k.radius.lg)
                     .border(
                         1.0,
                         if s.import.file.drag_over {
@@ -189,7 +189,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                             "Escolher arquivo…"
                         })
                         .control_size(ControlSize::ExtraLarge)
-                        .variant(ButtonVariant::Contrast)
+                        .variant(ButtonVariant::Submit)
                         .disabled(s.import.file.loading || s.import.file.pending_picks > 0 || !s.file_picker_available())
                         .on_press(State::pick_pgn_file)
                         .build(k)
@@ -280,8 +280,9 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     detail,
                     if selected { " · Selecionada" } else { "" }
                 );
+                let muted = k.c.text_muted;
                 let row_button = Button::new(accessible)
-                    .variant(ButtonVariant::Outline)
+                    .variant(ButtonVariant::Ghost)
                     .label_with(move |_font, ink| {
                         let mut line = row()
                             .w_full()
@@ -291,9 +292,9 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                                 col()
                                     .grow(1.0)
                                     .min_w(0.0)
-                                    .gap(4.0)
+                                    .gap(2.0)
                                     .child(ui::label(title, 14.0, ink).wrap().w_full())
-                                    .child(ui::label(detail, 12.0, ink).wrap().w_full()),
+                                    .child(ui::label(detail, 12.0, muted).wrap().w_full()),
                             );
                         if selected {
                             line = line.child(icon(&super::icons::CHECK, 16.0).color(ink));
@@ -304,15 +305,9 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     .build(k)
                     .role("radio")
                     .checked(selected)
-                    .h(64.0)
-                    .w_full()
+                    .h(56.0)
                     .key(format!("chess-game-{}", s.import.chess.offset + index));
-                let row_button = if selected {
-                    row_button.border(2.0, k.c.border_focus)
-                } else {
-                    row_button
-                };
-                results = results.child(row_button);
+                results = results.child(ui::list_row(row_button, selected, k));
             }
             let back = if s.import.chess.loading {
                 Some(
@@ -357,11 +352,11 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                     TextInput::new(&s.import.chess.username)
                         .label("Nome de usuário no Chess.com")
                         .placeholder("Seu nome de usuário")
-                        .height(40.0)
+                        .height(36.0)
                         .width(None)
                         .on_edit(|s: &mut State| &mut s.import.chess.username)
                         .on_change(|s: &mut State, _| s.chess_username_changed())
-                        .build(k)
+                        .build(&ui::field_kit(k))
                         .key("chess-username"),
                 )
                 .child(ui::page_actions(
@@ -427,7 +422,6 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 let mut block = col()
                     .key("chess-results-block")
                     .gap(12.0)
-                    .child(ui::rule(k))
                     .child(
                         col()
                             .key("chess-filters")
@@ -444,7 +438,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                                     let query = s.import.chess.filter.text.clone();
                                     s.chess_sync_selection(i, &query);
                                 })
-                                .build(k)
+                                .build(&ui::segmented_kit(k))
                                 .key("chess-speed"),
                             )
                             .child(
@@ -460,7 +454,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                                             &s.import.chess.filter.text.clone(),
                                         )
                                     })
-                                    .build(k)
+                                    .build(&ui::field_kit(k))
                                     .key("chess-filter"),
                             ),
                     )
@@ -543,11 +537,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         .child(header(k))
         .child(ui::section(
             "Partida",
-            col()
-                .gap(20.0)
-                .child(sources)
-                .child(ui::rule(k))
-                .child(source_content),
+            col().gap(20.0).child(sources).child(source_content),
             k,
         ))
         .child(profile_section(s, k));
@@ -567,7 +557,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     };
     let content = content.child(ui::page_actions(None, button).key("import-actions"));
     let preview = board_size.map(|size| (size, import_preview(s, chess_selected_visible, size, k)));
-    position_preview::page("import-page", content, 800.0, preview, layout)
+    position_preview::page("import-page", content, ui::PAGE_WIDTH, preview, layout)
 }
 
 fn profile_section(s: &State, k: &Kit) -> El {
@@ -586,7 +576,7 @@ fn profile_section(s: &State, k: &Kit) -> El {
                 _ => Profile::Manual,
             })
         })
-        .build(k)
+        .build(&ui::segmented_kit(k))
         .key("profile");
     let description = match s.profile() {
         Profile::Fast => "Análise automática mais rápida, com menos tempo dedicado às posições.",
@@ -600,7 +590,7 @@ fn profile_section(s: &State, k: &Kit) -> El {
         .child(profiles)
         .child(ui::label(description, 13.0, k.c.text_muted).wrap().w_full());
     if s.profile() == Profile::Manual {
-        settings = settings.child(ui::rule(k)).child(
+        settings = settings.child(
             SegmentedControl::new(
                 &["Profundidade", "Tempo"],
                 Some(usize::from(s.manual_time())),
@@ -608,7 +598,7 @@ fn profile_section(s: &State, k: &Kit) -> El {
             .width(None)
             .label("Limite por posição")
             .on_pick(|s: &mut State, index, _| s.set_manual_time(index == 1))
-            .build(k)
+            .build(&ui::segmented_kit(k))
             .key("manual-limit"),
         );
         if s.manual_time() {

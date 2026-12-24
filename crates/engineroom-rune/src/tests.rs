@@ -50,7 +50,7 @@ fn imports_configures_reviews_and_returns_to_the_draft() {
     assert_eq!(rt.state.ply(), 16);
     tap(&mut rt, "flip");
     assert!(rt.state.flipped());
-    tap(&mut rt, "review-tabs/segment2");
+    tap(&mut rt, "review-tabs/segment1");
     assert_eq!(rt.state.review_tab(), state::ReviewTab::Summary);
     tap(&mut rt, "home-nav");
     assert_eq!(rt.state.import.pgn.text, game::DEMO_PGN);
@@ -209,10 +209,6 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
             .iter()
             .find_map(|child| find(child, key))
     }
-    fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
-        a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]
-    }
-
     let mut rt = runtime();
     tap(&mut rt, "session-1");
     let original_positions = rt
@@ -251,7 +247,6 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
         rt.set_viewport(size, 1.0);
         for flipped in [false, true] {
             let mut first_board = None;
-            let mut first_score_y = None;
             for case in cases {
                 rt.state.board_mut().flipped = flipped;
                 rt.state.data_mut().real_progress = None;
@@ -290,51 +285,31 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
                 }
                 let meter = rect("evaluation-meter");
                 let score = rect("evaluation-score");
-                let readout = rect("evaluation-readout");
-                let position = rect("evaluation-position");
-                assert!((12.0..=16.0).contains(&meter[2]), "meter width {size:?}");
+                assert!(
+                    (meter[2] - crate::components::review_graph::METER_WIDTH).abs() < 0.5,
+                    "meter width {size:?}"
+                );
                 assert!(
                     (meter[1] - board[1]).abs() < 0.5 && (meter[3] - board[3]).abs() < 0.5,
                     "meter edges {size:?}"
                 );
                 assert!(
-                    (board[0] - meter[0] - meter[2] - 10.0).abs() < 0.5,
+                    (board[0] - meter[0] - meter[2] - crate::components::review_graph::METER_GAP)
+                        .abs()
+                        < 0.5,
                     "meter gap {size:?}"
                 );
                 assert!(
-                    (position[0] - board[0]).abs() < 0.5 && (position[2] - board[2]).abs() < 0.5,
-                    "evaluation strip aligns with board at {size:?}: {position:?} {board:?}"
+                    score[0] >= meter[0]
+                        && score[0] + score[2] <= meter[0] + meter[2]
+                        && score[1] >= meter[1]
+                        && score[1] + score[3] <= meter[1] + meter[3],
+                    "score stays inside the meter {size:?}: {score:?} {meter:?}"
                 );
-                assert!(
-                    readout[3] >= 17.0 && readout[1] + readout[3] <= board[1] + 0.5,
-                    "readout sits above board at {size:?}: {readout:?} {board:?}"
-                );
-                assert!(
-                    (score[2] - 60.0).abs() < 0.5
-                        && score[3] >= 14.0
-                        && score[1] + score[3] <= board[1],
-                    "score bounds {size:?}: {score:?}"
-                );
-                assert!(
-                    score[0] >= board[0] && score[0] + score[2] <= board[0] + board[2],
-                    "score fits inside board width {size:?}"
-                );
-                let first_y = *first_score_y.get_or_insert(score[1]);
-                assert!(
-                    (score[1] - first_y).abs() < 0.5,
-                    "score baseline moves between states at {size:?}"
-                );
-                let label = rect("evaluation-label");
-                let status = rect("evaluation-status");
-                assert!(!overlaps(score, label), "label overlaps score at {size:?}");
-                assert!(
-                    !overlaps(score, status),
-                    "status overlaps score at {size:?}"
-                );
-                assert!(
-                    status[0] + status[2] <= board[0] + board[2] + 0.5,
-                    "status stays inside board width {size:?}"
-                );
+                if let Case::Scored { cp, .. } = case {
+                    let above = score[1] < board[1] + board[3] / 2.0;
+                    assert_eq!(above, (cp < 0) != flipped, "score sits on the leading side");
+                }
                 let tree = rt.accessibility_json();
                 let expected = match case {
                     Case::Scored { cp, preliminary } => {
@@ -368,18 +343,6 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
                     meter_label, "Barra de avaliação",
                     "the meter must not repeat the score label at {size:?} {flipped}"
                 );
-                let visible_status = find(&tree, "evaluation-status").expect("status")["name"]
-                    .as_str()
-                    .expect("status label");
-                match case {
-                    Case::Scored { cp, preliminary } => {
-                        let side = if cp > 0 { "Brancas" } else { "Pretas" };
-                        assert!(visible_status.starts_with(side), "{visible_status}");
-                        assert_eq!(preliminary, visible_status.contains("preliminar"));
-                    }
-                    Case::Loading => assert_eq!(visible_status, "em andamento"),
-                    Case::Unavailable => assert_eq!(visible_status, "indisponível"),
-                }
                 rt.state
                     .data_mut()
                     .result_mut()
@@ -422,7 +385,13 @@ fn board_lines_follow_toggle_and_variation_feedback_is_visible() {
         rt.find("candidate-arrow-0").is_some(),
         "lines must be visible on the board outside the analysis tab"
     );
-    tap(&mut rt, "review-engine-toggle");
+    tap(&mut rt, "review-settings");
+    tap(&mut rt, "dialog-live-engine");
+    rt.state.review.settings_open = false;
+    rt.invalidate();
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
     assert!(!rt.state.preferences.live_engine);
     assert!(
         rt.find("candidate-arrow-0").is_none(),
@@ -455,7 +424,7 @@ fn analyzed_feedback_graph_and_critical_navigation_are_interactive() {
     tap(&mut rt, "session-1");
     tap(&mut rt, "move-11");
     assert!(rt.presented("move-feedback").is_some());
-    tap(&mut rt, "review-tabs/segment2");
+    tap(&mut rt, "review-tabs/segment1");
     tap(&mut rt, "evaluation-graph");
     assert_eq!(
         rt.state.ply(),
@@ -488,10 +457,8 @@ fn candidates_play_legal_variations_without_changing_the_mainline() {
     tap(&mut rt, "session-1");
     tap(&mut rt, "move-8");
     let original = rt.state.game().board(8);
-    tap(&mut rt, "review-tabs/segment1");
+    tap(&mut rt, "review-tabs/segment0");
     tap(&mut rt, "candidate-1");
-    assert_eq!(rt.state.selected_candidate(), 1);
-    tap(&mut rt, "explore-line");
     assert!(rt.state.active_variation().is_some());
     for _ in 0..240 {
         rt.frame(1.0 / 60.0);
@@ -533,8 +500,8 @@ fn variation_moves_navigate_directly_and_restore_their_origin() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
     tap(&mut rt, "move-8");
-    tap(&mut rt, "review-tabs/segment1");
-    tap(&mut rt, "explore-line");
+    tap(&mut rt, "review-tabs/segment0");
+    tap(&mut rt, "candidate-0");
     let index = rt.state.active_variation().expect("candidate variation");
     assert!(rt.state.variations()[index].len() > 0);
     tap(&mut rt, "review-tabs/segment0");
@@ -833,7 +800,7 @@ fn right_sidebar_shortcut_is_scoped_and_independent() {
     );
     tap(&mut rt, "session-1");
     tap(&mut rt, "move-11");
-    tap(&mut rt, "review-tabs/segment1");
+    tap(&mut rt, "review-tabs/segment0");
     let orientation = rt.state.flipped();
     for opened in [false, true, false, true] {
         rt.key(toggle_review_key());
@@ -844,7 +811,7 @@ fn right_sidebar_shortcut_is_scoped_and_independent() {
             "right shortcut must leave left sidebar open"
         );
         assert_eq!(rt.state.ply(), 11);
-        assert_eq!(rt.state.review_tab(), state::ReviewTab::Analysis);
+        assert_eq!(rt.state.review_tab(), state::ReviewTab::Moves);
         assert_eq!(rt.state.flipped(), orientation);
     }
     let mut shifted = toggle_review_key();
@@ -905,7 +872,7 @@ fn toggling_review_panels_keeps_the_active_variation() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
     tap(&mut rt, "move-8");
-    tap(&mut rt, "review-tabs/segment1");
+    tap(&mut rt, "review-tabs/segment0");
     rt.state.explore_candidate();
     rt.state.review.playing = false;
     let active = rt
@@ -920,7 +887,7 @@ fn toggling_review_panels_keeps_the_active_variation() {
         assert_eq!(rt.state.active_variation(), Some(active));
         assert_eq!(rt.state.variations()[active].cursor, cursor);
         assert_eq!(rt.state.variations().san(active), moves);
-        assert_eq!(rt.state.review_tab(), state::ReviewTab::Analysis);
+        assert_eq!(rt.state.review_tab(), state::ReviewTab::Moves);
     }
 }
 
@@ -1256,7 +1223,7 @@ fn compact_review_keeps_board_navigation_and_tools_inside_the_viewport() {
     assert!(board[2] >= 280.0);
     let playback = rt.presented("playback").unwrap().0;
     assert!(playback[1] + playback[3] <= 560.0);
-    tap(&mut rt, "compact-review-tabs/segment2");
+    tap(&mut rt, "compact-review-tabs/segment1");
     assert!(rt.presented("chessboard").is_none());
     let panel = rt.presented("review-inspector").unwrap().0;
     assert!(panel[3] >= 200.0 && panel[1] + panel[3] <= 560.0);
@@ -1267,7 +1234,7 @@ fn compact_review_keeps_board_navigation_and_tools_inside_the_viewport() {
     assert!(rt.presented("chessboard").is_some());
     rt.key(toggle_review_key());
     rt.frame(1.0);
-    assert_eq!(rt.state.review_tab(), state::ReviewTab::Analysis);
+    assert_eq!(rt.state.review_tab(), state::ReviewTab::Moves);
     assert!(rt.presented("review-inspector").is_some());
     tap(&mut rt, "compact-review-tabs/segment0");
     assert!(rt.presented("chessboard").is_some());
@@ -1278,7 +1245,7 @@ fn compact_review_keeps_board_navigation_and_tools_inside_the_viewport() {
 fn review_shortcuts_work_from_inspector_and_respect_dialogs() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
-    tap(&mut rt, "review-tabs/segment2");
+    tap(&mut rt, "review-tabs/segment1");
     let key = |key| rune::KeyEvent {
         key,
         mods: Default::default(),
@@ -1781,12 +1748,8 @@ fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
         state.data_mut().selected_candidate = selected;
         let preview = state.candidate_previews();
         assert_eq!(preview.len(), 2);
-        assert_eq!(preview[1 - selected].moves.len(), 1);
-        if selected == 0 {
-            assert_eq!(preview[0].san, ["e4", "e5", "Nf3"]);
-        } else {
-            assert_eq!(preview[1].san, ["d4", "d5"]);
-        }
+        assert_eq!(preview[0].san, ["e4", "e5", "Nf3"]);
+        assert_eq!(preview[1].san, ["d4", "d5"]);
     }
     state.explore_candidate();
     assert_eq!(state.variations().san(0), ["d4", "d5"]);
@@ -1851,10 +1814,8 @@ fn pages_and_switchable_panels_have_stable_identities() {
     present(&rt, "review-inspector-header");
     present(&rt, "review-moves");
     tap(&mut rt, "review-tabs/segment1");
-    present(&rt, "review-analysis");
-    assert!(rt.presented("review-moves").is_none());
-    tap(&mut rt, "review-tabs/segment2");
     present(&rt, "review-summary");
+    assert!(rt.presented("review-moves").is_none());
     // The empty summary shares the same keyed root.
     rt.state.data_mut().set_result(None);
     rt.invalidate();
@@ -2255,4 +2216,82 @@ fn puzzle_shortcuts_survive_the_pressed_button_leaving() {
     rt.frame(1.0 / 60.0);
     rt.key(key("f"));
     assert!(!rt.state.puzzles.round.flipped);
+}
+
+#[test]
+fn the_better_move_is_shown_once_and_returns_to_the_mistake() {
+    let mut rt = runtime();
+    tap(&mut rt, "session-1");
+    tap(&mut rt, "move-8");
+    let (best, san) = rt
+        .state
+        .better_move(8)
+        .expect("a mistake has a better move");
+    tap(&mut rt, "show-better");
+    let line = rt.state.active_variation().expect("better line");
+    assert_eq!(rt.state.ply(), 7, "the line starts before the mistake");
+    assert_eq!(rt.state.variations().node(line, 1).played, Some(best));
+    assert_eq!(rt.state.variations().san(line)[0], san);
+    assert_eq!(rt.state.variations()[line].cursor, 1);
+    assert!(!rt.state.review.playing);
+    tap(&mut rt, "card-return");
+    assert_eq!(rt.state.ply(), 8, "back on the mistake, not before it");
+    assert!(rt.state.active_variation().is_none());
+    tap(&mut rt, "show-better");
+    assert_eq!(rt.state.variations().len(), 1, "the line is reused");
+    tap(&mut rt, "return-mainline");
+    assert_eq!(rt.state.ply(), 8);
+}
+
+#[test]
+fn mistakes_and_quality_counts_lead_to_their_moves() {
+    use engineroom_backend::review::types::FocusSide;
+    let mut rt = runtime();
+    tap(&mut rt, "session-1");
+    rt.state.choose_player(FocusSide::Black);
+    rt.invalidate();
+    rt.frame(0.0);
+    for ply in [8, 16, 8] {
+        tap(&mut rt, "next-mistake");
+        assert_eq!(rt.state.ply(), ply, "mistakes start over at the end");
+    }
+    tap(&mut rt, "review-tabs/segment1");
+    // Blunders are the last category; only White has one.
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("quality-6-b") && !e.focusable)
+    );
+    tap(&mut rt, "quality-6-w");
+    assert_eq!(rt.state.ply(), 11);
+    assert_eq!(rt.state.review_tab(), state::ReviewTab::Moves);
+}
+
+#[test]
+fn a_finished_analysis_opens_its_summary_unless_a_position_is_open() {
+    use engineroom_backend::review::types::{Envelope, Event};
+    for (ply, tab) in [(0, state::ReviewTab::Summary), (3, state::ReviewTab::Moves)] {
+        let mut state = State::fixture();
+        let result = state.real_result().clone().expect("fixture result");
+        let data = state.data_mut();
+        data.set_result(None);
+        data.ply = ply;
+        data.session.open("done".into());
+        let key = state.workspace.active.expect("review");
+        let entry = state.review_mut_by_key(key).expect("entry");
+        entry.apply_envelope(Envelope {
+            session_id: "done".into(),
+            sequence: 1,
+            request_id: None,
+            event: Event::Completed { result },
+        });
+        assert_eq!(state.review_tab(), tab, "from ply {ply}");
+    }
+}
+
+#[test]
+fn sessions_saved_on_the_former_analysis_tab_open_on_moves() {
+    let tab: state::ReviewTab = serde_json::from_str("\"Analysis\"").expect("known tab");
+    assert_eq!(tab, state::ReviewTab::Moves);
+    assert_eq!(serde_json::to_string(&tab).expect("tab"), "\"Moves\"");
 }

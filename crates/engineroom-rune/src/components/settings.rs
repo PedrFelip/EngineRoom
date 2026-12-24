@@ -24,7 +24,7 @@ fn preferences(s: &State, k: &Kit) -> El {
             Appearance::Light
         });
     })
-    .build(k)
+    .build(&ui::segmented_kit(k))
     .key("appearance");
     let sound = toggle(
         "sound",
@@ -572,7 +572,7 @@ fn update_section(s: &State, k: &Kit) -> El {
         .child(col().grow(1.0).child(title));
     if let Some((key, label, press)) = action {
         let variant = match &s.updater.status {
-            Status::Available(_) | Status::Ready(..) => ButtonVariant::Contrast,
+            Status::Available(_) | Status::Ready(..) => ButtonVariant::Submit,
             Status::Downloading(..) => ButtonVariant::Ghost,
             _ => ButtonVariant::Neutral,
         };
@@ -621,7 +621,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
             s.refresh_storage();
         }
     })
-    .build(k)
+    .build(&ui::segmented_kit(k))
     .key("settings-tabs");
     let content = match s.section {
         SettingsSection::Preferences => preferences(s, k).key("settings-preferences"),
@@ -652,6 +652,6 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
             )
             .child(content),
         layout.padding(),
-        800.0,
+        ui::PAGE_WIDTH,
     )
 }

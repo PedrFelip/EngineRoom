@@ -121,7 +121,7 @@ fn candidate_chances_come_from_the_same_analysis_as_the_lines() {
     record_live(&mut state, live);
     let candidates = state.candidates();
     assert_eq!(candidates.len(), original.lines.len());
-    assert_eq!(candidates[1].win_pct, original.lines[1].win_pct);
+    assert_eq!(candidates[1].cp, original.lines[1].cp);
 }
 #[test]
 fn live_error_pauses_playback_and_retains_the_failed_request_key() {

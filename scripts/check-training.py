@@ -303,7 +303,8 @@ def check_tree(tree, phase):
             errors.append(f"Horizontal bounds: {element.get('path', element.get('key', '?'))}")
 
     if phase == "review":
-        for key in ("chessboard", "review-inspector", "move-list"):
+        # Training starts from the summary and returns to the tab it left.
+        for key in ("chessboard", "review-inspector", "review-summary"):
             if key not in elements:
                 errors.append(f"Return to review is missing {key}")
         if len(squares) != 64:
