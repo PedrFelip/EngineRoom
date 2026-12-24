@@ -7,7 +7,7 @@
 //! reads first, then file picks and export saves, then session lifecycle
 //! and finally the analysis stream.
 use super::State;
-use crate::bridge::{BackendError, BackendEvent, BridgeLifecycle, DataEvent};
+use crate::bridge::{BackendError, BackendEvent, BridgeLifecycle, DataEvent, ListScope};
 use engineroom_backend::review::types::Envelope;
 
 fn play_message(error: BackendError) -> String {
@@ -55,6 +55,7 @@ impl State {
     pub fn poll_bridge(&mut self) -> bool {
         self.sync_play();
         self.sync_live();
+        self.sync_history();
         let mut changed = self.poll_preferences();
         changed |= self.avatars.as_mut().is_some_and(|avatars| avatars.poll());
         let events = self
@@ -153,9 +154,18 @@ impl State {
             DataEvent::Deleted(id, result) => {
                 self.history.apply_deleted(id, result.map_err(message));
             }
-            DataEvent::Games(Ok(page), append) => self.history.apply_page(page, append),
-            DataEvent::Games(Err(error), append) => {
-                self.history.apply_page_error(message(error), append);
+            DataEvent::Games {
+                scope,
+                request_id,
+                append,
+                result,
+            } => {
+                let result = result.map_err(message);
+                match scope {
+                    ListScope::History => self.history.apply_listing(request_id, result, append),
+                    ListScope::Recent => self.history.apply_recent(request_id, result),
+                    ListScope::Search => self.palette.apply(request_id, result),
+                }
             }
             DataEvent::Storage(result) => self.storage.apply_stats(result.map_err(message)),
             DataEvent::Cleared(result, history) => {

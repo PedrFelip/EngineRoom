@@ -6,8 +6,17 @@ use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Kit, Switch};
 /// Standard vertical rhythm between page-level blocks.
 pub const PAGE_GAP: f32 = 24.0;
 
-/// Width of every scrolling page, so titles keep their place between pages.
-pub const PAGE_WIDTH: f32 = 960.0;
+/// Height of the bar that names every screen.
+pub const BAR_HEIGHT: f32 = 44.0;
+
+/// Reading column of pages that hold one short list or form.
+pub const COLUMN: f32 = 720.0;
+
+/// Column of pages that put a form beside a board.
+pub const WIDE_COLUMN: f32 = 860.0;
+
+/// Height of one line of a list.
+pub const ROW_HEIGHT: f32 = 40.0;
 
 /// Viewports of rows a virtual list builds beyond each edge, and how close the
 /// view gets to that margin before it moves. Rune's default of two viewports
@@ -122,29 +131,57 @@ pub fn section(title: &str, content: El, kit: &Kit) -> El {
         .child(group(content, kit))
 }
 
-/// Creates the standard page header: heading, optional subtitle, optional trailing action.
-pub fn page_header(title: &str, subtitle: Option<&str>, action: Option<El>, kit: &Kit) -> El {
-    // The title's line is as tall as an action, so it never moves between pages.
-    let mut copy = col().gap(4.0).grow(1.0).min_w(0.0).child(
-        row()
-            .w_full()
-            .min_h(36.0)
-            .center_y()
-            .child(heading(title, kit)),
-    );
-    if let Some(subtitle) = subtitle {
-        copy = copy.child(
-            label(subtitle, SUBTITLE_SIZE, kit.c.text_muted)
-                .wrap()
-                .w_full(),
-        );
-    }
+/// Creates the bar that names a screen, with its actions at the right edge.
+pub fn bar(title: &str, actions: Option<El>, kit: &Kit) -> El {
+    bar_with(
+        text(title)
+            .font(kit.ty.ui_medium)
+            .color(kit.c.text_base)
+            .truncate()
+            .min_w(0.0)
+            .key("bar-title"),
+        actions,
+    )
+}
+
+/// [`bar`] with any element in place of the title.
+pub fn bar_with(title: El, actions: Option<El>) -> El {
     row()
+        .key("page-bar")
         .w_full()
-        .gap(16.0)
-        .items_start()
-        .child(copy)
-        .children(action)
+        .h(BAR_HEIGHT)
+        .px(16.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            row()
+                .key("bar-lead")
+                .grow(1.0)
+                .min_w(0.0)
+                .center_y()
+                .child(title),
+        )
+        .children(actions)
+}
+
+/// Stacks a [`bar`] over the scrolling content of its screen.
+pub fn screen(bar: El, body: El) -> El {
+    col()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(bar)
+        .child(body.key("screen-body"))
+}
+
+/// Creates a list whose rows sit straight on the page, with no surface of its own.
+pub fn rows() -> El {
+    col().w_full().gap(2.0)
+}
+
+/// Shapes one line of [`rows`].
+pub fn line(row: El, selected: bool, kit: &Kit) -> El {
+    list_row(row.min_h(ROW_HEIGHT).px(10.0), selected, kit)
 }
 
 /// Creates the standard form footer: secondary action left, primary action right.

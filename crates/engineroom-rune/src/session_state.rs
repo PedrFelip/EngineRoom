@@ -67,7 +67,7 @@ impl State {
             active_play: self.play.active,
             page: self.page.persisted(),
             previous_page: self.previous_page.persisted(),
-            section: self.section,
+            section: self.section.persisted(),
             import_source: self.import.source,
             profile: self.profile(),
             depth: self.depth(),
@@ -132,6 +132,13 @@ impl State {
             .filter
             .replace_text(globals.draft_fields.chess_filter);
         self.import.chess.speed = globals.draft_fields.chess_speed.min(4);
+        // Older versions kept the username in a field of its own.
+        if self.import.source == super::ImportSource::ChessCom
+            && self.import.pgn.text.trim().is_empty()
+        {
+            let username = self.import.chess.username.text.clone();
+            self.import.pgn.replace_text(username);
+        }
         self.play.rating = globals
             .play_rating
             .clamp(crate::play::MIN_ELO, crate::play::MAX_ELO);
@@ -227,8 +234,10 @@ impl State {
         if self.startup.loaded && self.bridge.is_some() && !self.startup.ready_reported {
             self.startup.ready_reported = true;
             self.resume_restored_reviews();
-            if matches!(self.page, Page::History | Page::Start) {
-                self.refresh_history();
+            match self.page {
+                Page::History => self.refresh_history(),
+                Page::Start => self.refresh_recent(),
+                _ => {}
             }
             if self.page == Page::Settings && self.section == super::SettingsSection::Storage {
                 self.refresh_storage();
@@ -309,7 +318,7 @@ impl State {
                 last_session: self.sessions.last_visited,
                 page: self.page.persisted(),
                 previous_page: self.previous_page.persisted(),
-                section: self.section,
+                section: self.section.persisted(),
                 import_source: self.import.source,
                 review: (self.profile(), self.depth(), self.manual_time()),
                 sidebar: (self.sidebar.is_open(), self.sidebar.width().to_bits()),
@@ -384,7 +393,7 @@ impl State {
         for value in [
             self.page as u8,
             self.previous_page as u8,
-            self.section as u8,
+            self.section.persisted() as u8,
             self.import.source as u8,
             self.profile() as u8,
             self.data().review_tab as u8,
@@ -658,10 +667,11 @@ mod revision_tests {
         let mut state = crate::fixtures::play_scene(2);
         state.activate_play(1);
         state.navigate(Page::Start);
-        state.open_settings();
+        state.show_settings(crate::state::SettingsSection::Shortcuts);
         assert_eq!(state.previous_page, Page::Start);
         let saved = |state: &State| serde_json::to_value(state.workspace_document()).unwrap();
         assert_eq!(saved(&state)["previous_page"], "Home");
+        assert_eq!(saved(&state)["section"], "Preferences");
         state.navigate(Page::Start);
         let mut document = saved(&state);
         assert_eq!(document["page"], "Home");
@@ -682,7 +692,7 @@ mod revision_tests {
             assert_eq!(state.page, Page::Start);
             assert_eq!(state.play.sessions.len(), 2);
             assert_eq!(state.workspace.reviews.len(), 1);
-            state.sessions_to_continue().unwrap().0
+            state.session_to_continue().unwrap()
         };
         assert_eq!(open(&document), SessionKey::Play(1));
 

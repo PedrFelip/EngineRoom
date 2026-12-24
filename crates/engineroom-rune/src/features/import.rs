@@ -1,7 +1,9 @@
 //! Game import: the PGN draft, local files and Chess.com search.
+use super::study::{StudyInput, classify};
 use crate::state::{ImportSource, Page};
 use engineroom_backend::imports::{Cursor, RemoteGame, SearchRequest, SearchResult};
 use rune::TextEdit;
+use std::{cell::RefCell, rc::Rc};
 
 /// Rune edits through &mut TextEdit, including paste, undo and replacement.
 /// Any `&mut` access bumps `revision` — selection-only changes included —
@@ -80,6 +82,7 @@ pub struct ChessComImport {
     pub games: Vec<RemoteGame>,
     pub selected: Option<usize>,
     pub speed: usize,
+    pub(crate) speed_open: bool,
     pub cursor: Option<Cursor>,
     pub warning: Option<String>,
     pub skipped: Option<String>,
@@ -194,10 +197,14 @@ fn game_key(game: &RemoteGame) -> String {
     }
 }
 
-/// Everything on the Home import panel.
+/// The study field, shared by the start and review pages, and its results.
 #[derive(Default)]
 pub struct ImportState {
+    /// The field's text: a PGN or a Chess.com username.
     pub pgn: DraftEdit,
+    /// What the field held at a text revision, so a frame never parses twice.
+    study: RefCell<Option<(u64, Rc<StudyInput>)>>,
+    pub(crate) profile_open: bool,
     pub source: ImportSource,
     pub error: Option<String>,
     pub file: FileImport,
@@ -205,6 +212,27 @@ pub struct ImportState {
 }
 
 impl ImportState {
+    pub(crate) fn study(&self) -> Rc<StudyInput> {
+        let revision = self.pgn.revision();
+        let mut cached = self.study.borrow_mut();
+        match &*cached {
+            Some((read, study)) if *read == revision => study.clone(),
+            _ => {
+                let study = Rc::new(classify(&self.pgn.text));
+                *cached = Some((revision, study.clone()));
+                study
+            }
+        }
+    }
+
+    /// Whether the page lists the games of the username in the field.
+    pub(crate) fn shows_chess(&self) -> bool {
+        let name = self.pgn.text.trim();
+        self.source == ImportSource::ChessCom
+            && !name.is_empty()
+            && name.eq_ignore_ascii_case(self.chess.username.text.trim())
+    }
+
     /// The context an asynchronous file read or pick must still match.
     pub(crate) fn context(&self, page: Page) -> FileContext {
         (page, self.source, self.pgn.text.clone())

@@ -941,18 +941,12 @@ mod tests {
         let restored = roundtrip(&mut s);
         assert!(restored.real_result().is_none());
         assert_eq!(restored.real_progress(), Some((0, 17)));
-        // After restore the entry packs its own resumed progress into
-        // the sidebar status.
-        let packed = restored
-            .session_groups()
-            .into_iter()
-            .flat_map(|group| group.entries)
-            .find_map(|entry| match entry {
-                crate::session_style::SessionEntry::Review(slot) => Some(slot),
-                crate::session_style::SessionEntry::Play(_) => None,
-            })
-            .expect("restored review is grouped");
-        assert_eq!(packed.status().label(), "Em andamento");
+        let groups = restored.session_groups();
+        assert_eq!(
+            groups[0].state,
+            Some(crate::session_style::SessionState::Running)
+        );
+        assert_eq!(restored.workspace.reviews[0].short_status(), "0 de 17");
     }
     #[test]
     fn closing_a_session_keeps_it_closed_after_reopening() {

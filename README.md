@@ -117,6 +117,17 @@ exige também o patch de `sctk-adwaita`, que fica fora do grafo com
 `wayland-csd-frame` desativada. Valide as revisões com
 `cargo test --locked -p engineroom-rune rune_pin_and_patches_stay_consistent_and_used`.
 
+## Começar um estudo e buscar
+
+**Início** retoma a última sessão e tem o mesmo campo de **Revisar**: cole um PGN,
+solte um arquivo ou digite um usuário do Chess.com. A busca no Chess.com só
+acontece depois de confirmar.
+
+**Ctrl+K** (⌘K no macOS) abre a busca em qualquer tela: sessões abertas, revisões
+salvas e ações como nova partida, tema ou configurações. Acentos e maiúsculas
+não fazem diferença. O nome digitado no **Histórico** também é procurado em todas
+as revisões salvas. Os demais atalhos estão em **Configurações → Atalhos**.
+
 ## Treinar e exportar
 
 Em cada revisão, escolha o jogador (Brancas ou Pretas) em **Lances** ou no
@@ -154,10 +165,10 @@ A navegação usa glifos próprios e distintos: **Jogar** mostra um robô com um
 aparecem na barra lateral, na barra recolhida e nas listas de sessões, para que
 partidas e análises não se confundam. O formulário oferece quatro níveis de
 força como atalho, mantendo o slider para ajuste fino em 10 Elo. Durante a
-partida, o painel se identifica como **Partida**, com um ponto de estado (sua
-vez, motor pensando ou encerrada); consultar um lance anterior destaca um
+partida, o painel mostra um ponto de estado (sua vez, motor pensando ou
+encerrada); consultar um lance anterior destaca um
 atalho para voltar à posição atual, e o fim da partida mostra o resultado antes
-da opção de analisar.
+de **Revisar partida**.
 
 Antes de começar, é possível ativar **Barra de avaliação** e **Feedback dos lances**.
 Ambos começam desligados e ficam fixos por partida, inclusive ao reabrir a sessão.

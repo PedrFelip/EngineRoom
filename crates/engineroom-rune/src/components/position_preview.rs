@@ -1,55 +1,106 @@
 //! Board shown beside a setup form, so the page previews the position it is about.
 use super::{board, ui};
 use crate::{game::Game, layout::Layout};
-use rune::{El, col, row};
+use rune::{El, ScrollSpec, col, row};
 use rune_kit::Kit;
 
 const GAP: f32 = 32.0;
 /// Narrowest content area that keeps both a usable form and a readable board.
-const MIN_CONTENT: f32 = 900.0;
-const MAX_CONTENT: f32 = ui::PAGE_WIDTH;
+const MIN_CONTENT: f32 = 700.0;
 const MIN_BOARD: f32 = 280.0;
-const MAX_BOARD: f32 = 480.0;
-/// Player rows, coordinates, caption and gaps around the board.
-const CHROME: f32 = 170.0;
+const MAX_BOARD: f32 = 360.0;
+/// Bar, player rows, coordinates, caption, action and the gaps around them.
+const CHROME: f32 = 250.0;
+
+fn content_width(layout: Layout) -> f32 {
+    (layout.width - layout.padding() * 2.0).min(ui::WIDE_COLUMN)
+}
 
 /// Board side for a page with a preview, or `None` when the form needs the
 /// whole width (narrow or short windows).
 pub fn board_size(layout: Layout) -> Option<f32> {
-    let padding = layout.padding() * 2.0;
-    let content = layout.width - padding;
+    let content = content_width(layout);
     if content < MIN_CONTENT {
         return None;
     }
-    let size = (content.min(MAX_CONTENT) * 0.41)
-        .min(layout.height - padding - CHROME)
-        .min(MAX_BOARD);
+    let size = (content * 0.42).min(layout.height - CHROME).min(MAX_BOARD);
     (size >= MIN_BOARD).then(|| (size / 8.0).floor() * 8.0)
 }
 
-/// Lays out `form` beside `preview`, or alone when there is no room for it.
-pub fn page(
-    key: &str,
-    form: El,
-    form_width: f32,
-    preview: Option<(f32, El)>,
-    layout: Layout,
-) -> El {
-    let Some((size, preview)) = preview else {
-        return ui::page(key, form, layout.padding(), form_width);
-    };
-    let content = layout.width - layout.padding() * 2.0;
-    let form_width = (content.min(MAX_CONTENT) - GAP - size).min(form_width);
-    ui::page(
-        key,
+/// Width left for the form of [`Setup`].
+pub fn form_width(layout: Layout) -> f32 {
+    content_width(layout) - board_size(layout).map_or(0.0, |size| size + GAP)
+}
+
+/// A page that prepares something about a position.
+pub struct Setup {
+    pub key: &'static str,
+    pub form: El,
+    /// The board and its side, from [`board_size`].
+    pub preview: Option<(f32, El)>,
+    /// What the page is for. Under the board it never scrolls away.
+    pub action: El,
+    /// Whatever follows the form and may be long.
+    pub tail: Option<El>,
+}
+
+impl Setup {
+    pub fn build(self, layout: Layout) -> El {
+        let padding = layout.padding();
+        // The parts keep their own keys inside these.
+        let part = |key: &'static str, part: El| col().key(key).w_full().child(part);
+        let action = part("setup-action", self.action);
+        let form = part("form", self.form);
+        let tail = self.tail.map(|tail| part("setup-tail", tail));
+        let Some((size, preview)) = self.preview else {
+            let content = col().gap(16.0).child(form).child(action).children(tail);
+            return ui::page(self.key, content, padding, ui::WIDE_COLUMN);
+        };
+        // Room for the focus ring inside the scrolling column.
+        const RING: f32 = 4.0;
+        let form = col()
+            .key("setup-form")
+            .grow(1.0)
+            .w(0.0)
+            .h_full()
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(
+                col()
+                    .key("setup-content")
+                    .w_full()
+                    .px(RING)
+                    .pt(padding.min(24.0))
+                    .pb(padding)
+                    .gap(20.0)
+                    .child(form)
+                    .children(tail),
+            );
+        let aside = col()
+            .key("setup-aside")
+            .w(size)
+            .pt(padding.min(24.0))
+            .gap(16.0)
+            .child(preview.key("position-preview").w(size))
+            .child(action);
         row()
-            .items_start()
-            .gap(GAP)
-            .child(form.key("form").grow(1.0).min_w(0.0))
-            .child(preview.key("position-preview").w(size)),
-        layout.padding(),
-        form_width + GAP + size,
-    )
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .px(padding)
+            .justify_center()
+            .child(
+                row()
+                    .key(self.key)
+                    .grow(1.0)
+                    .max_w(ui::WIDE_COLUMN)
+                    .h_full()
+                    .gap(GAP - RING * 2.0)
+                    .child(form)
+                    .child(aside),
+            )
+    }
 }
 
 /// The final position of `game` between its players, seen from `flipped`'s side.
@@ -69,7 +120,6 @@ pub fn game(game: &Game, flipped: bool, size: f32, caption: &str, k: &Kit) -> El
             &game.ratings[usize::from(!white)],
             k,
             size,
-            true,
         )
     };
     col()

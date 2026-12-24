@@ -6,12 +6,18 @@ use crate::{
 };
 use engineroom_backend::puzzles::Level;
 use rune::{Color, El, col, el, row};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Select};
 use shakmaty::Role;
 
-pub fn view(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El {
+pub fn view(
+    s: &State,
+    k: &Kit,
+    layout: Layout,
+    layers: &mut Vec<El>,
+    frame: &FrameAnalysis<'_>,
+) -> El {
     match s.puzzles.screen {
-        Screen::Home => home(s, k, layout),
+        Screen::Home => home(s, k, layout, layers),
         Screen::Training => training(s, k, layout, frame),
         Screen::History => history(s, k, layout),
         Screen::Library => library(s, k, layout),
@@ -32,9 +38,17 @@ fn shortcut_button(key: &str, title: &str, shortcut: &str, primary: bool, k: &Ki
         .build(k)
         .key(key)
 }
-fn back_button(k: &Kit) -> El {
-    shortcut_button("puzzle-home", "Voltar", "Esc", false, k)
-        .on_press(|s: &mut State| s.puzzles.home())
+/// The bar of a screen reached from the hub.
+fn inner_bar(title: &str, k: &Kit) -> El {
+    let back = Button::new("Voltar")
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Large)
+        .shortcut("Esc")
+        .show_shortcut()
+        .build(k)
+        .key("puzzle-home")
+        .on_press(|s: &mut State| s.puzzles.home());
+    ui::bar(title, Some(back), k)
 }
 pub(super) fn progress_bar(label: &str, value: f32, color: Color, k: &Kit) -> El {
     let value = value.clamp(0., 1.);
@@ -177,191 +191,203 @@ pub(super) fn daily_summary(t: &Training, k: &Kit) -> DailySummary {
     }
 }
 
-/// The training hub. The adaptive mode is always one press away.
-fn home(s: &State, k: &Kit, layout: Layout) -> El {
+/// The training hub: adaptive training first, then today and what was achieved.
+fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
     let t = &s.puzzles;
-    let width = (layout.width - 2. * layout.padding()).min(960.);
+    let width = (layout.width - 2. * layout.padding()).min(ui::COLUMN);
     let narrow = width < 560.;
-    let muted = |text: String| ui::label(text, 14., k.c.text_muted).wrap().w_full();
+    let muted = |text: String| ui::label(text, 13., k.c.text_muted).wrap().w_full();
     let actions = row()
-        .gap(8.)
+        .key("puzzle-actions")
+        .gap(4.)
         .child(
-            ui::secondary_button("puzzle-history", "Tentativas", k)
+            ui::ghost_button("puzzle-history", "Tentativas", ControlSize::Large, k)
                 .disabled(t.loading_history())
                 .on_press(|s: &mut State| s.puzzles.show_history(0)),
         )
         .child(
-            ui::secondary_button(
+            ui::ghost_button(
                 "puzzle-library",
                 if t.importing() {
                     "Atualizando…"
                 } else {
                     "Biblioteca"
                 },
+                ControlSize::Large,
                 k,
             )
             .on_press(|s: &mut State| s.puzzles.show_library()),
         );
-    // Equal columns: both cards start from zero width.
-    let pair = |left: El, right: El| {
+    // Text beside its button, or over it where both do not fit.
+    let beside = |text: El, action: El| {
         if narrow {
-            col().gap(16.).child(left).child(right)
+            col()
+                .w_full()
+                .gap(12.)
+                .child(text)
+                .child(row().child(action))
         } else {
             row()
+                .w_full()
                 .gap(16.)
-                .child(left.w(0.).grow(1.))
-                .child(right.w(0.).grow(1.))
+                .center_y()
+                .child(text.w(0.).grow(1.))
+                .child(action)
         }
-    };
-    let mode = |title: &str, tag: El, description: String, action: El| {
-        ui::group(
-            col()
-                .grow(1.)
-                .gap(10.)
-                .child(
-                    row()
-                        .center_y()
-                        .gap(8.)
-                        .child(ui::label(title, 18., k.c.text_base))
-                        .child(el().grow(1.))
-                        .child(tag),
-                )
-                .child(muted(description))
-                .child(el().grow(1.))
-                .child(row().pt(6.).child(action)),
-            k,
-        )
     };
 
     let resume = t.in_progress(Mode::Adaptive);
-    let adaptive = mode(
-        "Treino adaptativo",
-        ui::label(format!("Rating {}", t.score.rating), 13., k.c.text_muted),
-        "Puzzles no seu nível, um após o outro. A dificuldade acompanha seu rating.".into(),
-        shortcut_button(
-            "puzzle-adaptive",
-            if resume {
-                "Continuar treino"
-            } else {
-                "Treinar agora"
-            },
-            "1",
-            true,
-            k,
-        )
-        .on_press(|s: &mut State| s.puzzles.open_adaptive()),
+    let adaptive = ui::group(
+        beside(
+            col()
+                .gap(6.)
+                .child(ui::label("Treino adaptativo", 24., k.c.text_base))
+                .child(muted(format!(
+                    "Rating {} · a dificuldade acompanha seus resultados.",
+                    t.score.rating
+                ))),
+            shortcut_button(
+                "puzzle-adaptive",
+                if resume {
+                    "Continuar treino"
+                } else {
+                    "Treinar agora"
+                },
+                "1",
+                true,
+                k,
+            )
+            .on_press(|s: &mut State| s.puzzles.open_adaptive()),
+        ),
+        k,
     );
 
     let summary = daily_summary(t, k);
-    let daily = mode(
-        "Puzzle diário",
-        ui::label(summary.tag, 13., summary.tag_color),
-        summary.detail,
+    let daily = beside(
+        col()
+            .gap(3.)
+            .child(
+                row()
+                    .gap(8.)
+                    .center_y()
+                    .child(ui::label("Puzzle diário", 14., k.c.text_base))
+                    .child(ui::label(summary.tag, 12., summary.tag_color)),
+            )
+            .child(muted(summary.detail)),
         shortcut_button("puzzle-daily", summary.action, "2", false, k)
             .disabled(!summary.available)
             .on_press(|s: &mut State| s.puzzles.open_daily()),
-    );
+    )
+    .px(16.);
 
     let progress = t.overview.as_ref().map(|o| &o.progress);
-    let target = t.overview.as_ref().map(|o| o.goal);
-    let goals = GOALS.map(|n| n.to_string());
+    let goals = GOALS.map(|n| format!("{n} por dia"));
+    let current = t.overview.as_ref().map(|o| format!("{} por dia", o.goal));
+    let target = Select::new("puzzle-goal", &goals)
+        .label("Acertos por dia")
+        .width(132.)
+        .current(current.as_deref())
+        .open(t.goal_open)
+        .on_toggle(|s: &mut State| s.puzzles.goal_open = !s.puzzles.goal_open)
+        .on_close(|s: &mut State| s.puzzles.goal_open = false)
+        .on_choose(|s: &mut State, choice, _| {
+            s.puzzles.goal_open = false;
+            if let Some(goal) = GOALS
+                .into_iter()
+                .find(|n| choice.split(' ').next() == Some(&n.to_string()))
+            {
+                s.puzzles.set_goal(goal);
+            }
+        })
+        .build(k, layers);
+    // Footers share one height, so both bars and both cards line up.
+    let foot = |text: String| {
+        row()
+            .h(32.)
+            .gap(8.)
+            .center_y()
+            .child(muted(text).w(0.).grow(1.))
+    };
     let goal_card = ui::group(
-        col()
-            .gap(14.)
-            .child(goal(t, k))
-            .child(
-                col()
-                    .gap(8.)
-                    .child(ui::label("Acertos por dia", 13., k.c.text_muted))
-                    .child(
-                        SegmentedControl::new(
-                            &goals,
-                            target.and_then(|goal| GOALS.iter().position(|&n| n == goal)),
-                        )
-                        .label("Acertos por dia")
-                        .width(None)
-                        .on_pick(|s: &mut State, i, _| s.puzzles.set_goal(GOALS[i]))
-                        .build(&ui::segmented_kit(k))
-                        .key("puzzle-goal"),
-                    ),
-            )
-            .child(muted(progress.map_or_else(String::new, |p| {
+        col().gap(12.).child(goal(t, k)).child(
+            foot(progress.map_or_else(String::new, |p| {
                 if p.days == 0 {
-                    "Resolva um puzzle hoje para começar uma sequência de dias.".into()
+                    "Nenhum dia seguido ainda".into()
                 } else {
-                    format!("Sequência de {} treinando.", days(p.days))
+                    format!("{} seguidos", days(p.days))
                 }
-            }))),
+            }))
+            .child(target),
+        ),
         k,
     );
+    let next = Level::of(t.score.xp);
     let level_card = ui::group(
-        col()
-            .gap(14.)
-            .child(level(t, k))
-            .child(
-                row()
-                    .gap(12.)
-                    .child(metric("XP total", t.score.xp.to_string(), k))
-                    .child(metric("Tentativas", t.score.tries.to_string(), k)),
-            )
-            .child({
-                let level = Level::of(t.score.xp);
-                muted(format!(
-                    "Faltam {} XP para o nível {}.",
-                    level.cost - level.earned,
-                    level.number + 1
-                ))
-            }),
+        col().gap(12.).child(level(t, k)).child(foot(format!(
+            "Faltam {} XP para o nível {}",
+            next.cost - next.earned,
+            next.number + 1
+        ))),
         k,
     );
+    let pair = if narrow {
+        col().gap(12.).child(goal_card).child(level_card)
+    } else {
+        row()
+            .gap(12.)
+            .child(goal_card.w(0.).grow(1.))
+            .child(level_card.w(0.).grow(1.))
+    };
+
     let number = |n: Option<u32>| match n {
         None | Some(0) => "—".into(),
         Some(n) => n.to_string(),
     };
     let rating = |n: Option<i32>| n.map_or("—".into(), |n| n.to_string());
-    let record = |label: &str, value: String| metric(label, value, k).w(0.).min_w(150.);
-    // Empty cells keep the last row on the same columns.
-    let columns = (((width - 16.) / 166.) as usize).clamp(1, 5);
-    let blanks = (0..(columns - 5 % columns) % columns).map(|_| el().w(0.).min_w(150.).grow(1.));
-    let records = ui::section(
-        "Recordes pessoais",
-        row()
-            .flex_wrap()
-            .gap(16.)
-            .child(record(
-                "Maior rating",
-                rating(progress.and_then(|p| p.best_rating)),
-            ))
-            .child(record(
-                "Acertos seguidos",
-                number(progress.map(|p| p.best_streak)),
-            ))
-            .child(record(
-                "Acertos em um dia",
-                number(progress.map(|p| p.best_day)),
-            ))
-            .child(record(
-                "Puzzle mais difícil",
-                rating(progress.and_then(|p| p.hardest)),
-            ))
-            .child(record(
-                "Dias seguidos",
-                number(progress.map(|p| p.best_days)),
-            ))
-            .children(blanks),
-        k,
-    )
-    .key("puzzle-records");
+    let mut records = ui::rows();
+    for (label, value) in [
+        ("Maior rating", rating(progress.and_then(|p| p.best_rating))),
+        (
+            "Puzzle mais difícil",
+            rating(progress.and_then(|p| p.hardest)),
+        ),
+        ("Acertos seguidos", number(progress.map(|p| p.best_streak))),
+        ("Acertos em um dia", number(progress.map(|p| p.best_day))),
+        ("Dias seguidos", number(progress.map(|p| p.best_days))),
+        ("Tentativas", t.score.tries.to_string()),
+        ("XP total", t.score.xp.to_string()),
+    ] {
+        records = records.child(
+            ui::line(
+                row()
+                    .center_y()
+                    .child(ui::label(label, 14., k.c.text_muted))
+                    .child(el().grow(1.))
+                    .child(ui::mono(value, 14., k.c.text_base)),
+                false,
+                k,
+            )
+            .key(format!("record-{label}")),
+        );
+    }
+    let records = col()
+        .gap(6.)
+        .child(ui::section_title("Recordes e totais", k))
+        .child(records)
+        .key("puzzle-records");
     let mut content = col()
         .gap(ui::PAGE_GAP)
-        .child(ui::page_header("Puzzles", None, Some(actions), k))
-        .child(pair(adaptive, daily).key("puzzle-modes"))
-        .child(pair(level_card, goal_card).key("puzzle-progress"))
+        .child(adaptive.key("puzzle-modes"))
+        .child(daily.key("puzzle-today"))
+        .child(pair.key("puzzle-progress"))
         .child(records);
     if !t.status.is_empty() {
         content = content.child(muted(t.status.clone()).role("status").key("puzzle-status"));
     }
-    ui::page("puzzles-home", content, layout.padding(), ui::PAGE_WIDTH)
+    ui::screen(
+        ui::bar("Puzzles", Some(actions), k),
+        ui::page("puzzles-home", content, layout.padding(), ui::COLUMN),
+    )
 }
 
 fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El {
@@ -369,15 +395,14 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
     let r = &t.round;
     let width = (layout.width - 2. * layout.padding()).min(1160.);
     let stacked = width < 640.;
-    let mut content = col().gap(16.).child(ui::page_header(
+    let bar = inner_bar(
         match t.mode {
             Mode::Adaptive => "Treino adaptativo",
             Mode::Daily => "Puzzle diário",
         },
-        None,
-        Some(back_button(k)),
         k,
-    ));
+    );
+    let mut content = col().gap(16.);
     let muted = |text: String| ui::label(text, 14., k.c.text_muted).wrap();
     if let Some(error) = &t.fetch_error {
         content = content.child(
@@ -726,16 +751,15 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
     if !t.status.is_empty() {
         content = content.child(muted(t.status.clone()).key("puzzle-status"));
     }
-    ui::page("puzzles-page", content, layout.padding(), 1160.)
+    ui::screen(
+        bar,
+        ui::page("puzzles-page", content, layout.padding(), 1160.),
+    )
 }
 
 fn library(s: &State, k: &Kit, layout: Layout) -> El {
     let t = &s.puzzles;
     let muted = |text: String| ui::label(text, 14., k.c.text_muted).wrap();
-    let body =
-        col()
-            .gap(ui::PAGE_GAP)
-            .child(ui::page_header("Biblioteca", None, Some(back_button(k)), k));
     let mut library = col()
         .gap(12.)
         .child(ui::label("Biblioteca do Lichess", 18., k.c.text_base));
@@ -776,11 +800,14 @@ fn library(s: &State, k: &Kit, layout: Layout) -> El {
                     .on_press(|s: &mut State| s.puzzles.update(true)),
             )
     };
-    ui::page(
-        "puzzles-page",
-        body.child(ui::group(library.child(actions), k)),
-        layout.padding(),
-        ui::PAGE_WIDTH,
+    ui::screen(
+        inner_bar("Biblioteca", k),
+        ui::page(
+            "puzzles-page",
+            ui::group(library.child(actions), k),
+            layout.padding(),
+            ui::COLUMN,
+        ),
     )
 }
 
@@ -844,11 +871,7 @@ fn theme(tag: &str) -> Option<&'static str> {
 fn history(s: &State, k: &Kit, layout: Layout) -> El {
     use engineroom_backend::puzzles::PAGE_SIZE;
     let t = &s.puzzles;
-    let back = back_button(k);
-    let mut body =
-        col()
-            .gap(ui::PAGE_GAP)
-            .child(ui::page_header("Tentativas", None, Some(back), k));
+    let mut body = col().gap(ui::PAGE_GAP);
     if let Some(error) = &t.history_error {
         body = body.child(ui::error_callout(error, k));
     } else if t.loading_history() {
@@ -867,7 +890,7 @@ fn history(s: &State, k: &Kit, layout: Layout) -> El {
             k,
         ));
     } else {
-        let mut list = ui::list(k);
+        let mut list = ui::rows();
         for (i, a) in t.history.iter().take(PAGE_SIZE).enumerate() {
             let color = match a.outcome.as_str() {
                 "Acerto" => k.c.success.fg,
@@ -884,30 +907,26 @@ fn history(s: &State, k: &Kit, layout: Layout) -> El {
                 detail.push_str(&format!(" · +{} XP", a.xp));
             }
             list = list.child(
-                ui::list_row(row(), false, k)
-                    .key(format!("attempt-{i}"))
-                    .px(12.)
-                    .py(8.)
-                    .center_y()
-                    .gap(12.)
-                    .child(
-                        col()
-                            .grow(1.)
-                            .min_w(0.)
-                            .gap(3.)
-                            .child(ui::label(&a.outcome, 15., color))
-                            .child(ui::label(detail, 13., k.c.text_muted).wrap()),
-                    )
-                    .child(
-                        col()
-                            .items_end()
-                            .gap(3.)
-                            .child(
-                                ui::mono(signed(a.delta), 16., k.c.text_base)
-                                    .label(format!("{} de rating", signed(a.delta))),
-                            )
-                            .child(ui::label(&a.date, 12., k.c.text_muted)),
-                    ),
+                ui::line(
+                    row()
+                        .center_y()
+                        .gap(12.)
+                        .child(ui::label(&a.outcome, 14., color).w(76.))
+                        .child(
+                            col()
+                                .w(0.)
+                                .grow(1.)
+                                .child(ui::label(detail, 13., k.c.text_muted).truncate()),
+                        )
+                        .child(
+                            ui::mono(signed(a.delta), 14., k.c.text_base)
+                                .label(format!("{} de rating", signed(a.delta))),
+                        )
+                        .child(ui::label(&a.date, 12., k.c.text_muted)),
+                    false,
+                    k,
+                )
+                .key(format!("attempt-{i}")),
             );
         }
         body = body.child(list);
@@ -930,5 +949,8 @@ fn history(s: &State, k: &Kit, layout: Layout) -> El {
                 ),
         );
     }
-    ui::page("puzzle-attempts", body, layout.padding(), ui::PAGE_WIDTH)
+    ui::screen(
+        inner_bar("Tentativas", k),
+        ui::page("puzzle-attempts", body, layout.padding(), ui::COLUMN),
+    )
 }

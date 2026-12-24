@@ -36,8 +36,8 @@ use engineroom_backend::review::types::{LiveRequest, LiveSettings, ReviewConfig,
 use std::sync::{atomic::Ordering, mpsc};
 
 pub use engineroom_backend::runtime::{
-    BackendError, BackendEvent, Command, DataEvent, Lifecycle as BridgeLifecycle, LifecycleOrigin,
-    Query,
+    BackendError, BackendEvent, Command, DataEvent, GameList, Lifecycle as BridgeLifecycle,
+    LifecycleOrigin, ListScope, Query,
 };
 
 pub struct Bridge {

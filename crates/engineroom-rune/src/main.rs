@@ -60,12 +60,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let frame = FrameAnalysis::new(s);
     let content = match s.page {
         Page::Play => components::play::view(s, k, layout, &mut layers, &frame),
-        Page::Puzzles => components::puzzles::view(s, k, layout, &frame),
-        Page::Start => components::start::view(s, k, layout),
-        Page::Home => components::home::view(s, k, layout),
-        Page::Configure => components::home::configure(s, k, layout),
+        Page::Puzzles => components::puzzles::view(s, k, layout, &mut layers, &frame),
+        Page::Start => components::start::view(s, k, layout, &mut layers),
+        Page::Home => components::home::view(s, k, layout, &mut layers),
+        Page::Configure => components::home::configure(s, k, layout, &mut layers),
         Page::Review => components::review::view(s, k, layout, &mut layers, &frame),
-        Page::History => components::history::view(s, k, layout),
+        Page::History => components::history::view(s, k, layout, &mut layers),
         Page::Settings => components::settings::view(s, k, layout, &mut layers),
     };
     let content = if let Some(error) = &s.startup.error {
@@ -86,19 +86,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         && s.review_sidebar.is_open()
         && !layout.stacked_review()
         && !(s.training_active() && s.training.is_full_page()))
-    .then(|| {
-        components::review::docked_sidebar(
-            s,
-            k,
-            layout,
-            if cfg!(target_os = "macos") && cx.titlebar_inset() > 0.0 {
-                40.0
-            } else {
-                8.0
-            },
-            &frame,
-        )
-    });
+    .then(|| components::review::docked_sidebar(s, k, layout, &frame));
+    components::palette::view(s, k, &mut layers);
     rune_kit::root(
         components::shell::view(
             s,
@@ -112,7 +101,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         layers,
     )
     .on_drop_files(|s: &mut State, files, _| {
-        if s.page == Page::Home && s.import.source == ImportSource::File {
+        if matches!(s.page, Page::Home | Page::Start) {
             s.import.file.drag_over = false;
             s.drop_pgn_files(files);
         }
@@ -121,6 +110,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if !matches!(s.page, Page::Review | Page::Play | Page::Puzzles)
         || (s.page == Page::Play && s.play.game().is_none())
+        || s.palette.open
         || s.review.dialog_open()
         || s.sessions.folder_editor.is_some()
         || s.sessions.drag.is_some()
@@ -488,13 +478,12 @@ fn spec() -> AppSpec<State> {
                     fixtures::file_session(s, key, color);
                 }
             }),
-            ("home-file", |s| s.import.source = ImportSource::File),
-            ("home-chesscom", |s| {
-                s.import.source = ImportSource::ChessCom
-            }),
+            ("home-empty", |s| s.import.pgn.replace_text("")),
+            ("home-chesscom", |s| s.import.pgn.replace_text("jogador")),
             ("home-chesscom-results", |s| {
                 use engineroom_backend::imports::{Player, RemoteGame};
                 s.import.source = ImportSource::ChessCom;
+                s.import.pgn.replace_text("jogador");
                 s.import.chess.username.replace_text("jogador");
                 s.import.chess.games = (1..=20)
                     .map(|i| RemoteGame {
@@ -517,7 +506,8 @@ fn spec() -> AppSpec<State> {
             }),
             ("home-valid", |s| s.load_fixture()),
             ("home-invalid", |s| {
-                s.import.pgn.replace_text("1. e4 e5 2. Invalid")
+                s.import.pgn.replace_text("1. e4 e5 2. Invalid");
+                s.confirm_study();
             }),
             ("home-light", |s| {
                 s.preferences.appearance = Appearance::Light
@@ -802,6 +792,7 @@ fn spec() -> AppSpec<State> {
             }),
             ("home-search-error", |s| {
                 s.import.source = ImportSource::ChessCom;
+                s.import.pgn.replace_text("jogador");
                 s.import.chess.username.replace_text("jogador");
                 s.import.chess.searched = true;
                 s.import.error = Some("Não foi possível buscar partidas.".into());
@@ -817,6 +808,7 @@ fn spec() -> AppSpec<State> {
             ("history-no-results", |s| {
                 s.page = Page::History;
                 s.history.filter.replace_text("sem resultados");
+                s.history.shown = Some(s.history.query());
             }),
             ("history-delete-pending", |s| {
                 s.page = Page::History;
@@ -854,7 +846,7 @@ fn spec() -> AppSpec<State> {
             ("history", |s| s.page = Page::History),
             ("history-list", |s| {
                 s.page = Page::History;
-                s.history.items = fixtures::saved_reviews();
+                s.history.items = fixtures::saved_reviews().into();
                 s.history.total = 3;
             }),
             ("history-search-delete", |s| {
@@ -914,6 +906,35 @@ fn spec() -> AppSpec<State> {
             ("settings-analysis", |s| {
                 s.open_settings();
                 s.section = SettingsSection::Analysis;
+            }),
+            ("palette", |s| {
+                fixtures::start_scene(s, fixtures::play_scene(2));
+                s.open_palette();
+            }),
+            ("palette-results", |s| {
+                fixtures::start_scene(s, fixtures::workspace_scene());
+                s.open_palette();
+                s.palette.query.replace_text("jo");
+                s.palette_edited();
+                s.palette.results = fixtures::saved_reviews();
+            }),
+            ("palette-loading", |s| {
+                s.open_palette();
+                s.palette.query.replace_text("silva");
+                s.palette_edited();
+                s.palette.loading = true;
+            }),
+            ("palette-none", |s| {
+                s.open_palette();
+                s.palette.query.replace_text("nada parecido");
+                s.palette_edited();
+            }),
+            ("palette-error", |s| {
+                s.preferences.appearance = Appearance::Light;
+                s.open_palette();
+                s.palette.query.replace_text("hist");
+                s.palette_edited();
+                s.palette.error = Some("Banco de dados ocupado.".into());
             }),
             ("settings-storage", |s| {
                 s.open_settings();
@@ -1005,11 +1026,35 @@ fn spec() -> AppSpec<State> {
             if s.startup.enabled() && !s.startup.loaded {
                 return false;
             }
+            if key.is_command('k') && !key.mods.shift && !key.mods.alt {
+                if s.palette.open {
+                    s.palette.close();
+                } else if !tx.key_repeat() {
+                    s.open_palette();
+                }
+                return true;
+            }
+            if s.palette.open {
+                return false;
+            }
             if s.page == Page::History
                 && s.history.confirm_delete.is_some()
                 && matches!(key.key, rune::Key::Escape)
             {
                 components::history::cancel_delete(s, tx);
+                return true;
+            }
+            // Settings is a detour: Escape goes back to where it started.
+            if s.page == Page::Settings
+                && matches!(key.key, rune::Key::Escape)
+                && !s.review.select_open
+                && s.can_open_palette()
+            {
+                if s.storage.confirm_clear_history {
+                    s.cancel_clear_history();
+                } else {
+                    s.navigate(s.previous_page);
+                }
                 return true;
             }
             if mode_key(s, key, tx) {

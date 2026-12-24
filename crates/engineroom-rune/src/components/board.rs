@@ -500,13 +500,14 @@ pub fn player(
     rating: &Option<String>,
     k: &Kit,
     size: f32,
-    compact: bool,
 ) -> El {
-    player_with(name, side, image, rating, None, k, size, compact)
+    player_with(name, side, image, rating, None, k, size)
 }
 
+/// Height of the row naming a player beside the board.
+const PLAYER_ROW: f32 = 32.0;
+
 /// [`player`] with the accuracy of an analyzed game beside the side's name.
-#[allow(clippy::too_many_arguments)]
 pub fn player_with(
     name: &str,
     side: &str,
@@ -515,9 +516,8 @@ pub fn player_with(
     accuracy: Option<f64>,
     k: &Kit,
     size: f32,
-    compact: bool,
 ) -> El {
-    let avatar_size = if compact { 32.0 } else { 40.0 };
+    let avatar_size = PLAYER_ROW;
     let fallback = name
         .chars()
         .next()

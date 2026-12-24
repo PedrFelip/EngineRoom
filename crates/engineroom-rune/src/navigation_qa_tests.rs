@@ -28,6 +28,16 @@ fn tap(rt: &mut Runtime<State>, key: &str) {
     }
 }
 
+fn leave_settings(rt: &mut Runtime<State>) {
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Default::default(),
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
 #[test]
 fn settings_round_trip_preserves_review_and_import_draft() {
     let mut rt = runtime();
@@ -37,7 +47,7 @@ fn settings_round_trip_preserves_review_and_import_draft() {
     tap(&mut rt, "move-16");
     tap(&mut rt, "settings-nav");
     assert_eq!(rt.state.page, Page::Settings);
-    tap(&mut rt, "settings-close");
+    leave_settings(&mut rt);
     assert_eq!(rt.state.page, Page::Review);
     assert_eq!(rt.state.ply(), 16);
     tap(&mut rt, "home-nav");
@@ -54,7 +64,7 @@ fn closing_review_while_settings_is_open_returns_home_with_draft() {
     rt.state.close_review(1);
     rt.invalidate();
     rt.frame(0.0);
-    tap(&mut rt, "settings-close");
+    leave_settings(&mut rt);
     assert_eq!(rt.state.page, Page::Home);
     assert_eq!(rt.state.import.pgn.text, draft);
     assert!(rt.state.workspace.reviews.is_empty());
@@ -160,7 +170,6 @@ fn delayed_file_read_does_not_override_navigation_or_new_draft() {
     std::fs::write(&path, "1. e4 e5 *").expect("write test PGN");
     let mut state = State::fixture();
     state.bridge = Some(bridge);
-    state.select_import_source(ImportSource::File);
     state.drop_pgn_files(std::slice::from_ref(&path));
     assert!(state.import.file.loading);
     state.navigate(Page::Settings);
@@ -175,4 +184,91 @@ fn delayed_file_read_does_not_override_navigation_or_new_draft() {
         (Page::Settings, "1. d4 d5 *"),
         "late import must preserve both the current screen and the newer draft"
     );
+}
+
+fn command(letter: char) -> KeyEvent {
+    KeyEvent {
+        key: Key::Command(letter),
+        mods: rune::Mods {
+            cmd: true,
+            ..Default::default()
+        },
+    }
+}
+
+fn press(rt: &mut Runtime<State>, key: KeyEvent) {
+    rt.key(key.clone());
+    rt.key_up(key);
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn plain(key: Key) -> KeyEvent {
+    KeyEvent {
+        key,
+        mods: Default::default(),
+    }
+}
+
+fn focused(rt: &Runtime<State>) -> Option<String> {
+    rt.elements()
+        .iter()
+        .find(|e| e.focused)
+        .and_then(|e| e.key.clone())
+}
+
+#[test]
+fn quick_search_is_driven_by_the_keyboard_and_returns_focus() {
+    let mut rt = runtime();
+    tap(&mut rt, "session-1");
+    tap(&mut rt, "next");
+    let (ply, before) = (rt.state.ply(), focused(&rt));
+    press(&mut rt, command('k'));
+    assert!(rt.state.palette.open);
+    // The search owns the keyboard: the review neither moves nor flips.
+    press(&mut rt, plain(Key::Text("f".into())));
+    press(&mut rt, plain(Key::End));
+    assert_eq!(rt.state.palette.query.text, "f");
+    assert_eq!((rt.state.ply(), rt.state.flipped()), (ply, false));
+    press(&mut rt, plain(Key::Escape));
+    assert!(!rt.state.palette.open);
+    assert_eq!(rt.state.page, Page::Review);
+    assert_eq!(focused(&rt), before);
+
+    press(&mut rt, command('k'));
+    press(&mut rt, command('k'));
+    assert!(!rt.state.palette.open, "the same keys close it");
+
+    press(&mut rt, command('k'));
+    for letter in "configurac".chars() {
+        press(&mut rt, plain(Key::Text(letter.to_string())));
+    }
+    press(&mut rt, plain(Key::Down));
+    press(&mut rt, plain(Key::Down));
+    press(&mut rt, plain(Key::Enter));
+    assert_eq!(rt.state.page, Page::Settings);
+    assert_eq!(rt.state.section, SettingsSection::Shortcuts);
+    assert!(rt.presented("settings-shortcuts").is_some());
+}
+
+#[test]
+fn quick_search_waits_for_an_open_dialog() {
+    let mut rt = runtime();
+    tap(&mut rt, "session-1");
+    tap(&mut rt, "export-annotated-pgn");
+    press(&mut rt, command('k'));
+    assert!(!rt.state.palette.open);
+    assert!(rt.state.review.export_open);
+}
+
+#[test]
+fn the_daily_goal_is_chosen_from_its_menu() {
+    let mut rt = runtime();
+    rt.state.navigate(Page::Puzzles);
+    rt.invalidate();
+    tap(&mut rt, "puzzle-goal-trigger");
+    assert!(rt.state.puzzles.goal_open);
+    tap(&mut rt, "option2");
+    assert!(!rt.state.puzzles.goal_open);
 }

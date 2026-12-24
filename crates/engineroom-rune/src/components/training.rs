@@ -65,15 +65,15 @@ fn panel_toggle(s: &State, k: &Kit) -> El {
 ///
 /// Uses the same width and resize grip as Analysis, with training-prefixed keys,
 /// so both modes share one resizable right slot and its open state.
-pub fn docked_sidebar(s: &State, k: &Kit, top_inset: f32) -> El {
+pub fn docked_sidebar(s: &State, k: &Kit) -> El {
     review::docked_pane(
         s,
+        k,
         "training-sidebar-pane",
         "training-sidebar-grip",
         "Redimensionar painel de treino",
         "training-focus-board",
         docked_inspector(s, k),
-        top_inset,
     )
 }
 
@@ -243,8 +243,7 @@ fn board_area(s: &State, k: &Kit, size: f32, compact: bool, frame: &FrameAnalysi
             s.avatar(if flipped { 0 } else { 1 }),
             &game.ratings[if flipped { 0 } else { 1 }],
             k,
-            size + 24.0,
-            compact,
+            size,
         ))
         .child(board::view(s, k, size, frame))
         .child(board::player(
@@ -253,8 +252,7 @@ fn board_area(s: &State, k: &Kit, size: f32, compact: bool, frame: &FrameAnalysi
             s.avatar(if flipped { 1 } else { 0 }),
             &game.ratings[if flipped { 1 } else { 0 }],
             k,
-            size + 24.0,
-            compact,
+            size,
         ))
         .child(
             row()
@@ -740,7 +738,7 @@ fn controls(s: &State, k: &Kit, stacked: bool) -> El {
                     .gap(8.0)
                     .flex_wrap()
                     .sticky_bottom(0.0)
-                    .fill(k.c.bg_deep)
+                    .fill(k.c.page)
                     .px(8.0)
                     .py(4.0),
                 |row_, action| row_.child(action_button(action, k, true)),
@@ -796,7 +794,6 @@ fn panel(s: &State, k: &Kit, stacked: bool) -> El {
         "training-panel",
         "Desafio de treino",
         "training-focus-board",
-        k,
     )
     .child(panel_body(s, k, stacked))
     .child(el().grow(1.0).min_h(0.0))
@@ -809,7 +806,6 @@ fn docked_inspector(s: &State, k: &Kit) -> El {
         "training-panel",
         "Desafio de treino",
         "training-focus-board",
-        k,
     )
     .child(
         row()
@@ -989,57 +985,42 @@ pub fn view(
     // Wide and open means the panel is docked in the shell's trailing slot;
     // the page header then needs no toggle because the pane carries its own.
     let docked = s.review_sidebar.is_open() && !layout.stacked_review();
-    let header = row()
-        .key("training-header")
-        .min_h(layout.header_height())
-        .px(16.0)
+    let actions = row()
+        .key("header-actions")
         .gap(8.0)
         .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    ui::label(
-                        format!("{} × {}", s.game().white, s.game().black),
-                        18.0,
-                        k.c.text_base,
-                    )
-                    .truncate()
-                    .w_full(),
-                )
-                .child(
-                    ui::label(header_status(s, docked), 13.0, k.c.text_base)
-                        .key("training-header-status")
-                        .role("status")
-                        .truncate()
-                        .w_full(),
-                ),
-        )
         .children((!docked && !s.training.is_full_page()).then(|| panel_toggle(s, k)))
-        .child(labelled("training-exit", "Sair do treino", k).on_press(State::exit_training));
+        .child(
+            labelled_size("training-exit", "Sair do treino", k, ControlSize::Large)
+                .on_press(State::exit_training),
+        );
+    let header = ui::bar_with(
+        review::players_title(
+            s,
+            ui::label(header_status(s, docked), 12.0, k.c.text_muted)
+                .key("training-header-status")
+                .role("status"),
+            true,
+            k,
+        ),
+        Some(actions),
+    )
+    .key("training-header");
     if s.training.is_full_page() {
         let body = if s.training.phase == Phase::Gate {
             col().padding(16.0).child(gate(s, k))
         } else {
             summary(s, k, layout.stacked_review())
         };
-        return col()
-            .grow(1.0)
-            .min_h(0.0)
-            .w_full()
-            .child(header)
-            .child(ui::rule(k))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    })
-                    .child(body),
-            );
+        return col().grow(1.0).min_h(0.0).w_full().child(header).child(
+            col()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(body),
+        );
     }
     // Kept identical across hide/reopen so the board and its animation overlay
     // never change geometry, and square input keeps mapping to the same cells.
@@ -1072,6 +1053,5 @@ pub fn view(
         .min_h(0.0)
         .w_full()
         .child(header)
-        .child(ui::rule(k))
         .child(body)
 }

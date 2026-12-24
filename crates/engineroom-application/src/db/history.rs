@@ -32,6 +32,18 @@ pub struct GameCursor {
     pub id: i64,
 }
 
+/// Which saved games a listing returns; the default returns all of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GameFilter {
+    /// Words that must all appear in the players' names, in any order and
+    /// without regard to case or accents.
+    pub text: String,
+    /// Exact result, such as `1-0`.
+    pub result: Option<String>,
+    /// Oldest creation time, as stored (`YYYY-MM-DD HH:MM:SS`, UTC).
+    pub since: Option<String>,
+}
+
 /// Página leve do histórico, sem PGN ou revisão completa.
 #[derive(Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,7 +68,13 @@ pub struct StorageStats {
 
 /// Read and mutate the saved games shown in the desktop history.
 pub trait GameHistory: Send + Sync {
-    fn list_games(&self, limit: usize, cursor: Option<GameCursor>) -> Task<'_, Result<GamePage>>;
+    /// One page of the games `filter` accepts, newest first, with their total.
+    fn list_games(
+        &self,
+        limit: usize,
+        cursor: Option<GameCursor>,
+        filter: GameFilter,
+    ) -> Task<'_, Result<GamePage>>;
     fn review_config(&self, id: i64) -> Task<'_, Result<Option<ReviewConfig>>>;
     fn delete_game(&self, id: i64) -> Task<'_, Result<()>>;
     fn clear_games(&self) -> Task<'_, Result<()>>;

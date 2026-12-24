@@ -228,7 +228,12 @@ async fn save_and_reopen(config: &ReviewConfig) -> ReviewConfig {
         .collect();
     let review = core::build(&game, &raw).unwrap();
     repo.save(config, &review).await.unwrap();
-    let id = repo.list_games(10, None).await.unwrap().games[0].id;
+    let id = repo
+        .list_games(10, None, Default::default())
+        .await
+        .unwrap()
+        .games[0]
+        .id;
     repo.review_config(id).await.unwrap().unwrap()
 }
 
@@ -450,7 +455,10 @@ async fn library_port_reports_file_size_and_propagates_open_failures() {
     let path = dir.path().join("library.db");
     let repo = SqliteRepository::new(path.clone());
     let library: &dyn Library = &repo;
-    let page = library.list_games(10, None).await.unwrap();
+    let page = library
+        .list_games(10, None, Default::default())
+        .await
+        .unwrap();
     assert_eq!(page.total, 0);
     assert!(library.review_config(1).await.unwrap().is_none());
     let stats = library.storage_stats().await.unwrap();
@@ -465,6 +473,11 @@ async fn library_port_reports_file_size_and_propagates_open_failures() {
 
     let invalid = SqliteRepository::new(dir.path().to_owned());
     let library: &dyn Library = &invalid;
-    assert!(library.list_games(10, None).await.is_err());
+    assert!(
+        library
+            .list_games(10, None, Default::default())
+            .await
+            .is_err()
+    );
     assert!(library.storage_stats().await.is_err());
 }

@@ -11,6 +11,8 @@ pub mod imports;
 /// Puzzle domain: positions, score, progress and the store port.
 pub use engineroom_application::puzzles;
 pub mod review;
+/// Case- and accent-insensitive matching, shared with the interface.
+pub use engineroom_application::text_search;
 pub mod runtime;
 pub mod play {
     pub use engineroom_application::play::{AidPosition, MAX_ELO, MIN_ELO, Opponent};

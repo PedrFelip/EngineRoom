@@ -7,7 +7,7 @@ paths = [ARTIFACTS / f"{scene}-{size}.json"
          for size in ("720x560", "900x700", "1024x768", "1440x1080")
          for scene in ("start", "start-review", "start-empty", "start-puzzles-failed", "review-export-custom", "home", "review", "puzzles", "puzzles-home", "settings", "settings-analysis", "manual")]
 paths += [ARTIFACTS / f"{name}.json" for name in (
-    "settings-light-720x560", "review-narrow-scrolled", "settings-narrow-scrolled",
+    "home-chesscom-results-720x560", "history-list-720x560", "palette-results-720x560", "settings-light-720x560", "review-narrow-scrolled", "settings-narrow-scrolled",
     "review-collapsed-720x560", "settings-sidebar-wide-720x560")]
 
 def descendants(node):
@@ -43,7 +43,7 @@ for path in paths:
         assert y >= 0 and y + h <= height, (path.name, "export reachable without scrolling")
     elif path.stem.startswith("puzzles-home-"):
         assert "chessboard" not in keyed
-        for key in ("puzzle-adaptive", "puzzle-daily", "puzzle-goal", "puzzle-library", "puzzle-history", "puzzle-records"):
+        for key in ("puzzle-adaptive", "puzzle-daily", "puzzle-goal-trigger", "puzzle-library", "puzzle-history", "puzzle-records"):
             assert key in keyed, (path.name, key)
         x, y, w, h = keyed["puzzle-adaptive"]["rect"]
         assert y + h <= height, (path.name, "adaptive training visible without scrolling")

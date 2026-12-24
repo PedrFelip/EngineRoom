@@ -175,7 +175,7 @@ pub fn card(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
     }
     let fill = verdict
         .class
-        .map_or(k.c.layer_01, |class| class.color().alpha(0.13));
+        .map_or(rune::Color::TRANSPARENT, |class| class.color().alpha(0.13));
     col()
         .key(if verdict.class.is_some() {
             "move-feedback"
@@ -184,7 +184,8 @@ pub fn card(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
         })
         .w_full()
         .gap(10.0)
-        .padding(12.0)
+        .px(if verdict.class.is_some() { 12.0 } else { 4.0 })
+        .py(12.0)
         .radius(k.radius.lg)
         .fill(fill)
         .child(

@@ -43,6 +43,7 @@ impl State {
             self.update_match_board(BoardIntent::Select(None));
         }
         self.invalidate_history_load();
+        self.history.leave();
         plan
     }
 
@@ -50,6 +51,9 @@ impl State {
     pub(super) fn finish_transition(&mut self, plan: Transition) {
         if plan.refresh_history {
             self.refresh_history();
+        }
+        if plan.refresh_recent {
+            self.refresh_recent();
         }
         if plan.blur_review_focus {
             // The control that opened the review unmounts with its page;

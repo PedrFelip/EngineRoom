@@ -159,6 +159,8 @@ pub struct Training {
     /// The round of the other mode.
     parked: Round,
     pub overview: Option<Overview>,
+    /// The daily goal's menu.
+    pub goal_open: bool,
     reading_overview: bool,
     /// Something changed after the overview was requested.
     stale: bool,

@@ -7,8 +7,8 @@ use crate::{
 };
 use rune::{Color, Cursor, Drag, El, GrowthSpec, Icon, Phase, ScrollSpec, col, el, row};
 use rune_kit::{
-    Button, ButtonVariant, Callout, ControlSize, Dialog, IconButton, IconButtonVariant, Kit,
-    Progress, SegmentedControl,
+    Button, ButtonVariant, Callout, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Menu,
+    MenuItem, Progress, SegmentedControl,
 };
 use shakmaty::Position;
 use std::{borrow::Cow, rc::Rc};
@@ -41,7 +41,7 @@ pub(super) fn panel_toggle(s: &State, k: &Kit) -> El {
             &SIDEBAR_EXPAND
         })
         .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::ExtraLarge)
+        .control_size(ControlSize::Large)
         .label(if s.review_sidebar.is_open() {
             "Ocultar painéis da revisão"
         } else {
@@ -63,38 +63,32 @@ pub(super) fn panel_toggle(s: &State, k: &Kit) -> El {
 
 /// Right-docked pane: Play's inspector, the training or preview panel while
 /// one of those modes is open, otherwise the review inspector.
-pub fn docked_sidebar(
-    s: &State,
-    k: &Kit,
-    layout: Layout,
-    top_inset: f32,
-    frame: &FrameAnalysis<'_>,
-) -> El {
+pub fn docked_sidebar(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El {
     if s.page == Page::Play {
         return docked_pane(
             s,
+            k,
             "review-sidebar-pane",
             "review-sidebar-grip",
             "Redimensionar painéis da revisão",
             "focus-board",
-            super::play::inspector(s, k),
-            top_inset,
+            super::play::inspector(s, k, true),
         );
     }
     if s.training_active() {
-        return super::training::docked_sidebar(s, k, top_inset);
+        return super::training::docked_sidebar(s, k);
     }
     if s.preview_open() {
-        return super::preview::docked_sidebar(s, k, top_inset);
+        return super::preview::docked_sidebar(s, k);
     }
     docked_pane(
         s,
+        k,
         "review-sidebar-pane",
         "review-sidebar-grip",
         "Redimensionar painéis da revisão",
         "focus-board",
         inspector(s, k, false, layout, frame),
-        top_inset,
     )
 }
 
@@ -103,23 +97,24 @@ pub fn docked_sidebar(
 /// resizable right slot.
 pub(crate) fn docked_pane(
     s: &State,
+    k: &Kit,
     pane_key: &str,
     grip_key: &str,
     grip_label: &str,
     focus_return: &str,
     content: El,
-    top_inset: f32,
 ) -> El {
     row()
         .key(pane_key)
         .w(s.review_sidebar.width() + 10.0)
         .h_full()
-        .child(resize_grip(s, grip_key, grip_label, focus_return))
-        .child(content.w(s.review_sidebar.width()).h_full().pt(top_inset))
+        .child(resize_grip(s, k, grip_key, grip_label, focus_return))
+        .child(content.w(s.review_sidebar.width()).h_full())
 }
 
-fn resize_grip(s: &State, key: &str, label: &str, focus_return: &str) -> El {
-    el().key(key)
+fn resize_grip(s: &State, k: &Kit, key: &str, label: &str, focus_return: &str) -> El {
+    col()
+        .key(key)
         .focus_return(focus_return)
         .role("separator")
         .label(label)
@@ -132,7 +127,10 @@ fn resize_grip(s: &State, key: &str, label: &str, focus_return: &str) -> El {
         .w(10.0)
         .h_full()
         .cursor(Cursor::ResizeColumn)
+        .items_center()
         .fill(Color::TRANSPARENT)
+        // The only edge between the page and its panel.
+        .child(el().w(1.0).h_full().fill(k.c.border_weak).inert())
         .help("Arraste ou use as setas para ajustar. Duplo clique restaura a largura.")
         .on_drag(|s: &mut State, d: &mut Drag, tx| match d.phase {
             Phase::Down => d.data = s.review_sidebar.width(),
@@ -155,16 +153,17 @@ fn resize_grip(s: &State, key: &str, label: &str, focus_return: &str) -> El {
 
 /// Shared surface for a docked inspector panel. Concrete panels provide
 /// their own key, label and focus-return target, then append content.
-pub(crate) fn inspector_surface(key: &str, label: &str, focus_return: &str, k: &Kit) -> El {
+pub(crate) fn inspector_surface(key: &str, label: &str, focus_return: &str) -> El {
     col()
         .key(key)
         .role("region")
         .label(label)
         .focus_return(focus_return)
         .min_h(0.0)
-        .padding(16.0)
+        .px(16.0)
+        .pt(4.0)
+        .pb(12.0)
         .gap(12.0)
-        .fill(k.c.bg_deep)
 }
 
 macro_rules! octicon {
@@ -201,6 +200,50 @@ octicon!(
     "../../../../assets/arrow-switch-16.svg",
     "arrow-switch"
 );
+
+pub(super) fn flip_button(s: &State, k: &Kit) -> El {
+    ui::icon_feedback(
+        IconButton::new(&FLIP)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Large)
+            .label("Virar tabuleiro")
+            .help("Virar tabuleiro")
+            .shortcut("F")
+            .on_press(|s: &mut State| s.flip_board())
+            .build(k),
+        k,
+    )
+    .key("flip")
+    .checked(s.flipped())
+    .size(32.0, 32.0)
+}
+
+/// The bar's lead over a board: who plays, then the quieter detail. A short
+/// bar cuts the detail first, or the names when the detail is `news`.
+pub(super) fn players_title(s: &State, detail: El, news: bool, k: &Kit) -> El {
+    let game = s.displayed_game();
+    let detail = if news {
+        row().child(detail)
+    } else {
+        col().grow(1.0).w(0.0).child(detail.truncate())
+    };
+    row()
+        .key("players-title")
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .center_y()
+        .child(
+            rune::text(format!("{} × {}", game.white, game.black))
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .truncate()
+                .min_w(0.0)
+                .shrink()
+                .key("bar-title"),
+        )
+        .child(detail.key("bar-detail"))
+}
 
 pub(super) fn playback(s: &State, k: &Kit) -> El {
     let (position, total) = if s.page == Page::Play {
@@ -305,22 +348,6 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                     State::last,
                 )),
         )
-        .child(
-            ui::icon_feedback(
-                IconButton::new(&FLIP)
-                    .variant(IconButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Large)
-                    .label("Girar tabuleiro")
-                    .help("Girar tabuleiro")
-                    .shortcut("F")
-                    .on_press(|s: &mut State| s.flip_board())
-                    .build(k),
-                k,
-            )
-            .key("flip")
-            .checked(s.flipped())
-            .size(32.0, 32.0),
-        )
         .children(s.active_variation().map(|_| {
             ui::icon_feedback(
                 IconButton::new(&super::icons::RETURN)
@@ -377,8 +404,8 @@ pub(super) fn workspace(
     k: &Kit,
     size: f32,
     compact: bool,
-    // The review panel is out of sight: say what the move was under the board.
-    verdict: bool,
+    // The panel is out of sight: what it says about the move goes under the board.
+    alone: bool,
     frame: &FrameAnalysis<'_>,
 ) -> El {
     let accuracy = |white: bool| {
@@ -429,7 +456,6 @@ pub(super) fn workspace(
             accuracy(s.flipped()),
             k,
             row_width,
-            compact,
         ))
         .child(
             col()
@@ -456,10 +482,9 @@ pub(super) fn workspace(
             accuracy(!s.flipped()),
             k,
             row_width,
-            compact,
         ))
-        .children(verdict.then(|| review_feedback::strip(s, k, row_width, frame)))
-        .child(playback(s, k))
+        .children((alone && !playing).then(|| review_feedback::strip(s, k, row_width, frame)))
+        .children(alone.then(|| playback(s, k)))
 }
 fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option<El> {
     if indices.is_empty() {
@@ -963,6 +988,15 @@ fn status(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> Option<El> {
             ),
     )
 }
+/// The move navigation, always at the bottom of the panel.
+pub(super) fn foot(s: &State, k: &Kit) -> El {
+    row()
+        .key("panel-foot")
+        .w_full()
+        .h(36.0)
+        .center()
+        .child(playback(s, k))
+}
 /// Height of the graph pinned under the move list.
 const TIMELINE: f32 = 64.0;
 
@@ -999,7 +1033,7 @@ fn inspector(s: &State, k: &Kit, stacked: bool, layout: Layout, frame: &FrameAna
         review_summary::view(s, k, width).key("review-summary")
     };
     let limit = if tight { 2 } else { 5 };
-    inspector_surface("review-inspector", "Painéis da revisão", "focus-board", k)
+    inspector_surface("review-inspector", "Painéis da revisão", "focus-board")
         .children((!stacked).then(|| {
             row()
                 .key("review-inspector-header")
@@ -1033,6 +1067,7 @@ fn inspector(s: &State, k: &Kit, stacked: bool, layout: Layout, frame: &FrameAna
                 .then(|| review_graph::timeline(s, [width, TIMELINE], false, k))
                 .flatten(),
         )
+        .children((!stacked).then(|| foot(s, k)))
 }
 /// Tabs of the stacked layout, where the board and the panels share one slot.
 fn toolbar(s: &State, k: &Kit) -> El {
@@ -1079,7 +1114,7 @@ fn export_button(k: &Kit) -> El {
     ui::icon_feedback(
         IconButton::new(&DOWNLOAD)
             .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::ExtraLarge)
+            .control_size(ControlSize::Large)
             .label("Exportar PGN anotado")
             .help("Exportar PGN anotado")
             .build(k),
@@ -1087,6 +1122,37 @@ fn export_button(k: &Kit) -> El {
     )
     .key("export-annotated-pgn")
     .on_press(|s: &mut State| s.review.export_open = true)
+}
+
+const MENU: &str = "review-menu";
+
+fn review_menu(s: &State, k: &Kit, layers: &mut Vec<El>) {
+    if !s.review.menu_open {
+        return;
+    }
+    let mut menu = Menu::new(MENU).open(true).min_width(220.0);
+    if s.real_result().is_some() {
+        menu = menu.item(
+            MenuItem::new("Treinar os erros")
+                .key("review-menu-train")
+                .icon(&super::icons::STAR)
+                .on_select(|s: &mut State| {
+                    s.review.menu_open = false;
+                    s.start_training();
+                }),
+        );
+    }
+    menu.item(
+        MenuItem::new("Configurar análise")
+            .key("review-menu-settings")
+            .icon(&super::icons::GEAR)
+            .on_select(|s: &mut State| {
+                s.review.menu_open = false;
+                s.review.settings_open = true;
+            }),
+    )
+    .on_close(|s: &mut State| s.review.menu_open = false)
+    .build_overlay(k, layers);
 }
 
 pub(super) fn promotion_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
@@ -1158,44 +1224,39 @@ pub fn view(
             k.c.text_muted,
         )
     };
-    let header = row()
-        .min_h(layout.header_height())
-        .px(16.0)
-        .gap(8.0)
+    review_menu(s, k, layers);
+    let actions = row()
+        .key("review-actions")
+        .gap(4.0)
         .center_y()
+        .child(flip_button(s, k))
+        .children(s.data().result().is_some().then(|| export_button(k)))
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    ui::label(
-                        format!("{} × {}", s.game().white, s.game().black),
-                        18.0,
-                        k.c.text_base,
-                    )
-                    .truncate()
-                    .w_full(),
+            Menu::new(MENU)
+                .trigger(
+                    IconButton::new(&super::icons::MORE)
+                        .variant(IconButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Large)
+                        .label("Mais ações da revisão")
+                        .help("Mais ações")
+                        .build(k)
+                        .on_press(|s: &mut State| s.review.menu_open = !s.review.menu_open),
                 )
-                .child(subtitle.truncate().w_full()),
+                .open(s.review.menu_open)
+                .build_trigger(k),
         )
         .children(
             (layout.stacked_review() || !s.review_sidebar.is_open()).then(|| panel_toggle(s, k)),
-        )
-        .children(s.data().result().is_some().then(|| export_button(k)))
-        .child(
-            ui::icon_feedback(
-                IconButton::new(&super::icons::MORE)
-                    .variant(IconButtonVariant::GhostMuted)
-                    .control_size(ControlSize::ExtraLarge)
-                    .label("Configurar análise")
-                    .help("Configurar análise")
-                    .build(k),
-                k,
-            )
-            .key("review-settings")
-            .on_press(|s: &mut State| s.review.settings_open = true),
         );
+    let header = ui::bar_with(
+        players_title(
+            s,
+            subtitle,
+            s.export_in_progress() || s.export_outcome().is_some(),
+            k,
+        ),
+        Some(actions),
+    );
     let open = s.review_sidebar.is_open();
     let docked = open && !layout.stacked_review();
     // The tab row counts even while hidden: the board keeps its size then.
@@ -1253,7 +1314,6 @@ pub fn view(
             )
         }))
         .children((layout.stacked_review() && s.review_sidebar.is_open()).then(|| toolbar(s, k)))
-        .child(ui::rule(k))
         .child(body);
     // The caller keys this wrapper `page-body`; the keyed child is the page
     // root, so switching from another page never reuses its unkeyed children.

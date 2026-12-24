@@ -26,6 +26,15 @@ fn tap(rt: &mut Runtime<State>, key: &str) {
         rt.frame(1.0 / 60.0);
     }
 }
+fn leave_settings(rt: &mut Runtime<State>) {
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: Default::default(),
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
 #[test]
 fn imports_configures_reviews_and_returns_to_the_draft() {
     let mut rt = runtime();
@@ -34,7 +43,8 @@ fn imports_configures_reviews_and_returns_to_the_draft() {
     rt.state.load_fixture();
     rt.invalidate();
     rt.frame(0.0);
-    tap(&mut rt, "profile/segment2");
+    tap(&mut rt, "profile-trigger");
+    tap(&mut rt, "option2");
     assert_eq!(rt.state.profile(), state::Profile::Manual);
     assert_eq!(rt.state.page, Page::Home, "source and profile share a page");
     tap(&mut rt, "start-review");
@@ -77,7 +87,7 @@ fn settings_change_theme_and_remember_preferences_across_navigation() {
     tap(&mut rt, "lines-trigger");
     tap(&mut rt, "option4");
     assert_eq!(rt.state.preferences.lines, 5);
-    tap(&mut rt, "settings-close");
+    leave_settings(&mut rt);
     assert_eq!(rt.state.page, Page::Home);
     tap(&mut rt, "settings-nav");
     assert!(!rt.state.preferences.sound);
@@ -107,6 +117,8 @@ fn invalid_import_stays_on_the_form() {
 fn chesscom_empty_first_page_with_cursor_still_offers_more_games() {
     let mut rt = runtime();
     rt.state.import.source = ImportSource::ChessCom;
+    rt.state.import.pgn.replace_text("jogador");
+    rt.state.import.chess.username.replace_text("jogador");
     rt.state.import.chess.searched = true;
     rt.state.import.chess.skipped = Some("Uma partida inválida.".into());
     rt.state.import.chess.cursor = Some(engineroom_backend::imports::Cursor {
@@ -385,7 +397,8 @@ fn board_lines_follow_toggle_and_variation_feedback_is_visible() {
         rt.find("candidate-arrow-0").is_some(),
         "lines must be visible on the board outside the analysis tab"
     );
-    tap(&mut rt, "review-settings");
+    tap(&mut rt, "review-menu-trigger");
+    tap(&mut rt, "review-menu-settings");
     tap(&mut rt, "dialog-live-engine");
     rt.state.review.settings_open = false;
     rt.invalidate();
@@ -660,7 +673,8 @@ fn promotion_dialog_applies_selected_piece() {
 fn review_settings_and_analysis_states_work() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
-    tap(&mut rt, "review-settings");
+    tap(&mut rt, "review-menu-trigger");
+    tap(&mut rt, "review-menu-settings");
     tap(&mut rt, "dialog-feedback");
     assert!(!rt.state.preferences.feedback);
     tap(&mut rt, "dialog-lines/segment2");
@@ -738,7 +752,7 @@ fn sidebar_navigation_preserves_draft_and_settings_return_target() {
     rt.invalidate();
     tap(&mut rt, "settings-nav");
     tap(&mut rt, "settings-nav");
-    tap(&mut rt, "settings-close");
+    leave_settings(&mut rt);
     assert_eq!(rt.state.page, Page::Configure);
     tap(&mut rt, "history-nav");
     tap(&mut rt, "home-nav");
@@ -822,7 +836,8 @@ fn right_sidebar_shortcut_is_scoped_and_independent() {
         rt.state.review_sidebar.is_open(),
         "extra Shift must not toggle right sidebar"
     );
-    tap(&mut rt, "review-settings");
+    tap(&mut rt, "review-menu-trigger");
+    tap(&mut rt, "review-menu-settings");
     rt.key(toggle_review_key());
     rt.frame(1.0);
     assert!(
@@ -924,7 +939,12 @@ fn history_actions_remain_available_at_desktop_and_small_sizes() {
         rt.state.history.total = 1;
         rt.invalidate();
         rt.frame(0.0);
-        for key in ["open-1", "reanalyze-1", "delete-1"] {
+        for key in [
+            "open-1",
+            "more-1",
+            "history-search",
+            "history-period-trigger",
+        ] {
             let at = rt
                 .find(key)
                 .unwrap_or_else(|| panic!("{key} missing at {size:?}"));
@@ -986,7 +1006,6 @@ fn file_drop_zone_works_at_desktop_and_small_sizes() {
                 scale: 1.0,
             },
         );
-        rt.state.import.source = state::ImportSource::File;
         rt.invalidate();
         rt.frame(0.0);
         let at = rt
@@ -1019,7 +1038,6 @@ fn file_drop_zone_works_at_desktop_and_small_sizes() {
 #[test]
 fn file_drop_without_pointer_position_reaches_import_screen() {
     let mut rt = runtime();
-    rt.state.import.source = state::ImportSource::File;
     rt.invalidate();
     rt.frame(0.0);
     rt.drop_files(vec!["game.txt".into()], None);
@@ -1271,7 +1289,8 @@ fn review_shortcuts_work_from_inspector_and_respect_dialogs() {
     rt.key(key(rune::Key::End));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.ply(), rt.state.game().moves.len());
-    tap(&mut rt, "review-settings");
+    tap(&mut rt, "review-menu-trigger");
+    tap(&mut rt, "review-menu-settings");
     assert!(rt.state.review.settings_open);
     let ply = rt.state.ply();
     rt.key(key(rune::Key::Left));
@@ -1283,21 +1302,17 @@ fn review_shortcuts_work_from_inspector_and_respect_dialogs() {
 }
 
 #[test]
-fn history_filter_and_delete_confirmation_handle_errors_and_escape() {
+fn history_menu_and_delete_confirmation_handle_errors_and_escape() {
     let mut rt = runtime();
     rt.state.page = Page::History;
     let mut game = summary(1);
     game.white = "José".into();
     rt.state.history.items.push(game);
     rt.state.history.total = 1;
-    rt.state.history.filter.replace_text("JOSE");
     rt.invalidate();
     rt.frame(0.0);
-    assert!(
-        rt.find("delete-1").is_some(),
-        "accent-insensitive filter finds the player"
-    );
-    tap(&mut rt, "delete-1");
+    tap(&mut rt, "more-1");
+    tap(&mut rt, "history-menu-delete");
     assert_eq!(rt.state.history.confirm_delete, Some(1));
     tap(&mut rt, "history-delete-confirm");
     assert!(rt.state.history.delete_error.is_some());
@@ -1791,8 +1806,9 @@ fn pages_and_switchable_panels_have_stable_identities() {
     present(&rt, "settings-preferences");
     for (tab, key) in [
         ("settings-tabs/segment1", "settings-analysis"),
-        ("settings-tabs/segment2", "settings-storage"),
-        ("settings-tabs/segment3", "settings-about"),
+        ("settings-tabs/segment2", "settings-shortcuts"),
+        ("settings-tabs/segment3", "settings-storage"),
+        ("settings-tabs/segment4", "settings-about"),
     ] {
         tap(&mut rt, tab);
         present(&rt, key);

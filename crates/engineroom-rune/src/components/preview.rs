@@ -46,15 +46,15 @@ fn cursor(s: &State) -> usize {
 
 /// The docked trailing pane replaces the normal review inspector while a
 /// preview is open, so no move list/eval/engine surface stays mounted.
-pub fn docked_sidebar(s: &State, k: &Kit, top_inset: f32) -> El {
+pub fn docked_sidebar(s: &State, k: &Kit) -> El {
     review::docked_pane(
         s,
+        k,
         "preview-sidebar-pane",
         "preview-sidebar-grip",
         "Redimensionar painel de anotações",
         "preview-exit",
         panel(s, k, false),
-        top_inset,
     )
 }
 
@@ -107,8 +107,7 @@ fn board_area(s: &State, k: &Kit, size: f32, compact: bool) -> El {
             s.avatar(if flipped { 0 } else { 1 }),
             &game.ratings[if flipped { 0 } else { 1 }],
             k,
-            size + 24.0,
-            compact,
+            size,
         ))
         .child(board::read_only(
             pieces,
@@ -122,8 +121,7 @@ fn board_area(s: &State, k: &Kit, size: f32, compact: bool) -> El {
             s.avatar(if flipped { 1 } else { 0 }),
             &game.ratings[if flipped { 1 } else { 0 }],
             k,
-            size + 24.0,
-            compact,
+            size,
         ))
 }
 
@@ -397,43 +395,25 @@ fn panel(s: &State, k: &Kit, stacked: bool) -> El {
     if stacked {
         body = body.child(el().grow(1.0).min_h(0.0));
     }
-    review::inspector_surface("preview-panel", "Anotações da partida", "preview-exit", k)
-        .child(body)
+    review::inspector_surface("preview-panel", "Anotações da partida", "preview-exit").child(body)
 }
 
 pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     let docked = s.review_sidebar.is_open() && !layout.stacked_review();
-    let header = row()
-        .key("preview-header")
-        .min_h(layout.header_height())
-        .px(16.0)
-        .gap(8.0)
-        .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    ui::label(
-                        format!("{} × {}", s.game().white, s.game().black),
-                        18.0,
-                        k.c.text_base,
-                    )
-                    .truncate()
-                    .w_full(),
-                )
-                .child(
-                    ui::label(
-                        format!("Anotações · {} · visualização", policy_name(s)),
-                        12.0,
-                        k.c.text_muted,
-                    )
-                    .truncate()
-                    .w_full(),
-                ),
-        )
-        .child(exit_button("preview-exit", "Voltar à revisão", k));
+    let header = ui::bar_with(
+        review::players_title(
+            s,
+            ui::label(
+                format!("Anotações · {} · visualização", policy_name(s)),
+                12.0,
+                k.c.text_muted,
+            ),
+            false,
+            k,
+        ),
+        Some(exit_button("preview-exit", "Voltar à revisão", k)),
+    )
+    .key("preview-header");
     let size = if s.review_sidebar.is_open() {
         layout.board_size()
     } else {
@@ -465,11 +445,10 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         .min_h(0.0)
         .w_full()
         .child(header)
-        .child(ui::rule(k))
         .child(body)
         .children(
             layout
                 .stacked_review()
-                .then(|| preview_actions(s, k).px(8.0).py(4.0).fill(k.c.bg_deep)),
+                .then(|| preview_actions(s, k).px(8.0).py(4.0).fill(k.c.page)),
         )
 }

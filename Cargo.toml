@@ -39,7 +39,6 @@ incremental = true
 [dependencies]
 rfd = "0.18"
 rodio = "0.23"
-unicode-normalization = "0.1"
 blake3 = "1"
 ring = "0.17"
 hex = "0.4"

@@ -1,15 +1,13 @@
 //! Saved-game history: listing, paging, opening and deleting.
 use super::import::DraftEdit;
-use engineroom_backend::db::games::{GameCursor, GamePage, GameSummary};
+use engineroom_backend::db::games::{GameCursor, GameFilter, GamePage, GameSummary};
 use std::{
-    cell::RefCell,
     ops::{Deref, DerefMut},
-    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-/// A number never handed out before in this process, so a list or projection
-/// that replaces another can never be mistaken for it.
+/// A number never handed out before in this process, so a list that
+/// replaces another can never be mistaken for it.
 fn next_revision() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -20,6 +18,13 @@ fn next_revision() -> u64 {
 pub struct HistoryItems {
     games: Vec<GameSummary>,
     revision: u64,
+}
+
+impl HistoryItems {
+    /// Equal revisions hold the same games in the same order.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
 }
 
 impl From<Vec<GameSummary>> for HistoryItems {
@@ -57,18 +62,120 @@ impl DerefMut for HistoryItems {
     }
 }
 
-/// Indices into the loaded games that match the filter, in list order.
-#[derive(Clone)]
-pub(crate) struct HistoryProjection {
-    pub(crate) rows: Rc<[usize]>,
-    /// Equal versions list the same games in the same order.
-    pub(crate) version: u64,
+/// Which results the list shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ResultFilter {
+    #[default]
+    Any,
+    White,
+    Black,
+    Draw,
 }
 
-struct CachedProjection {
-    items_revision: u64,
-    query: String,
-    projection: HistoryProjection,
+impl ResultFilter {
+    pub(crate) const ALL: [Self; 4] = [Self::Any, Self::White, Self::Black, Self::Draw];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Qualquer resultado",
+            Self::White => "Brancas venceram",
+            Self::Black => "Pretas venceram",
+            Self::Draw => "Empates",
+        }
+    }
+
+    fn stored(self) -> Option<String> {
+        let result = match self {
+            Self::Any => return None,
+            Self::White => "1-0",
+            Self::Black => "0-1",
+            Self::Draw => "1/2-1/2",
+        };
+        Some(result.into())
+    }
+}
+
+/// How far back the list goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Period {
+    #[default]
+    Any,
+    Week,
+    Month,
+    Year,
+}
+
+impl Period {
+    pub(crate) const ALL: [Self; 4] = [Self::Any, Self::Week, Self::Month, Self::Year];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Qualquer data",
+            Self::Week => "Últimos 7 dias",
+            Self::Month => "Últimos 30 dias",
+            Self::Year => "Este ano",
+        }
+    }
+
+    /// The oldest creation time shown at `now`, in seconds since 1970, written
+    /// as the database stores it (UTC).
+    fn since(self, now: i64) -> Option<String> {
+        const DAY: i64 = 86_400;
+        match self {
+            Self::Any => None,
+            Self::Week => Some(stored_time(now - 7 * DAY)),
+            Self::Month => Some(stored_time(now - 30 * DAY)),
+            Self::Year => Some(format!("{}-01-01 00:00:00", civil(now.div_euclid(DAY)).0)),
+        }
+    }
+}
+
+/// Year, month and day of a day counted from 1970-01-01, in the Gregorian
+/// calendar (Howard Hinnant's `civil_from_days`).
+fn civil(day: i64) -> (i64, i64, i64) {
+    let day = day + 719_468;
+    let era = day.div_euclid(146_097);
+    let of_era = day.rem_euclid(146_097);
+    let year = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let month = (5 * of_year + 2) / 153;
+    let date = of_year - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    (year + era * 400 + i64::from(month <= 2), month, date)
+}
+
+fn stored_time(seconds: i64) -> String {
+    let (year, month, day) = civil(seconds.div_euclid(86_400));
+    let time = seconds.rem_euclid(86_400);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
+        time / 3_600,
+        time / 60 % 60,
+        time % 60
+    )
+}
+
+/// What the person is looking for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HistoryQuery {
+    pub(crate) text: String,
+    pub(crate) result: ResultFilter,
+    pub(crate) period: Period,
+}
+
+impl HistoryQuery {
+    pub(crate) fn is_active(&self) -> bool {
+        *self != Self::default()
+    }
+
+    /// The filter sent to the database at `now`, in seconds since 1970.
+    pub(crate) fn filter(&self, now: i64) -> GameFilter {
+        GameFilter {
+            text: self.text.clone(),
+            result: self.result.stored(),
+            since: self.period.since(now),
+        }
+    }
 }
 
 /// The last history request, kept so a failure can be retried as-is.
@@ -82,9 +189,17 @@ pub(crate) enum HistoryOperation {
 #[derive(Default)]
 pub struct HistoryState {
     pub filter: DraftEdit,
+    pub(crate) result: ResultFilter,
+    pub(crate) period: Period,
+    pub(crate) result_open: bool,
+    pub(crate) period_open: bool,
     pub items: HistoryItems,
-    /// The last filter result, reused until the games or the query change.
-    projection: RefCell<Option<CachedProjection>>,
+    /// The query last asked for, so a failed one is not asked again by itself.
+    listed: Option<HistoryQuery>,
+    /// The query `items` answers; `None` before the first answer.
+    pub(crate) shown: Option<HistoryQuery>,
+    /// Latest-wins token of the listing; its pages carry the same one.
+    pub(crate) list_id: u64,
     pub cursor: Option<GameCursor>,
     pub total: i64,
     pub loading: bool,
@@ -96,43 +211,37 @@ pub struct HistoryState {
     /// Latest-wins token for opening a game; any navigation bumps it.
     pub(crate) load_id: u64,
     pub(crate) operation: Option<HistoryOperation>,
+    /// The entry whose menu is open, and where it was pressed.
+    pub(crate) menu: Option<(i64, Option<rune::PointerPress>)>,
+    /// The newest saved reviews, whatever the page filters.
+    pub recent: Vec<GameSummary>,
+    pub recent_error: Option<String>,
+    recent_id: u64,
 }
 
 impl HistoryState {
-    /// The games matching the filter. `search` receives the trimmed query and
-    /// the loaded games, and runs only when either changed since the last call.
-    /// It must depend on nothing else. The query is compared as text because
-    /// the filter's own revision also moves with the caret and selection.
-    pub(crate) fn filtered(
-        &self,
-        search: impl FnOnce(&str, &[GameSummary]) -> Vec<usize>,
-    ) -> HistoryProjection {
-        let query = self.filter.text.trim();
-        let mut cache = self.projection.borrow_mut();
-        let same_items = cache
-            .as_ref()
-            .filter(|cached| cached.items_revision == self.items.revision);
-        if let Some(cached) = same_items
-            && cached.query == query
-        {
-            return cached.projection.clone();
+    pub(crate) fn query(&self) -> HistoryQuery {
+        HistoryQuery {
+            text: self.filter.text.trim().to_owned(),
+            result: self.result,
+            period: self.period,
         }
-        let rows = search(query, &self.items);
-        // Another query over the same games often selects the same rows, as
-        // while typing a name. Keeping the version keeps the list's row keys.
-        let projection = match same_items {
-            Some(cached) if *cached.projection.rows == *rows => cached.projection.clone(),
-            _ => HistoryProjection {
-                rows: rows.into(),
-                version: next_revision(),
-            },
-        };
-        *cache = Some(CachedProjection {
-            items_revision: self.items.revision,
-            query: query.to_owned(),
-            projection: projection.clone(),
-        });
-        projection
+    }
+
+    /// Whether the person changed what they look for since the last listing.
+    pub(crate) fn needs_listing(&self) -> bool {
+        self.listed.as_ref() != Some(&self.query())
+    }
+
+    /// The query the current listing answers, which its next pages keep.
+    pub(crate) fn listed(&self) -> HistoryQuery {
+        self.listed.clone().unwrap_or_default()
+    }
+
+    pub(crate) fn clear_filters(&mut self) {
+        self.filter.replace_text("");
+        self.result = ResultFilter::Any;
+        self.period = Period::Any;
     }
 
     /// Rejects any pending open so a late reply cannot replace the screen.
@@ -144,9 +253,22 @@ impl HistoryState {
         self.loading = false;
     }
 
+    /// Any navigation closes what floats over the list and drops the error,
+    /// which belongs to the page that showed it.
+    pub(crate) fn leave(&mut self) {
+        self.menu = None;
+        self.result_open = false;
+        self.period_open = false;
+        self.error = None;
+    }
+
     /// Records `operation` as the one in flight; `None` while one already is.
+    /// A new listing replaces whatever is being read.
     pub(crate) fn begin(&mut self, operation: HistoryOperation) -> Option<HistoryOperation> {
-        if self.loading {
+        if operation == HistoryOperation::List {
+            self.list_id += 1;
+            self.listed = Some(self.query());
+        } else if self.loading {
             return None;
         }
         self.operation = Some(operation.clone());
@@ -171,10 +293,33 @@ impl HistoryState {
         })
     }
 
+    /// A reply to listing `list_id`; one replaced meanwhile is dropped.
+    pub(crate) fn apply_listing(
+        &mut self,
+        list_id: u64,
+        result: Result<GamePage, String>,
+        append: bool,
+    ) {
+        if list_id != self.list_id {
+            return;
+        }
+        match result {
+            Ok(page) => self.apply_page(page, append),
+            Err(error) => self.apply_page_error(error, append),
+        }
+    }
+
+    /// Whether a game is being opened, which a listing must not settle.
+    pub(crate) fn opening(&self) -> bool {
+        self.loading && matches!(self.operation, Some(HistoryOperation::Open { .. }))
+    }
+
     pub(crate) fn apply_page(&mut self, page: GamePage, append: bool) {
-        self.loading = false;
-        self.error = None;
-        self.operation = None;
+        if !matches!(self.operation, Some(HistoryOperation::Open { .. })) {
+            self.loading = false;
+            self.error = None;
+            self.operation = None;
+        }
         self.total = page.total;
         if append {
             for game in page.games {
@@ -184,11 +329,28 @@ impl HistoryState {
             }
         } else {
             self.items = page.games.into();
+            self.shown = Some(self.listed());
+            self.menu = None;
+            let listed = |id| self.items.iter().any(|game| game.id == id);
+            if !self.delete_pending && !self.confirm_delete.is_some_and(listed) {
+                self.confirm_delete = None;
+                self.delete_error = None;
+            }
         }
         self.cursor = page.next_cursor;
     }
 
     pub(crate) fn apply_page_error(&mut self, error: String, append: bool) {
+        if !append && self.shown != self.listed {
+            // The games on screen answer another query.
+            self.items.clear();
+            self.cursor = None;
+            self.total = 0;
+            self.shown = None;
+        }
+        if self.opening() {
+            return;
+        }
         self.loading = false;
         self.error = Some(error);
         if !matches!(
@@ -200,6 +362,25 @@ impl HistoryState {
             } else {
                 Some(HistoryOperation::List)
             };
+        }
+    }
+
+    /// Token for a new listing of the newest reviews.
+    pub(crate) fn begin_recent(&mut self) -> u64 {
+        self.recent_id += 1;
+        self.recent_id
+    }
+
+    pub(crate) fn apply_recent(&mut self, request_id: u64, result: Result<GamePage, String>) {
+        if request_id != self.recent_id {
+            return;
+        }
+        match result {
+            Ok(page) => {
+                self.recent = page.games;
+                self.recent_error = None;
+            }
+            Err(error) => self.recent_error = Some(error),
         }
     }
 
@@ -231,6 +412,7 @@ impl HistoryState {
     }
 
     pub(crate) fn request_delete(&mut self, id: i64) {
+        self.menu = None;
         if !self.delete_pending {
             self.confirm_delete = Some(id);
             self.delete_error = None;
@@ -266,6 +448,7 @@ impl HistoryState {
         match result {
             Ok(()) => {
                 self.items.retain(|game| game.id != id);
+                self.recent.retain(|game| game.id != id);
                 self.total = self.total.saturating_sub(1);
                 if self.confirm_delete == Some(id) {
                     self.confirm_delete = None;
@@ -280,6 +463,7 @@ impl HistoryState {
     /// The stored history was erased from Settings.
     pub(crate) fn cleared(&mut self) {
         self.items.clear();
+        self.recent.clear();
         self.cursor = None;
         self.total = 0;
     }
@@ -307,105 +491,127 @@ mod tests {
         }
     }
 
-    /// Projects by exact white player, reporting whether the search ran.
-    fn project(history: &HistoryState) -> (HistoryProjection, bool) {
-        let mut ran = false;
-        let projection = history.filtered(|query, games| {
-            ran = true;
-            (0..games.len())
-                .filter(|&i| query.is_empty() || games[i].white == query)
-                .collect()
-        });
-        (projection, ran)
-    }
-
-    fn loaded(ids: &[i64]) -> HistoryState {
-        HistoryState {
-            items: ids.iter().copied().map(summary).collect(),
-            ..HistoryState::default()
+    fn page(ids: &[i64]) -> GamePage {
+        GamePage {
+            games: ids.iter().copied().map(summary).collect(),
+            total: ids.len() as i64,
+            next_cursor: None,
         }
     }
 
-    #[test]
-    fn projection_is_reused_until_the_games_or_the_query_change() {
-        let mut history = loaded(&[1, 2]);
-        let (first, ran) = project(&history);
-        assert!(ran);
-        assert_eq!(*first.rows, [0, 1]);
+    fn ids(history: &HistoryState) -> Vec<i64> {
+        history.items.iter().map(|game| game.id).collect()
+    }
 
-        // Neither unrelated state nor the caret or outer spaces matter.
-        history.loading = true;
-        history.request_delete(1);
-        let _: &mut rune::TextEdit = &mut history.filter;
+    #[test]
+    fn a_new_query_replaces_the_listing_in_flight() {
+        let mut history = HistoryState::default();
+        assert!(history.needs_listing());
+        history.begin(HistoryOperation::List);
+        history.submitted(Ok(()));
+        let first = history.list_id;
+        assert!(!history.needs_listing());
+
+        // Outer spaces and the caret are not another query.
         history.filter.replace_text("  ");
-        let (again, ran) = project(&history);
-        assert!(!ran);
-        assert!(Rc::ptr_eq(&first.rows, &again.rows));
-        assert_eq!(first.version, again.version);
+        let _: &mut rune::TextEdit = &mut history.filter;
+        assert!(!history.needs_listing());
+        history.filter.replace_text(" ana ");
+        history.result = ResultFilter::Draw;
+        assert!(history.needs_listing());
+        assert!(history.begin(HistoryOperation::List).is_some());
+        history.submitted(Ok(()));
 
-        // The same rows under another query keep their version.
-        history.filter.replace_text("White");
-        let (same_rows, ran) = project(&history);
-        assert!(ran);
-        assert_eq!(same_rows.version, first.version);
-        history.filter.replace_text("Nobody");
-        let (none, ran) = project(&history);
-        assert!(ran && none.rows.is_empty());
-        assert_ne!(none.version, first.version);
-        history.filter.replace_text("");
-        assert_eq!(*project(&history).0.rows, [0, 1]);
-    }
-
-    #[test]
-    fn every_change_to_the_games_invalidates_the_projection() {
-        let mut history = loaded(&[1, 2, 3]);
-        history.filter.replace_text("White");
-        let mut version = project(&history).0.version;
-        let mut expect = |history: &HistoryState, rows: &[usize], change: &str| {
-            let (projection, ran) = project(history);
-            assert!(ran, "{change} searches again");
-            assert_eq!(*projection.rows, *rows, "{change}");
-            assert_ne!(projection.version, version, "{change} takes a new version");
-            version = projection.version;
-        };
-
-        history.items[1].white = "Renamed".into();
-        expect(&history, &[0, 2], "rename");
-        // The same indices now hold other games.
-        history.items.swap(0, 2);
-        expect(&history, &[0, 2], "reorder");
-        history.apply_deleted(3, Ok(()));
-        expect(&history, &[1], "delete");
-        let page = |ids: &[i64]| GamePage {
-            games: ids.iter().copied().map(summary).collect(),
-            total: 3,
-            next_cursor: None,
-        };
-        history.apply_page(page(&[1, 4]), true);
-        expect(&history, &[1, 2], "append");
-        history.apply_page(page(&[5, 6, 7]), false);
-        expect(&history, &[0, 1, 2], "refresh");
-        history.apply_page(page(&[8, 9, 5]), false);
-        expect(&history, &[0, 1, 2], "refresh of the same length");
-        history.cleared();
-        expect(&history, &[], "clear");
-    }
-
-    #[test]
-    fn events_that_leave_the_games_alone_keep_the_projection() {
-        let mut history = loaded(&[1, 2]);
-        project(&history);
-        history.apply_page(
-            GamePage {
-                games: vec![summary(2)],
-                total: 2,
-                next_cursor: None,
-            },
-            true,
+        history.apply_listing(first, Ok(page(&[1, 2])), false);
+        assert!(history.loading && history.items.is_empty(), "stale reply");
+        history.apply_listing(first, Err("offline".into()), false);
+        assert!(history.error.is_none(), "stale failure");
+        history.apply_listing(history.list_id, Ok(page(&[3])), false);
+        assert_eq!(ids(&history), [3]);
+        let shown = history.shown.clone().expect("answered query");
+        assert_eq!(
+            (shown.text.as_str(), shown.result),
+            ("ana", ResultFilter::Draw)
         );
-        history.apply_page_error("offline".into(), true);
-        history.apply_deleted(1, Err("locked".into()));
-        assert!(!project(&history).1);
+
+        history.clear_filters();
+        assert!(history.needs_listing());
+        assert!(!history.query().is_active());
+    }
+
+    #[test]
+    fn a_failed_query_hides_the_answer_to_another_one_and_waits_for_a_retry() {
+        let mut history = HistoryState::default();
+        history.begin(HistoryOperation::List);
+        history.apply_listing(history.list_id, Ok(page(&[1, 2])), false);
+        // The same query failing keeps what is on screen.
+        history.begin(HistoryOperation::List);
+        history.apply_listing(history.list_id, Err("busy".into()), false);
+        assert_eq!(ids(&history), [1, 2]);
+        history.period = Period::Week;
+        history.begin(HistoryOperation::List);
+        history.apply_listing(history.list_id, Err("busy".into()), false);
+        assert!(history.items.is_empty() && history.shown.is_none());
+        assert_eq!(history.error.as_deref(), Some("busy"));
+        assert!(!history.needs_listing(), "only a retry asks again");
+    }
+
+    #[test]
+    fn a_listing_never_settles_the_game_being_opened() {
+        let mut history = HistoryState::default();
+        history.begin(HistoryOperation::List);
+        history.submitted(Ok(()));
+        history.invalidate_load();
+        let open = HistoryOperation::Open {
+            id: 1,
+            reanalyze: false,
+        };
+        history.begin(open.clone());
+        history.submitted(Ok(()));
+        history.apply_listing(history.list_id, Ok(page(&[1])), false);
+        assert!(history.opening());
+        history.apply_listing(history.list_id, Err("busy".into()), false);
+        assert!(history.opening() && history.error.is_none());
+        assert_eq!(history.operation, Some(open));
+    }
+
+    #[test]
+    fn periods_start_at_utc_times_the_database_can_compare() {
+        // 2026-12-23 15:04:05 UTC.
+        let now = 1_798_038_245;
+        assert_eq!(Period::Any.since(now), None);
+        let since = |period: Period| period.since(now).expect("start");
+        assert_eq!(since(Period::Week), "2026-12-16 15:04:05");
+        assert_eq!(since(Period::Month), "2026-11-23 15:04:05");
+        assert_eq!(since(Period::Year), "2026-01-01 00:00:00");
+        assert_eq!(stored_time(0), "1970-01-01 00:00:00");
+        assert_eq!(stored_time(951_782_400), "2000-02-29 00:00:00");
+        assert_eq!(stored_time(-1), "1969-12-31 23:59:59");
+    }
+
+    #[test]
+    fn recent_reviews_follow_their_newest_request_and_deletions() {
+        let mut history = HistoryState::default();
+        let old = history.begin_recent();
+        let newest = history.begin_recent();
+        history.apply_recent(newest, Ok(page(&[2, 1])));
+        history.apply_recent(old, Err("late".into()));
+        assert!(history.recent_error.is_none());
+        history.apply_deleted(2, Ok(()));
+        assert_eq!(history.recent.iter().map(|g| g.id).collect::<Vec<_>>(), [1]);
+        history.cleared();
+        assert!(history.recent.is_empty());
+    }
+
+    #[test]
+    fn a_delete_confirmation_leaves_with_its_game() {
+        let mut history = HistoryState::default();
+        history.apply_page(page(&[1, 2]), false);
+        history.request_delete(2);
+        history.apply_page(page(&[2]), false);
+        assert_eq!(history.confirm_delete, Some(2));
+        history.apply_page(page(&[1]), false);
+        assert_eq!(history.confirm_delete, None);
     }
 
     #[test]
@@ -417,7 +623,11 @@ mod tests {
         );
         history.submitted(Ok(()));
         assert!(history.loading);
-        assert_eq!(history.begin(HistoryOperation::List), None);
+        let page = HistoryOperation::Page {
+            created_at: "2026-11-01".into(),
+            id: 9,
+        };
+        assert_eq!(history.begin(page), None);
         history.apply_page_error("offline".into(), false);
         assert!(!history.loading);
         assert_eq!(history.operation, Some(HistoryOperation::List));

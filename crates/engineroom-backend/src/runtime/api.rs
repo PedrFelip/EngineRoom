@@ -12,7 +12,7 @@ use crate::{
     imports,
     review::types::{Envelope, LiveRequest, LiveSettings, ReviewConfig, ReviewError, ReviewResult},
 };
-use engineroom_application::db::history::{GameCursor, GamePage, StorageStats};
+use engineroom_application::db::history::{GameCursor, GameFilter, GamePage, StorageStats};
 use engineroom_application::puzzles::{
     Attempt, History, Loaded, Overview, Puzzle, Recent, Score, UpdateSource,
 };
@@ -129,11 +129,46 @@ pub enum Command {
     CancelPuzzleUpdate,
 }
 
+/// Who reads the saved games. Queued listings of the same scope replace each
+/// other, and never those of another scope.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ListScope {
+    /// The history page, one hundred games at a time.
+    #[default]
+    History,
+    /// The newest reviews, offered as shortcuts.
+    Recent,
+    /// Quick search results.
+    Search,
+}
+
+impl ListScope {
+    /// Games returned per listing.
+    #[must_use]
+    pub fn page(self) -> usize {
+        match self {
+            Self::History => 100,
+            Self::Recent => 5,
+            Self::Search => 8,
+        }
+    }
+}
+
+/// A listing of saved games. `cursor: None` lists from the start. `request_id`
+/// is echoed back so the host can reject a superseded listing.
+#[derive(Debug, Default)]
+pub struct GameList {
+    pub scope: ListScope,
+    pub request_id: u64,
+    pub cursor: Option<GameCursor>,
+    pub filter: GameFilter,
+}
+
 /// Reads answered asynchronously through [`BackendEvent::Data`].
 #[derive(Debug)]
 pub enum Query {
-    /// One saved-games page; `cursor: None` lists from the start.
-    ListGames { cursor: Option<GameCursor> },
+    /// One saved-games page.
+    ListGames(GameList),
     /// The saved configuration of one game. `request_id` is echoed back so
     /// the host can reject a superseded load.
     LoadGame {
@@ -205,8 +240,13 @@ pub enum PuzzleEvent {
 pub enum DataEvent {
     PlayAid(u64, Result<Vec<(usize, i32)>, BackendError>),
     PlayMove(u64, Result<String, BackendError>),
-    /// A [`Query::ListGames`] page; `true` when it continues a cursor.
-    Games(Result<GamePage, BackendError>, bool),
+    /// A [`Query::ListGames`] page; `append` when it continues a cursor.
+    Games {
+        scope: ListScope,
+        request_id: u64,
+        append: bool,
+        result: Result<GamePage, BackendError>,
+    },
     Deleted(i64, Result<(), BackendError>),
     Probe(Result<Option<String>, BackendError>),
     /// Outcome of [`Command::ExportPgn`]: the written path on success.

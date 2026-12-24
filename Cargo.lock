@@ -1195,6 +1195,7 @@ dependencies = [
  "serde_json",
  "shakmaty",
  "tokio",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -1248,7 +1249,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
- "unicode-normalization",
 ]
 
 [[package]]

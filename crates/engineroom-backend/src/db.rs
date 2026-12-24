@@ -9,7 +9,7 @@ pub use engineroom_application::db::{history, mode};
 
 /// Saved-game summaries, pages and cursors.
 pub mod games {
-    pub use engineroom_application::db::history::{GameCursor, GamePage, GameSummary};
+    pub use engineroom_application::db::history::{GameCursor, GameFilter, GamePage, GameSummary};
 }
 
 /// Storage statistics reported by the history port.

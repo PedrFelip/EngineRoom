@@ -45,6 +45,18 @@ pub enum SettingsSection {
     Analysis,
     Storage,
     About,
+    /// Not written to the workspace: versions without this tab must read it.
+    #[serde(skip)]
+    Shortcuts,
+}
+impl SettingsSection {
+    /// The section written to the workspace in place of this one.
+    pub(crate) fn persisted(self) -> Self {
+        match self {
+            Self::Shortcuts => Self::Preferences,
+            section => section,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ImportSource {
@@ -141,6 +153,8 @@ mod import_actions;
 
 #[path = "history_actions.rs"]
 mod history_actions;
+#[path = "palette_actions.rs"]
+mod palette_actions;
 
 #[path = "settings_actions.rs"]
 mod settings_actions;
@@ -192,6 +206,7 @@ pub struct State {
     /// Home import panel: PGN draft, files and Chess.com search.
     pub import: crate::features::import::ImportState,
     pub history: crate::features::history::HistoryState,
+    pub palette: crate::features::palette::PaletteState,
     pub storage: crate::features::settings::StorageState,
     pub preference_sync: crate::features::settings::PreferenceSync,
     pub engine_probe: crate::engine_probe::Status,
@@ -225,6 +240,7 @@ impl Default for State {
             review: Default::default(),
             import: Default::default(),
             history: Default::default(),
+            palette: Default::default(),
             storage: Default::default(),
             preference_sync: Default::default(),
             engine_probe: crate::engine_probe::Status::Idle,

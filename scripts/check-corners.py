@@ -28,7 +28,11 @@ def off_scale(tree):
 
 def main():
     root = Path(__file__).resolve().parent.parent
-    paths = [Path(arg) for arg in sys.argv[1:]] or sorted((root / "artifacts").glob("*.json"))
+    # Captures of an older build may still lie around; they say nothing about this one.
+    built = (root / "target/debug/engineroom-rune").stat().st_mtime
+    paths = [Path(arg) for arg in sys.argv[1:]] or sorted(
+        path for path in (root / "artifacts").glob("*.json") if path.stat().st_mtime >= built
+    )
     errors = {}
     checked = 0
     for path in paths:

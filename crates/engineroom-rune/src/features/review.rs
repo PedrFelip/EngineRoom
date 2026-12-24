@@ -13,6 +13,8 @@ pub struct ReviewUi {
     /// The export dialog is open.
     pub export_open: bool,
     pub select_open: bool,
+    /// The "…" menu of the bar.
+    pub menu_open: bool,
     /// Mainline ply whose better move is on the board; leaving that line
     /// returns to it instead of to the position before it.
     pub return_ply: Option<usize>,
@@ -31,6 +33,7 @@ impl Default for ReviewUi {
             settings_open: false,
             export_open: false,
             select_open: false,
+            menu_open: false,
             return_ply: None,
             blur_focus_after_enter: false,
         }
@@ -40,7 +43,7 @@ impl Default for ReviewUi {
 impl ReviewUi {
     /// A dialog of the page owns the keyboard.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.settings_open || self.export_open
+        self.settings_open || self.export_open || self.menu_open
     }
     /// Closes transient review overlays and stops playback on page change.
     pub(crate) fn leave(&mut self) {
@@ -48,5 +51,6 @@ impl ReviewUi {
         self.settings_open = false;
         self.export_open = false;
         self.select_open = false;
+        self.menu_open = false;
     }
 }

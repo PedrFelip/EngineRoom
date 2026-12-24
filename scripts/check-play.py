@@ -1,7 +1,10 @@
 """Verify play setup sizing, shared board layout, and the game session dock."""
 import json
+import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from itertools import product
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
@@ -10,15 +13,18 @@ binary = root / "target" / "debug" / "engineroom-rune"
 scenes = ("play", "play-game", "play-many", "play-grouped", "play-drag", "play-assisted", "play-special", "play-draw-preview", "play-draw-game")
 sizes = ("720x560", "900x700", "1440x1080")
 # Regenerate the captures so stale artifacts cannot make these assertions pass.
-for scene in scenes:
-    for size in sizes:
-        name = f"{scene}-{size}"
-        run = subprocess.run(
-            [str(binary), "--scene", scene, "--size", size,
-             "--snap", str(artifacts / f"{name}.png"),
-             "--tree", str(artifacts / f"{name}.json"), "--scale", "1"],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-        )
+def capture(scene, size):
+    name = f"{scene}-{size}"
+    return name, subprocess.run(
+        [str(binary), "--scene", scene, "--size", size,
+         "--snap", str(artifacts / f"{name}.png"),
+         "--tree", str(artifacts / f"{name}.json"), "--scale", "1"],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+    )
+
+
+with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
+    for name, run in pool.map(lambda case: capture(*case), product(scenes, sizes)):
         sys.stderr.write(run.stderr)
         # Debug builds report unkeyed sibling shifts on stderr only.
         assert "unkeyed sibling shift" not in run.stderr, (name, "unkeyed sibling shift")
@@ -31,7 +37,7 @@ for scene in scenes:
         width, height = tree["viewport"]
         if scene in ("play", "play-special", "play-draw-preview"):
             if "play-setup-card" in keyed:
-                assert keyed["play-setup-card"]["rect"][2] <= 536.5, name
+                assert keyed["play-setup-card"]["rect"][2] <= 860.5, name
             keys = ("play-setup-card", "play-color", "play-start")
             if scene == "play-special":
                 keys = ("play-special-card", "play-draw-preview", "play-normal-back")

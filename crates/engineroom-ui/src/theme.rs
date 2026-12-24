@@ -57,16 +57,16 @@ pub fn kit(theme: Theme) -> Kit {
         focus,
     ) = if dark {
         (
-            "#1f1f1d", "#282825", "#191917", "#282825", "#383832", "#42423b", "#54544b", "#eeede7",
-            "#bdbbb2", "#a9bd87", "#242421", "#383832", "#45453e", "#a5a398",
+            "#191918", "#232321", "#121211", "#232321", "#2a2a27", "#383834", "#4c4c47", "#ecebe6",
+            "#adaca5", "#a9bd87", "#1b1b19", "#2a2a27", "#3a3a36", "#a3a29b",
         )
     } else {
         (
-            "#ffffff", "#f5f4f1", "#efeeea", "#ffffff", "#e6e4df", "#dcd9d3", "#c9c5bd", "#0c0a09",
-            "#5f544d", "#4d6136", "#ffffff", "#e3e0da", "#d3cfc7", "#78716c",
+            "#ffffff", "#f6f6f4", "#f3f3f1", "#ffffff", "#e8e8e5", "#dcdcd8", "#c8c8c3", "#161614",
+            "#5c5b56", "#4d6136", "#ffffff", "#e5e5e2", "#d4d4d0", "#777670",
         )
     };
-    let faint = if dark { "#aaa89f" } else { muted };
+    let faint = if dark { "#9a9992" } else { muted };
     let color = |value| hex(value).expect("valid EngineRoom palette color");
     kit.c.page = color(page);
     kit.c.bg_base = color(card);

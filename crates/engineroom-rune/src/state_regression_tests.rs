@@ -26,18 +26,81 @@ fn activating_missing_workspace_keeps_current_session_and_history_request() {
 }
 
 #[test]
-fn import_source_change_cancels_request_and_clears_transient_ui() {
+fn editing_the_study_field_drops_results_that_no_longer_belong_to_it() {
     let mut state = State::default();
+    state.navigate(super::Page::Start);
+    state.import.pgn.replace_text("Jogador");
+    state.study_edited();
+    let idle = state.import.chess.request;
+    assert_eq!(state.import.source, ImportSource::Paste);
+    assert!(!state.import.chess.searched, "typing never searches");
+
+    state.confirm_study();
+    assert_eq!(
+        state.page,
+        super::Page::Home,
+        "results live on the review page"
+    );
+    assert_eq!(state.import.source, ImportSource::ChessCom);
+    assert_eq!(state.import.chess.username.text, "Jogador");
+    assert!(state.import.chess.request > idle && state.import.shows_chess());
     state.import.chess.loading = true;
-    state.import.error = Some("old error".into());
-    state.import.file.drag_over = true;
+    state.import.chess.searched = true;
+
+    // The same name with other spaces keeps the search.
     let request = state.import.chess.request;
-    state.select_import_source(ImportSource::File);
-    assert_eq!(state.import.source, ImportSource::File);
+    state.import.pgn.replace_text(" jogador ");
+    state.study_edited();
+    assert_eq!(state.import.chess.request, request);
+    assert!(state.import.chess.loading);
+
+    state.import.pgn.replace_text("1. e4 e5 *");
+    state.study_edited();
+    assert_eq!(state.import.source, ImportSource::Paste);
     assert_eq!(state.import.chess.request, request + 1);
-    assert!(!state.import.chess.loading);
-    assert!(!state.import.file.drag_over);
+    assert!(!state.import.chess.loading && !state.import.chess.searched);
     assert!(state.import.error.is_none());
+}
+
+#[test]
+fn confirming_the_study_field_starts_a_game_or_explains_the_text() {
+    let mut state = State::default();
+    state.navigate(super::Page::Start);
+    state.confirm_study();
+    assert_eq!(state.page, super::Page::Start);
+    assert!(state.import.error.is_none(), "an empty field does nothing");
+
+    state.import.pgn.replace_text("1. e4 e5 2. Ke5 *");
+    state.study_edited();
+    assert!(
+        state.import.error.is_none(),
+        "errors wait for the confirmation"
+    );
+    state.confirm_study();
+    assert!(state.import.error.is_some());
+    assert_eq!(state.page, super::Page::Start);
+
+    state.import.pgn.replace_text("1. e4 e5 *");
+    state.study_edited();
+    assert!(state.import.error.is_none());
+    state.confirm_study();
+    assert_eq!(state.page, super::Page::Review);
+    assert_eq!(state.workspace.reviews.len(), 1);
+}
+
+#[test]
+fn a_file_fills_the_field_of_the_page_that_opened_it() {
+    for page in [super::Page::Start, super::Page::Home] {
+        for (pgn, fails) in [("1. e4 e5 *", false), ("nada aqui", true)] {
+            let mut state = State::default();
+            state.navigate(page);
+            state.import.file.context = Some(state.import.context(page));
+            state.apply_file_read(Ok(pgn.into()));
+            assert_eq!(state.page, page);
+            assert_eq!(state.import.pgn.text, pgn);
+            assert_eq!(state.import.error.is_some(), fails, "{pgn}");
+        }
+    }
 }
 
 #[test]

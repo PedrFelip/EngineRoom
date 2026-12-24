@@ -1,18 +1,14 @@
 //! History actor: isolated queue over the injected [`Library`] port, so
 //! storage work never delays session intents.
 use super::super::{
-    BackendError, DataEvent, Inner, Library, Service,
+    BackendError, DataEvent, GameList, Inner, Library, Service,
     queue::{Intent, Merge},
 };
 use crate::review::types::ReviewError;
-use engineroom_application::db::history::GameCursor;
 use std::{future::Future, sync::Arc};
 
-/// Saved games returned per history listing, matching the desktop pages.
-const HISTORY_PAGE: usize = 100;
-
 pub(in crate::runtime) enum HistoryIntent {
-    ListGames(Option<GameCursor>),
+    ListGames(GameList),
     StorageStats,
     ClearCache,
     ClearHistory,
@@ -25,9 +21,16 @@ impl Intent for HistoryIntent {
     /// submission order and reads never move ahead of mutations.
     fn merge(&self, newer: &Self) -> Merge {
         match (self, newer) {
-            (Self::ListGames(None), Self::ListGames(None))
-            | (Self::StorageStats, Self::StorageStats)
-            | (Self::LoadGame(..), Self::LoadGame(..)) => Merge::Replace,
+            (Self::ListGames(queued), Self::ListGames(newer))
+                if queued.scope == newer.scope
+                    && queued.cursor.is_none()
+                    && newer.cursor.is_none() =>
+            {
+                Merge::Replace
+            }
+            (Self::StorageStats, Self::StorageStats) | (Self::LoadGame(..), Self::LoadGame(..)) => {
+                Merge::Replace
+            }
             (Self::ClearCache, Self::ClearCache) | (Self::ClearHistory, Self::ClearHistory) => {
                 Merge::Absorb
             }
@@ -67,13 +70,23 @@ pub(in crate::runtime) async fn run(inner: Arc<Inner>, history: Option<Arc<dyn L
             continue;
         }
         let event = match intent {
-            HistoryIntent::ListGames(cursor) => {
+            HistoryIntent::ListGames(GameList {
+                scope,
+                request_id,
+                cursor,
+                filter,
+            }) => {
                 let append = cursor.is_some();
                 let result = with_library(library, Service::History, |library| {
-                    library.list_games(HISTORY_PAGE, cursor)
+                    library.list_games(scope.page(), cursor, filter)
                 })
                 .await;
-                DataEvent::Games(result, append)
+                DataEvent::Games {
+                    scope,
+                    request_id,
+                    append,
+                    result,
+                }
             }
             HistoryIntent::LoadGame(id, reanalyze, request_id) => {
                 let result = with_library(library, Service::History, |library| {

@@ -3,6 +3,15 @@
 //! State transitions live on `features::history`; these intents submit the
 //! bridge requests and hand opened games to the review workspace.
 use super::{HistoryOperation, State};
+use crate::bridge::{GameList, ListScope, Query};
+use engineroom_backend::db::games::GameCursor;
+
+/// Seconds since 1970, UTC.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
 
 impl State {
     pub(crate) fn invalidate_history_load(&mut self) {
@@ -12,12 +21,19 @@ impl State {
         let Some(operation) = self.history.begin(operation) else {
             return;
         };
-        use crate::bridge::Query;
+        let list = |cursor, history: &crate::features::history::HistoryState| {
+            Query::ListGames(GameList {
+                scope: ListScope::History,
+                request_id: history.list_id,
+                cursor,
+                filter: history.listed().filter(unix_now()),
+            })
+        };
         let query = match operation {
-            HistoryOperation::List => Query::ListGames { cursor: None },
-            HistoryOperation::Page { created_at, id } => Query::ListGames {
-                cursor: Some(engineroom_backend::db::games::GameCursor { created_at, id }),
-            },
+            HistoryOperation::List => list(None, &self.history),
+            HistoryOperation::Page { created_at, id } => {
+                list(Some(GameCursor { created_at, id }), &self.history)
+            }
             HistoryOperation::Open { id, reanalyze } => Query::LoadGame {
                 id,
                 reanalyze,
@@ -34,6 +50,30 @@ impl State {
     pub fn refresh_history(&mut self) {
         self.run_history_operation(HistoryOperation::List);
     }
+    /// Lists again once the person changed what they look for.
+    pub(crate) fn sync_history(&mut self) {
+        if self.page == super::Page::History
+            && self.bridge.is_some()
+            && self.history.needs_listing()
+        {
+            self.refresh_history();
+        }
+    }
+    /// Reads the newest reviews, whatever the history page filters.
+    pub(crate) fn refresh_recent(&mut self) {
+        let Some(bridge) = &self.bridge else {
+            return;
+        };
+        let request_id = self.history.begin_recent();
+        let result = bridge.query(Query::ListGames(GameList {
+            scope: ListScope::Recent,
+            request_id,
+            ..GameList::default()
+        }));
+        if let Err(error) = result {
+            self.history.recent_error = Some(error.to_string());
+        }
+    }
     pub fn next_history(&mut self) {
         if let Some(operation) = self.history.next_page() {
             self.run_history_operation(operation);
@@ -48,6 +88,7 @@ impl State {
         }
     }
     pub fn history_open(&mut self, id: i64, reanalyze: bool) {
+        self.history.menu = None;
         self.invalidate_history_load();
         self.run_history_operation(HistoryOperation::Open { id, reanalyze });
     }

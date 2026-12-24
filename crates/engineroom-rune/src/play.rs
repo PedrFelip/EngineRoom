@@ -1,6 +1,7 @@
 //! Local games against Stockfish, independent of review and variation state.
 use crate::features::board::{BoardIntent, BoardView, Persisted};
 use crate::game::Game;
+use crate::session_style::SessionState;
 pub use engineroom_backend::play::{AidPosition, MAX_ELO, MIN_ELO, Opponent};
 use shakmaty::{Chess, Color, EnPassantMode, Move, Position, fen::Fen, san::SanPlus, uci::UciMove};
 
@@ -61,6 +62,26 @@ impl PlaySession {
             "Sua vez"
         } else {
             "Vez do Stockfish"
+        }
+    }
+    /// The sidebar group this match belongs to.
+    pub(crate) fn session_state(&self) -> SessionState {
+        if self.game.result.is_some() {
+            SessionState::Ready
+        } else if self.error.is_some() || (self.request.is_none() && self.game.human_turn()) {
+            SessionState::YourTurn
+        } else {
+            SessionState::Running
+        }
+    }
+    /// The few words beside the match's name in the sidebar.
+    pub(crate) fn short_status(&self) -> String {
+        match self.game.result {
+            Some("1/2-1/2") => "Empate".into(),
+            Some(result) if (result == "1-0") == self.game.human.is_white() => "Vitória".into(),
+            Some(_) => "Derrota".into(),
+            None if self.error.is_some() => "Falhou".into(),
+            None => format!("lance {}", self.game.moves.len() / 2 + 1),
         }
     }
     pub fn can_move(&self) -> bool {

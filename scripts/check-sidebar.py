@@ -28,10 +28,10 @@ for scene, selected in [('start', 'start-nav'), ('home-light', 'home-nav'), ('co
         assert (logo['role'], logo['name']) == ('image', 'EngineRoom'), path.name
         x, _, width, height = logo['bounds']
         assert width > 0 and height > 0 and x + width <= nodes['sidebar-toggle']['bounds'][0], path.name
-        for key in ('start-nav', 'home-nav', 'puzzles-nav', 'history-nav', 'session-1', 'settings-nav'):
+        for key in ('search-nav', 'start-nav', 'home-nav', 'puzzles-nav', 'history-nav', 'session-1', 'settings-nav'):
             node = nodes[key]
             assert 'click' in node.get('actions', []) and 'focus' in node.get('actions', [])
-            assert node['bounds'][3] >= 36
+            assert node['bounds'][3] >= 32
         close = nodes['close-session-1']
         assert 'click' in close.get('actions', []) and 'focus' in close.get('actions', [])
         assert nodes['sidebar-grip']['role'] == 'splitter'

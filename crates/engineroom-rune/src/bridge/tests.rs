@@ -221,11 +221,14 @@ fn wait_games(
     append: bool,
 ) -> engineroom_backend::db::games::GamePage {
     match next_data(bridge, wake) {
-        DataEvent::Games(Ok(page), got_append) => {
+        DataEvent::Games {
+            append: got_append,
+            result,
+            ..
+        } => {
             assert_eq!(got_append, append, "pagination append flag");
-            page
+            result.unwrap_or_else(|error| panic!("list games failed: {error}"))
         }
-        DataEvent::Games(Err(error), _) => panic!("list games failed: {error}"),
         _ => panic!("expected games event"),
     }
 }
@@ -292,7 +295,7 @@ fn storage_stats_reports_database_file_and_clears_data() {
     assert!(stats.games_bytes > 0, "games table size was not reported");
 
     let id = bridge
-        .block_on(repo.list_games(10, None))
+        .block_on(repo.list_games(10, None, Default::default()))
         .expect("list saved games")
         .games[0]
         .id;
@@ -312,7 +315,7 @@ fn storage_stats_reports_database_file_and_clears_data() {
         DataEvent::Deleted(_, Ok(()))
     ));
     bridge
-        .query(Query::ListGames { cursor: None })
+        .query(Query::ListGames(GameList::default()))
         .expect("refresh games");
     let page = wait_games(&bridge, &wake, false);
     assert!(page.games.is_empty(), "deleted game still listed");
@@ -324,7 +327,7 @@ fn storage_stats_reports_database_file_and_clears_data() {
     bridge.send(Command::ClearHistory).expect("clear history");
     wait_cleared(&bridge, &wake, true);
     bridge
-        .query(Query::ListGames { cursor: None })
+        .query(Query::ListGames(GameList::default()))
         .expect("list games after clear");
     let page = wait_games(&bridge, &wake, false);
     assert!(page.games.is_empty(), "cleared history still listed");
@@ -367,7 +370,7 @@ fn list_games_paginates_through_real_sqlite() {
 
     let (bridge, repo, wake) = data_bridge(db);
     bridge
-        .query(Query::ListGames { cursor: None })
+        .query(Query::ListGames(GameList::default()))
         .expect("first page");
     let first = wait_games(&bridge, &wake, false);
     assert_eq!(first.total, 101);
@@ -376,9 +379,10 @@ fn list_games_paginates_through_real_sqlite() {
     let cursor = first.next_cursor.expect("second page cursor");
 
     bridge
-        .query(Query::ListGames {
+        .query(Query::ListGames(GameList {
             cursor: Some(cursor),
-        })
+            ..GameList::default()
+        }))
         .expect("second page");
     let second = wait_games(&bridge, &wake, true);
     assert_eq!(second.total, 101);
@@ -394,7 +398,7 @@ fn list_games_paginates_through_real_sqlite() {
         DataEvent::Deleted(_, Ok(()))
     ));
     bridge
-        .query(Query::ListGames { cursor: None })
+        .query(Query::ListGames(GameList::default()))
         .expect("refresh games");
     let page = wait_games(&bridge, &wake, false);
     assert_eq!(page.total, 100);
@@ -402,6 +406,74 @@ fn list_games_paginates_through_real_sqlite() {
 
     bridge.block_on(repo.drain());
     drop(bridge);
+    drop(repo);
+    std::fs::remove_dir_all(dir).expect("remove temp dir");
+}
+
+#[test]
+fn typing_a_name_searches_every_saved_game_and_recents_ignore_it() {
+    let dir = temp_dir("search");
+    let db = dir.join("engineroom.db");
+    {
+        let conn =
+            engineroom_backend::host::adapters::sqlite::open_file(&db).expect("open temp db");
+        let store = engineroom_backend::host::adapters::sqlite::Store::new(&conn);
+        for i in 0..150 {
+            store
+                .save(&engineroom_backend::host::adapters::sqlite::NewGame {
+                    pgn: format!("1. e4 e5 {i} *"),
+                    // The oldest game is far beyond the first page.
+                    white: if i == 0 { "José Silva" } else { "White" }.into(),
+                    black: format!("Black {i}"),
+                    result: "1-0".into(),
+                    plies: 2,
+                    engine_tier: "test".into(),
+                    mode: Mode::Depth,
+                    analysis_kind: "manual".into(),
+                    depth: 3,
+                    multipv: 1,
+                    accuracy_white: 50.0,
+                    accuracy_black: 50.0,
+                    review_json: "{}".into(),
+                })
+                .expect("insert game");
+        }
+    }
+    let (bridge, repo, wake) = data_bridge(db);
+    let mut state = crate::state::State::default();
+    state.bridge = Some(bridge);
+    let settle = |state: &mut crate::state::State| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        state.poll_bridge();
+        while state.history.loading || state.history.recent.is_empty() {
+            wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("history response before deadline");
+            state.poll_bridge();
+        }
+    };
+    state.navigate(crate::state::Page::Start);
+    state.navigate(crate::state::Page::History);
+    settle(&mut state);
+    assert_eq!((state.history.items.len(), state.history.total), (100, 150));
+    assert_eq!(state.history.recent.len(), 5);
+
+    for text in ["s", "si", "silva jose"] {
+        state.history.filter.replace_text(text);
+        state.poll_bridge();
+    }
+    settle(&mut state);
+    assert_eq!(state.history.total, 1);
+    assert_eq!(state.history.items[0].white, "José Silva");
+    assert_eq!(state.history.recent.len(), 5);
+
+    state.history.result = crate::features::history::ResultFilter::Draw;
+    settle(&mut state);
+    assert!(state.history.items.is_empty() && state.history.error.is_none());
+    state.history.clear_filters();
+    settle(&mut state);
+    assert_eq!(state.history.total, 150);
+
+    drop(state);
     drop(repo);
     std::fs::remove_dir_all(dir).expect("remove temp dir");
 }
@@ -820,7 +892,9 @@ fn real_stockfish_bridge_completion_live_cancel_and_reopen() {
             .iter()
             .any(|e| matches!(e, BridgeLifecycle::Closed { id } if id == "real"))
     });
-    let games = b.block_on(repo.list_games(10, None)).unwrap();
+    let games = b
+        .block_on(repo.list_games(10, None, Default::default()))
+        .unwrap();
     assert!(!games.games.is_empty(), "completed game not saved");
     let saved = b
         .block_on(repo.review_config(games.games[0].id))
@@ -863,7 +937,7 @@ fn real_stockfish_bridge_completion_live_cancel_and_reopen() {
 }
 
 #[test]
-fn dropped_pgn_without_pointer_is_read_and_opens_configuration() {
+fn dropped_pgn_without_pointer_fills_the_study_field() {
     let (bridge, wake) = bridge(Arc::new(NoEngine), Arc::new(MemoryRepo::default()));
     let path = std::env::temp_dir().join(format!("engineroom-drop-{}.pgn", std::process::id()));
     std::fs::write(&path, "1. e4 e5 *").expect("write PGN");
@@ -875,7 +949,6 @@ fn dropped_pgn_without_pointer_is_read_and_opens_configuration() {
         },
     );
     rt.state.bridge = Some(bridge);
-    rt.state.import.source = crate::state::ImportSource::File;
     rt.invalidate();
     rt.frame(0.0);
     rt.drop_files(vec![path.clone()], None);
@@ -883,8 +956,9 @@ fn dropped_pgn_without_pointer_is_read_and_opens_configuration() {
     wake.recv_timeout(Duration::from_secs(5))
         .expect("file read wake");
     rt.state.poll_bridge();
-    assert_eq!(rt.state.page, crate::state::Page::Configure);
+    assert_eq!(rt.state.page, crate::state::Page::Home);
     assert_eq!(rt.state.import.pgn.text, "1. e4 e5 *");
+    assert_eq!(rt.state.import.error, None);
     std::fs::remove_file(path).expect("remove PGN");
 }
 

@@ -3,26 +3,56 @@
 //! State transitions live on `features::import`; these intents add the
 //! bridge/file-dialog effects and the hand-off to the chosen game.
 use super::{ImportSource, Page, State};
+use crate::features::study::StudyInput;
 
 impl State {
     pub fn file_picker_available(&self) -> bool {
         self.import.file.dialog.is_some() || self.startup.enabled()
     }
-    pub fn select_import_source(&mut self, source: ImportSource) {
-        if source != self.import.source {
-            self.import.file.context = None;
+    /// Runs what the study field holds: analyses the game, looks the username
+    /// up or tells why the text is neither. Only this reaches the network.
+    pub fn confirm_study(&mut self) {
+        match &*self.import.study() {
+            StudyInput::Empty => {}
+            StudyInput::Game(_) => {
+                self.leave_chess();
+                self.analyze_draft();
+            }
+            StudyInput::Username(name) => self.search_username(name),
+            StudyInput::Invalid(error) => self.import.error = Some(error.clone()),
         }
-        self.cancel_chesscom();
-        self.import.source = source;
+    }
+    /// Lists the Chess.com games of `name` on the review page.
+    pub(crate) fn search_username(&mut self, name: &str) {
+        if self.import.pgn.text.trim() != name {
+            self.import.pgn.replace_text(name);
+        }
+        if self.page != Page::Home {
+            self.navigate(Page::Home);
+        }
+        self.chess_username_changed();
+        self.import.source = ImportSource::ChessCom;
+        self.import.chess.username.replace_text(name);
+        self.search_chesscom();
+    }
+    /// The person edited the field. Results stay while they still belong to it.
+    pub(crate) fn study_edited(&mut self) {
+        if self.import.shows_chess() {
+            return;
+        }
         self.import.error = None;
-        self.import.file.drag_over = false;
-        if source == ImportSource::ChessCom
-            && !self.preferences.chess_username.is_empty()
-            && self.import.chess.games.is_empty()
-            && !self.import.chess.searched
-        {
-            self.search_chesscom();
+        self.leave_chess();
+    }
+    /// Empties the field for another game.
+    pub(crate) fn clear_study(&mut self) {
+        self.import.pgn.replace_text("");
+        self.study_edited();
+    }
+    fn leave_chess(&mut self) {
+        if self.import.source == ImportSource::ChessCom {
+            self.chess_username_changed();
         }
+        self.import.source = ImportSource::Paste;
     }
 
     // -- Chess.com ---------------------------------------------------------
@@ -42,8 +72,9 @@ impl State {
     }
     pub fn forget_chesscom(&mut self) {
         self.preferences.chess_username.clear();
-        self.import.chess.username.replace_text("");
-        self.chess_username_changed();
+        if !self.import.shows_chess() {
+            self.import.chess.username.replace_text("");
+        }
     }
     pub fn search_chesscom(&mut self) {
         self.import.chess.clear_results();
@@ -134,10 +165,13 @@ impl State {
     /// Starts the analysis of a searched game, keeping the avatars and the
     /// player side that [`Self::select_chesscom`] resolves.
     pub fn analyze_chesscom(&mut self, index: usize) {
+        // The field keeps the username, and with it the other games listed.
+        let searched = self.import.pgn.text.clone();
         self.select_chesscom(index);
         if self.page == Page::Configure {
             self.start_review();
         }
+        self.import.pgn.replace_text(searched);
     }
     pub fn chess_select(&mut self, index: usize) {
         self.import.chess.select(index);
@@ -215,7 +249,10 @@ impl State {
         match result {
             Ok(pgn) => {
                 self.import.pgn.replace_text(&pgn);
-                self.prepare();
+                self.study_edited();
+                if let StudyInput::Invalid(error) = &*self.import.study() {
+                    self.import.error = Some(error.clone());
+                }
             }
             Err(error) => self.import.error = Some(error),
         }

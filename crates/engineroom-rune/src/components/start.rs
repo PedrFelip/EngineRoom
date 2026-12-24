@@ -1,34 +1,23 @@
 //! The start page: resume a session, see today's training or begin something.
-use super::{board, history, icons, puzzles, ui};
+use super::{board, history, icons, puzzles, study, study::Place, ui};
 use crate::{
     layout::Layout,
     session_style::SessionKey,
     state::{Page, RenderStatus, State},
 };
 use engineroom_backend::db::games::GameSummary;
-use rune::{Color, El, Icon, col, icon, row};
-use rune_kit::{Badge, Button, ButtonVariant, ControlSize, Kit};
-use shakmaty::Chess;
+use rune::{Color, El, col, icon, row};
+use rune_kit::{ControlSize, Kit};
 
-const GAP: f32 = 24.0;
-const MAX_BOARD: f32 = 400.0;
-/// Narrowest content that keeps two columns below the board.
-const TWO_COLUMNS: f32 = 640.0;
-const OTHER_SESSIONS: usize = 2;
-const RECENT_REVIEWS: usize = 3;
-
-/// The board side, which is also the width of the left column.
-fn board_size(layout: Layout, content: f32) -> f32 {
-    let size = (content * 0.42)
-        .min(layout.height * 0.42)
-        .clamp(160.0, MAX_BOARD);
-    (size / 8.0).floor() * 8.0
-}
+const GAP: f32 = 28.0;
+const BOARD: f32 = 216.0;
+/// Content width below which the board shrinks to leave room for the name.
+const NARROW: f32 = 520.0;
+const NARROW_BOARD: f32 = 160.0;
 
 /// What the page says about one open session.
 struct Session {
     key: SessionKey,
-    icon: &'static Icon,
     title: String,
     status: String,
     status_color: Color,
@@ -48,7 +37,6 @@ fn session(s: &State, key: SessionKey, k: &Kit) -> Option<Session> {
             let waiting = !over && entry.request.is_none() && game.human_turn();
             Some(Session {
                 key,
-                icon: &icons::GAME,
                 title: format!("{} × {}", game.game.white, game.game.black),
                 status: entry.status_label().into(),
                 status_color: if waiting {
@@ -78,7 +66,6 @@ fn session(s: &State, key: SessionKey, k: &Kit) -> Option<Session> {
             let progress = entry.progress().filter(|_| status == RenderStatus::Running);
             Some(Session {
                 key,
-                icon: &icons::REVIEW,
                 title: format!("{} × {}", data.game.white, data.game.black),
                 status: match progress {
                     Some((done, total)) => format!("Analisando {done} de {total}"),
@@ -103,53 +90,8 @@ fn session(s: &State, key: SessionKey, k: &Kit) -> Option<Session> {
     }
 }
 
-/// A row of a list: a full-width button with an icon, a title and what it leads to.
-fn link(
-    key: String,
-    glyph: &'static Icon,
-    title: String,
-    detail: String,
-    trailing: Option<El>,
-    k: &Kit,
-) -> El {
-    let accessible = format!("{title} · {detail}");
-    let muted = k.c.text_muted;
-    let button = Button::new(accessible)
-        .variant(ButtonVariant::Ghost)
-        .label_with(move |_font, ink| {
-            row()
-                .w_full()
-                .center_y()
-                .gap(12.0)
-                .child(icon(glyph, ui::icon_size::ACTION).color(muted))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(ui::label(title, 14.0, ink).truncate().w_full())
-                        .child(ui::label(detail, 12.0, muted).truncate().w_full()),
-                )
-                .children(trailing)
-        })
-        .build(k)
-        .h(56.0)
-        .key(key);
-    ui::list_row(button, false, k)
-}
-
-fn session_link(session: Session, k: &Kit) -> El {
-    let key = session.key;
-    let name = match key {
-        SessionKey::Review(id) => format!("open-review-{id}"),
-        SessionKey::Play(id) => format!("open-play-{id}"),
-    };
-    link(name, session.icon, session.title, session.status, None, k)
-        .on_press(move |s: &mut State| s.activate_session(key))
-}
-
 /// The session to resume beside its board.
-fn resume(session: Session, others: Vec<Session>, size: f32, below: bool, k: &Kit) -> El {
+fn resume(session: Session, narrow: bool, k: &Kit) -> El {
     let key = session.key;
     let mut details = col()
         .key("start-details")
@@ -162,9 +104,11 @@ fn resume(session: Session, others: Vec<Session>, size: f32, below: bool, k: &Ki
                 .child(
                     ui::label(
                         &session.title,
-                        if below { 18.0 } else { 24.0 },
+                        if narrow { 18.0 } else { 24.0 },
                         k.c.text_base,
                     )
+                    .key("start-title")
+                    .role("heading")
                     .wrap()
                     .w_full(),
                 )
@@ -197,193 +141,168 @@ fn resume(session: Session, others: Vec<Session>, size: f32, below: bool, k: &Ki
                 .on_press(move |s: &mut State| s.activate_session(key)),
         ),
     );
-    let others = (!others.is_empty()).then(|| {
-        col()
-            .key("start-others")
-            .w_full()
-            .gap(8.0)
-            .child(ui::section_title("Também abertas", k))
-            .child(ui::list(k).children(others.into_iter().map(|other| session_link(other, k))))
-    });
-    let hero = |details: El| {
-        row()
-            .key("start-session")
-            .w_full()
-            .items_start()
-            .gap(if below { 16.0 } else { GAP })
-            .child(
-                board::read_only(
-                    session.pieces,
-                    session.flipped,
-                    size,
-                    format!("Posição atual: {}", session.title),
-                )
-                .key("start-board"),
-            )
-            .child(details)
-    };
-    if below {
-        col()
-            .w_full()
-            .gap(16.0)
-            .child(hero(details))
-            .children(others)
-    } else {
-        hero(details.children(others))
-    }
-}
-
-/// The three ways to begin.
-fn actions(k: &Kit) -> El {
-    let action = |key: &str, glyph, title: &str, detail: &str| {
-        link(key.into(), glyph, title.into(), detail.into(), None, k)
-    };
-    ui::list(k)
-        .child(
-            action(
-                "start-new-game",
-                &icons::GAME,
-                "Jogar contra Stockfish",
-                "Escolha a força e a cor",
-            )
-            .on_press(State::open_play_setup),
-        )
-        .child(
-            action(
-                "start-import",
-                &icons::REVIEW,
-                "Revisar uma partida",
-                "De um arquivo, PGN ou Chess.com",
-            )
-            .on_press(|s: &mut State| s.navigate(Page::Home)),
-        )
-        .child(
-            action(
-                "start-training",
-                &icons::STAR,
-                "Treinar puzzles",
-                "No seu nível, um após o outro",
-            )
-            .on_press(|s: &mut State| s.navigate(Page::Puzzles)),
-        )
-}
-
-/// Nothing to resume: the ways to begin take the place of the session.
-fn welcome(size: f32, below: bool, k: &Kit) -> El {
-    let board = board::read_only(
-        crate::variation::board(&Chess::default()),
-        false,
-        size,
-        "Posição inicial".into(),
-    )
-    .key("start-board");
-    if below {
-        // The actions are the page here; the board would push them away.
-        return actions(k);
-    }
     row()
         .w_full()
-        .items_start()
-        .gap(GAP)
-        .child(board)
-        .child(actions(k).key("start-actions").w(0.0).grow(1.0))
+        .center_y()
+        .gap(if narrow { 16.0 } else { 24.0 })
+        .child(
+            board::read_only(
+                session.pieces,
+                session.flipped,
+                if narrow { NARROW_BOARD } else { BOARD },
+                format!("Posição atual: {}", session.title),
+            )
+            .key("start-board"),
+        )
+        .child(details)
 }
 
-/// Today's puzzle and goal. `wide` puts them side by side.
-fn today(s: &State, wide: bool, k: &Kit) -> El {
+/// Nothing to resume: the field below is what the page is for.
+fn welcome(k: &Kit) -> El {
+    row()
+        .w_full()
+        .flex_wrap()
+        .center_y()
+        .gap(12.0)
+        .child(
+            col()
+                .key("start-title")
+                .grow(1.0)
+                .min_w(200.0)
+                .child(ui::heading("Revise uma partida", k)),
+        )
+        .child(
+            ui::secondary_button("start-new-game", "Jogar contra Stockfish", k)
+                .on_press(State::open_play_setup),
+        )
+}
+
+/// Today's puzzle and goal, in a line.
+fn today(s: &State, k: &Kit) -> El {
     let t = &s.puzzles;
     let failed = t.overview.is_none()
         && !t.importing()
         && (!t.status.is_empty() || s.bridge_error.is_some());
-    let content = if failed {
-        col()
-            .key("start-puzzles-failed")
-            .gap(12.0)
-            .child(
-                ui::label(
-                    "Não foi possível carregar o puzzle de hoje.",
-                    14.0,
-                    k.c.text_muted,
-                )
-                .wrap()
-                .w_full(),
+    let (title, detail, button) = if failed {
+        (
+            ui::label("Puzzle diário", 14.0, k.c.text_base),
+            ui::label(
+                "Não foi possível carregar o puzzle de hoje.",
+                13.0,
+                k.c.text_muted,
             )
-            .child(
-                row().child(
-                    ui::secondary_button("start-puzzles", "Abrir puzzles", k)
-                        .on_press(|s: &mut State| s.navigate(Page::Puzzles)),
-                ),
-            )
+            .key("start-puzzles-failed"),
+            ui::secondary_button("start-puzzles", "Abrir puzzles", k)
+                .on_press(|s: &mut State| s.navigate(Page::Puzzles)),
+        )
     } else {
         let daily = puzzles::daily_summary(t, k);
-        let daily = col()
-            .gap(10.0)
-            .child(
-                row()
-                    .center_y()
-                    .gap(8.0)
-                    .child(ui::label("Puzzle diário", 15.0, k.c.text_base))
-                    .child(rune::el().grow(1.0))
-                    .child(ui::label(daily.tag, 13.0, daily.tag_color)),
-            )
-            .child(
-                ui::label(daily.detail, 13.0, k.c.text_muted)
-                    .wrap()
-                    .w_full(),
-            )
-            .child(
-                row().child(
-                    ui::secondary_button("start-daily", daily.action, k)
-                        .disabled(!daily.available)
-                        .opacity(if daily.available { 1.0 } else { 0.45 })
-                        .on_press(State::open_daily_puzzle),
-                ),
-            );
-        let goal = puzzles::goal(t, k);
-        if wide {
+        let goal = t.overview.as_ref().map_or_else(
+            || "Preparando os puzzles…".to_owned(),
+            |o| {
+                format!(
+                    "Meta de hoje: {} de {} acertos",
+                    o.progress.solved_today, o.goal
+                )
+            },
+        );
+        let reached = t
+            .overview
+            .as_ref()
+            .is_some_and(|o| o.goal > 0 && o.progress.solved_today >= o.goal);
+        (
             row()
-                .items_start()
-                .gap(32.0)
-                .child(daily.key("start-daily-card").w(0.0).grow(1.0))
-                .child(goal.key("start-goal").w(0.0).grow(1.0))
-        } else {
-            col()
-                .gap(16.0)
-                .child(goal.key("start-goal"))
-                .child(ui::rule(k))
-                .child(daily.key("start-daily-card"))
-        }
+                .gap(8.0)
+                .center_y()
+                .child(ui::label("Puzzle diário", 14.0, k.c.text_base))
+                .child(ui::label(daily.tag, 13.0, daily.tag_color)),
+            ui::label(
+                goal,
+                13.0,
+                if reached {
+                    k.c.success.fg
+                } else {
+                    k.c.text_muted
+                },
+            )
+            .key("start-goal"),
+            ui::secondary_button("start-daily", daily.action, k)
+                .disabled(!daily.available)
+                .opacity(if daily.available { 1.0 } else { 0.45 })
+                .help(daily.detail)
+                .on_press(State::open_daily_puzzle),
+        )
     };
-    ui::section("Hoje", content, k)
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(ui::section_title("Hoje", k))
+        .child(
+            row()
+                .w_full()
+                .px(10.0)
+                .center_y()
+                .gap(12.0)
+                .child(
+                    icon(&icons::STAR, ui::icon_size::ACTION)
+                        .color(k.c.text_muted)
+                        .a11y_hidden(),
+                )
+                .child(
+                    col()
+                        .key("start-today-text")
+                        .grow(1.0)
+                        .w(0.0)
+                        .gap(2.0)
+                        .child(title)
+                        .child(detail.wrap().w_full()),
+                )
+                .child(button),
+        )
 }
 
 fn recent_review(game: &GameSummary, k: &Kit) -> El {
     let id = game.id;
+    let name = format!("{} × {}", game.white, game.black);
     let date = history::display_date(&game.created_at);
-    let day = date.split(' ').next().unwrap_or_default();
-    link(
-        format!("start-recent-{id}"),
-        &icons::HISTORY,
-        format!("{} × {}", game.white, game.black),
-        format!(
-            "{day} · Brancas {:.1}% · Pretas {:.1}%",
-            game.accuracy_white, game.accuracy_black
-        ),
-        Some(
-            Badge::new(&game.result)
-                .mono()
-                .build(k)
-                .radius(ui::RADIUS_DETAIL),
-        ),
+    let day = date.split(' ').next().unwrap_or_default().to_owned();
+    ui::line(
+        row()
+            .center_y()
+            .gap(12.0)
+            .child(
+                col()
+                    .key("game")
+                    .grow(1.0)
+                    .w(0.0)
+                    .child(ui::label(&name, 14.0, k.c.text_base).truncate()),
+            )
+            .child(ui::label(&game.result, 13.0, k.c.text_muted).key("result"))
+            .child(row().key("date").w(80.0).justify_end().child(ui::label(
+                &day,
+                13.0,
+                k.c.text_muted,
+            ))),
+        false,
         k,
     )
+    .key(format!("start-recent-{id}"))
+    .focusable(true)
+    .press_on_return()
+    .role("button")
+    .label(format!("Abrir {name}, {}, {day}", game.result))
+    .help(format!(
+        "Brancas {:.1}% · Pretas {:.1}%",
+        game.accuracy_white, game.accuracy_black
+    ))
+    .hover_fill(k.c.layer_01)
     .on_press(move |s: &mut State| s.history_open(id, false))
 }
 
 fn recents(s: &State, k: &Kit) -> El {
     col()
         .w_full()
-        .gap(8.0)
+        .gap(4.0)
         .child(
             row()
                 .w_full()
@@ -395,79 +314,36 @@ fn recents(s: &State, k: &Kit) -> El {
                         .on_press(|s: &mut State| s.navigate(Page::History)),
                 ),
         )
-        .child(
-            ui::list(k).children(
-                s.history
-                    .items
-                    .iter()
-                    .take(RECENT_REVIEWS)
-                    .map(|game| recent_review(game, k)),
-            ),
-        )
+        .child(ui::rows().children(s.history.recent.iter().map(|game| recent_review(game, k))))
 }
 
-pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
-    let width = (layout.width - layout.padding() * 2.0).min(ui::PAGE_WIDTH);
-    let size = board_size(layout, width);
-    let two_columns = width >= TWO_COLUMNS;
-    let current = s
-        .sessions_to_continue()
-        .and_then(|(key, others)| Some((session(s, key, k)?, others)));
-    let resuming = current.is_some();
-    let mut content = col().w_full().gap(GAP).child(
-        ui::page_header(
-            if resuming { "Continuar" } else { "Começar" },
-            None,
-            None,
-            k,
-        )
-        .key("start-title"),
-    );
-    if let Some(error) = &s.history.error {
-        content = content.child(
-            ui::error_callout(&format!("{}: {error}", s.history.error_context()), k)
-                .key("start-error")
-                .w_full(),
-        );
-    }
-    content = match current {
-        Some((current, others)) => {
-            let others = others
-                .into_iter()
-                .filter_map(|key| session(s, key, k))
-                .take(OTHER_SESSIONS)
-                .collect();
-            let today = today(s, false, k).key("start-today");
-            let begin = col()
-                .key("start-begin")
-                .gap(10.0)
-                .child(ui::section_title("Começar", k))
-                .child(actions(k));
-            content
-                .child(resume(current, others, size, !two_columns, k).key("start-resume"))
-                .child(if two_columns {
-                    row()
-                        .key("start-columns")
-                        .w_full()
-                        .items_start()
-                        .gap(GAP)
-                        .child(today.w(size))
-                        .child(begin.w(0.0).grow(1.0))
-                } else {
-                    col()
-                        .key("start-columns")
-                        .w_full()
-                        .gap(GAP)
-                        .child(today)
-                        .child(begin.w_full())
-                })
-        }
-        None => content
-            .child(welcome(size, !two_columns, k).key("start-welcome"))
-            .child(today(s, two_columns, k).key("start-today")),
+pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
+    let width = (layout.width - layout.padding() * 2.0).min(ui::COLUMN);
+    let current = s.session_to_continue().and_then(|key| session(s, key, k));
+    let mut content = col().w_full().gap(GAP);
+    let error = match (&s.history.error, &s.history.recent_error) {
+        (Some(error), _) => Some(format!("{}: {error}", s.history.error_context())),
+        (None, Some(error)) => Some(format!(
+            "Não foi possível carregar as revisões salvas: {error}"
+        )),
+        (None, None) => None,
     };
-    if !s.history.items.is_empty() {
+    if let Some(error) = error {
+        content = content.child(ui::error_callout(&error, k).key("start-error").w_full());
+    }
+    let (head, place) = match current {
+        Some(current) => (
+            resume(current, width < NARROW, k).key("start-resume"),
+            Place::Start,
+        ),
+        None => (welcome(k).key("start-welcome"), Place::StartEmpty),
+    };
+    content = content
+        .child(head)
+        .child(study::field(s, place, k, layers))
+        .child(today(s, k).key("start-today"));
+    if !s.history.recent.is_empty() {
         content = content.child(recents(s, k).key("start-recents"));
     }
-    ui::page("start-page", content, layout.padding(), ui::PAGE_WIDTH)
+    ui::page("start-page", content, layout.padding(), ui::COLUMN)
 }

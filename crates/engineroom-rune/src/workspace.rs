@@ -10,9 +10,11 @@ use crate::{
     features::board::BoardView,
     game::Game,
     positions::{LiveKey, LiveResults},
+    session_style::SessionState,
     variation::Variations,
 };
 use engineroom_backend::review::types::{FocusSide, LearningFocus, ReviewConfig, ReviewResult};
+use shakmaty::Position as _;
 
 /// Engine session IDs are process-local and must change on every reopen,
 /// even for the same workspace key and within the same frame.
@@ -23,10 +25,7 @@ pub(super) fn next_session_id() -> String {
     format!("review-{id}")
 }
 
-/// Compact render state for one workspace entry.
-///
-/// The grouping pass packs this into the upper bits of each sidebar slot so
-/// the renderer does not re-read the analysis fields to pick a row subtitle.
+/// How far the analysis of one workspace entry got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RenderStatus {
     Preview,
@@ -36,37 +35,6 @@ pub(crate) enum RenderStatus {
 }
 
 impl RenderStatus {
-    /// Stable numeric code stored in a sidebar slot.
-    pub(crate) fn code(self) -> u32 {
-        match self {
-            Self::Preview => 0,
-            Self::Running => 1,
-            Self::Complete => 2,
-            Self::Error => 3,
-        }
-    }
-
-    /// Rebuilds a status from its packed code, rejecting reserved values.
-    pub(crate) fn from_code(code: u32) -> Option<Self> {
-        match code {
-            0 => Some(Self::Preview),
-            1 => Some(Self::Running),
-            2 => Some(Self::Complete),
-            3 => Some(Self::Error),
-            _ => None,
-        }
-    }
-
-    /// Short status shown in the sidebar subtitle.
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Preview => "Prévia",
-            Self::Running => "Em andamento",
-            Self::Complete => "Concluída",
-            Self::Error => "Erro",
-        }
-    }
-
     /// Full status shown in the row's accessible help.
     pub(crate) fn detail(self) -> &'static str {
         match self {
@@ -92,6 +60,7 @@ pub(crate) struct ReviewData {
     pub selected_candidate: usize,
     real_result: Option<ReviewResult>,
     training_counts: [std::cell::OnceCell<usize>; 2],
+    mistake_counts: [std::cell::OnceCell<usize>; 2],
     pub real_progress: Option<(usize, usize)>,
     pub bridge_error: Option<String>,
     pub session: crate::review_session::ReviewSession,
@@ -119,6 +88,7 @@ impl Default for ReviewData {
             selected_candidate: 0,
             real_result: None,
             training_counts: Default::default(),
+            mistake_counts: Default::default(),
             real_progress: None,
             bridge_error: None,
             session: Default::default(),
@@ -142,11 +112,13 @@ impl ReviewData {
 
     pub(crate) fn set_result(&mut self, result: Option<ReviewResult>) {
         self.training_counts = Default::default();
+        self.mistake_counts = Default::default();
         self.real_result = result;
     }
 
     pub(crate) fn result_mut(&mut self) -> Option<&mut ReviewResult> {
         self.training_counts = Default::default();
+        self.mistake_counts = Default::default();
         self.real_result.as_mut()
     }
 
@@ -159,6 +131,33 @@ impl ReviewData {
         };
         *self.training_counts[index].get_or_init(|| {
             crate::features::training::eligible_count_for(self.real_result.as_ref(), side)
+        })
+    }
+
+    /// Mistakes the learning side made: the moves "next mistake" visits.
+    pub(crate) fn mistake_count(&self) -> usize {
+        let side = self.focus.side;
+        let index = match side {
+            FocusSide::White => 0,
+            FocusSide::Black => 1,
+        };
+        *self.mistake_counts[index].get_or_init(|| {
+            let Some(result) = &self.real_result else {
+                return 0;
+            };
+            result
+                .moves
+                .iter()
+                .filter(|m| super::display_classification(m.classification).critical())
+                .filter(|m| {
+                    self.game
+                        .positions()
+                        .get(m.played.ply.saturating_sub(1))
+                        .is_some_and(|position| {
+                            position.turn().is_white() == (side == FocusSide::White)
+                        })
+                })
+                .count()
         })
     }
 
@@ -287,6 +286,32 @@ impl WorkspaceReview {
             RenderStatus::Running
         } else {
             RenderStatus::Preview
+        }
+    }
+
+    /// The sidebar group this review belongs to.
+    pub(crate) fn session_state(&self) -> SessionState {
+        match self.render_status() {
+            // Nothing runs until the person resumes it.
+            RenderStatus::Preview => SessionState::YourTurn,
+            RenderStatus::Running => SessionState::Running,
+            RenderStatus::Complete | RenderStatus::Error => SessionState::Ready,
+        }
+    }
+
+    /// The few words beside the review's name in the sidebar.
+    pub(crate) fn short_status(&self) -> String {
+        match self.render_status() {
+            RenderStatus::Preview => "Pausada".into(),
+            RenderStatus::Running => self
+                .progress()
+                .map_or_else(String::new, |(done, total)| format!("{done} de {total}")),
+            RenderStatus::Complete => match self.data.mistake_count() {
+                0 => "Sem erros".into(),
+                1 => "1 erro".into(),
+                count => format!("{count} erros"),
+            },
+            RenderStatus::Error => "Falhou".into(),
         }
     }
 
@@ -654,11 +679,6 @@ impl Workspace {
 }
 
 impl State {
-    /// Render status of one workspace entry, read straight from its data.
-    pub(crate) fn render_status_for(&self, entry: &WorkspaceReview) -> RenderStatus {
-        entry.render_status()
-    }
-
     pub(crate) fn data(&self) -> &ReviewData {
         self.workspace.data()
     }
@@ -908,6 +928,7 @@ impl WorkspaceReview {
                 selected_candidate: saved.view.selected_candidate.min(4),
                 real_result: result,
                 training_counts: Default::default(),
+                mistake_counts: Default::default(),
                 real_progress: progress,
                 bridge_error: None,
                 session: Default::default(),
@@ -1021,7 +1042,7 @@ mod tests {
         assert!(first_entry.data.real_result.is_some());
         // Render status comes straight from each entry, active or not.
         assert_eq!(
-            state.render_status_for(state.review_by_key(first).unwrap()),
+            state.review_by_key(first).unwrap().render_status(),
             crate::state::RenderStatus::Complete
         );
 

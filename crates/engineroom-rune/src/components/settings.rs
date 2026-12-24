@@ -106,7 +106,6 @@ fn preferences(s: &State, k: &Kit) -> El {
             )),
             k,
         ))
-        .child(shortcuts(k))
 }
 fn shortcuts(k: &Kit) -> El {
     let sidebar_keys: &[&str] = if cfg!(target_os = "macos") {
@@ -114,7 +113,22 @@ fn shortcuts(k: &Kit) -> El {
     } else {
         &["Ctrl", "B"]
     };
-    let rows: [(&str, &str, &[&str]); 17] = [
+    let search_keys: &[&str] = if cfg!(target_os = "macos") {
+        &["⌘", "K"]
+    } else {
+        &["Ctrl", "K"]
+    };
+    let rows: [(&str, &str, &[&str]); 19] = [
+        (
+            "Buscar",
+            "Encontra sessões, revisões salvas e ações.",
+            search_keys,
+        ),
+        (
+            "Sair das configurações",
+            "Volta à tela de onde você veio.",
+            &["Esc"],
+        ),
         (
             "Lance anterior",
             "Volta um lance na revisão ou na partida.",
@@ -600,58 +614,56 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
     let selected = match s.section {
         SettingsSection::Preferences => 0,
         SettingsSection::Analysis => 1,
-        SettingsSection::Storage => 2,
-        SettingsSection::About => 3,
+        SettingsSection::Shortcuts => 2,
+        SettingsSection::Storage => 3,
+        SettingsSection::About => 4,
     };
+    // In a small window a tab takes the room its name needs, not an equal share.
+    let mut tabs_kit = ui::segmented_kit(k);
+    tabs_kit.segments_fit_labels = true;
     let tabs = SegmentedControl::new(
-        &["Preferências", "Análise", "Armazenamento", "Sobre"],
+        &["Preferências", "Análise", "Atalhos", "Dados", "Sobre"],
         Some(selected),
     )
     .label("Seção de configurações")
-    .width(None)
+    .width(Some(
+        (layout.width - 2.0 * layout.padding()).min(ui::COLUMN),
+    ))
     .on_pick(|s: &mut State, index, _| {
-        s.section = match index {
+        s.review.select_open = false;
+        s.show_settings(match index {
             0 => SettingsSection::Preferences,
             1 => SettingsSection::Analysis,
-            2 => SettingsSection::Storage,
+            2 => SettingsSection::Shortcuts,
+            3 => SettingsSection::Storage,
             _ => SettingsSection::About,
-        };
-        s.review.select_open = false;
-        if index == 2 {
-            s.refresh_storage();
-        }
+        });
     })
-    .build(&ui::segmented_kit(k))
+    .build(&tabs_kit)
     .key("settings-tabs");
     let content = match s.section {
         SettingsSection::Preferences => preferences(s, k).key("settings-preferences"),
         SettingsSection::Analysis => analysis(s, k, layers).key("settings-analysis"),
+        SettingsSection::Shortcuts => shortcuts(k).key("settings-shortcuts"),
         SettingsSection::Storage => storage(s, k).key("settings-storage"),
         SettingsSection::About => about(s, k).key("settings-about"),
     };
-    let header = ui::page_header(
-        "Configurações",
-        None,
-        Some(
-            ui::secondary_button("settings-close", "Concluir", k)
-                .on_press(|s: &mut State| s.navigate(s.previous_page)),
+    ui::screen(
+        ui::bar("Configurações", None, k),
+        ui::page(
+            "settings-page",
+            col()
+                .gap(ui::PAGE_GAP)
+                .child(tabs)
+                .children(
+                    s.preference_sync
+                        .error
+                        .as_ref()
+                        .map(|error| ui::error_callout(error, k).w_full().key("preference-error")),
+                )
+                .child(content),
+            layout.padding(),
+            ui::COLUMN,
         ),
-        k,
-    );
-    ui::page(
-        "settings-page",
-        col()
-            .gap(ui::PAGE_GAP)
-            .child(header)
-            .child(tabs)
-            .children(
-                s.preference_sync
-                    .error
-                    .as_ref()
-                    .map(|error| ui::error_callout(error, k).w_full().key("preference-error")),
-            )
-            .child(content),
-        layout.padding(),
-        ui::PAGE_WIDTH,
     )
 }

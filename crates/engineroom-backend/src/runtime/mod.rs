@@ -52,8 +52,8 @@ mod shutdown;
 mod tasks;
 
 pub use api::{
-    BackendError, BackendEvent, Command, DataEvent, Lifecycle, LifecycleOrigin, PuzzleEvent, Query,
-    Queue, Service, TaskKind,
+    BackendError, BackendEvent, Command, DataEvent, GameList, Lifecycle, LifecycleOrigin,
+    ListScope, PuzzleEvent, Query, Queue, Service, TaskKind,
 };
 pub use ports::{FileReader, Library, LocalFileReader, PuzzleStore, Wake};
 pub use queue::OutboxStats;
@@ -516,7 +516,7 @@ impl BackendHandle {
                 return puzzles.push(PuzzleIntent::Overview(history));
             }
             Query::PuzzleHistory { page } => return puzzles.push(PuzzleIntent::History(page)),
-            Query::ListGames { cursor } => HistoryIntent::ListGames(cursor),
+            Query::ListGames(list) => HistoryIntent::ListGames(list),
             Query::LoadGame {
                 id,
                 reanalyze,

@@ -40,9 +40,10 @@ impl SqliteRepository {
         &self,
         limit: usize,
         cursor: Option<crate::db::games::GameCursor>,
+        filter: crate::db::games::GameFilter,
     ) -> Result<crate::db::games::GamePage> {
         self.db("games.list", ReviewErrorCode::Persistence, move |c| {
-            Store::new(c).list_page(limit, cursor.as_ref())
+            Store::new(c).list_page(limit, cursor.as_ref(), &filter)
         })
         .await
     }

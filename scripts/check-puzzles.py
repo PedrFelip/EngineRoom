@@ -15,7 +15,7 @@ def load(name):
 
 for name in ("puzzles-home", "puzzles-home-light", "puzzles-home-new"):
     keys, texts = load(name)
-    assert {"puzzle-adaptive", "puzzle-daily", "puzzle-goal", "puzzle-records"} <= keys, name
+    assert {"puzzle-adaptive", "puzzle-daily", "puzzle-goal-trigger", "puzzle-records"} <= keys, name
     assert "chessboard" not in keys, name
     new = name == "puzzles-home-new"
     assert ("Nível 1" if new else "Nível 8") in texts, name

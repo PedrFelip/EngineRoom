@@ -1,0 +1,6 @@
+{"events":[
+  {"t":0.2,"type":"key","name":"k","base":"k","cmd":true},
+  {"t":0.6,"type":"type","text":"config"},
+  {"t":0.9,"type":"key","name":"Down"},
+  {"t":1.2,"type":"key","name":"Enter"}
+]}

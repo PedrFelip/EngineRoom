@@ -238,7 +238,7 @@ pub fn workspace_scene() -> State {
 }
 
 /// Three saved reviews, as the history lists them.
-pub fn saved_reviews() -> crate::features::history::HistoryItems {
+pub fn saved_reviews() -> Vec<engineroom_backend::db::games::GameSummary> {
     use engineroom_backend::db::games::GameSummary;
     let games = [
         ("José Silva", "Ana Costa", "1-0", "auto-deep", 91.4, 78.2),
@@ -284,8 +284,7 @@ pub fn start_scene(s: &mut State, sessions: State) {
     *s = sessions;
     s.navigate(crate::state::Page::Start);
     s.puzzles = crate::puzzles::Training::fixture_with_progress();
-    s.history.items = saved_reviews();
-    s.history.total = 3;
+    s.history.recent = saved_reviews();
 }
 
 /// Populate named folders for deterministic sidebar scenes.
