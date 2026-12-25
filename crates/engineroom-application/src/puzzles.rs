@@ -271,6 +271,15 @@ pub struct Topics(u16);
 impl Topics {
     pub const ALL: Self = Self(u16::MAX >> (u16::BITS as usize - TOPICS.len()));
 
+    /// Persisted by topic index. Append new topics without reordering existing ones.
+    pub fn bits(self) -> u16 {
+        self.0
+    }
+
+    pub fn from_bits(bits: u16) -> Self {
+        Self(bits & Self::ALL.0)
+    }
+
     pub fn insert(&mut self, word: &str) {
         if let Some(index) = TOPICS.iter().position(|topic| *topic == word) {
             self.0 |= 1 << index;

@@ -952,19 +952,22 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                     ),
             );
             if !r.failed {
-                panel = panel.child(
-                    ui::label(
-                        if t.mode == Mode::Topic {
-                            "Vale XP e conta para a meta. O rating não muda."
-                        } else {
-                            "Dica ou solução conta como derrota."
-                        },
-                        12.,
-                        k.c.text_muted,
-                    )
-                    .wrap()
-                    .key("puzzle-warning"),
-                );
+                let warning = ui::label(
+                    if t.mode == Mode::Topic {
+                        "Vale XP e conta para a meta. O rating não muda."
+                    } else {
+                        "Dica ou solução conta como derrota."
+                    },
+                    13.,
+                    k.c.text_muted,
+                )
+                .wrap()
+                .key("puzzle-warning");
+                if stacked {
+                    content = content.child(warning);
+                } else {
+                    panel = panel.child(warning);
+                }
             }
         }
         panel = panel.child(

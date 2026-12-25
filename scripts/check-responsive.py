@@ -52,6 +52,10 @@ for path in paths:
         assert w == h and w % 8 == 0 and y + h <= height, path.name
         assert "evaluation-meter" not in keyed
         assert "puzzle-reveal" in keyed and "puzzle-home" in keyed
+        _, top, _, warning_h = keyed["puzzle-warning"]["rect"]
+        assert 0 <= top and top + warning_h <= height, (path.name, "hint penalty visible")
+        if "compact-hint" in keyed:
+            assert top + warning_h <= y, (path.name, "hint penalty above board")
     elif "chessboard" in keyed:
         board = keyed["chessboard"]["rect"]
         meter = keyed["evaluation-meter"]["rect"]

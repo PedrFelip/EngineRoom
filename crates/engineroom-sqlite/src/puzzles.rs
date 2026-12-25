@@ -59,7 +59,7 @@ pub fn build(
     db.execute_batch(
         "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-16384;
     BEGIN; CREATE TABLE puzzles(id TEXT,fen TEXT,moves TEXT,rating INTEGER,themes TEXT);
-    CREATE TABLE metadata(total INTEGER,etag TEXT);",
+    CREATE TABLE metadata(total INTEGER,etag TEXT,topic_mask INTEGER NOT NULL);",
     )?;
     let total = fill(&mut db.prepare("INSERT INTO puzzles VALUES (?,?,?,?,?)")?)?;
     if total == 0 {
@@ -69,7 +69,11 @@ pub fn build(
         return Err("Importação cancelada".into());
     }
     db.execute_batch("CREATE INDEX difficulty ON puzzles(rating);")?;
-    db.execute("INSERT INTO metadata VALUES (?,?)", params![total, etag])?;
+    let mask = scan_topics(&db, cancel)?.bits();
+    db.execute(
+        "INSERT INTO metadata VALUES (?,?,?)",
+        params![total, etag, mask],
+    )?;
     db.execute_batch("COMMIT")?;
     db.close().map_err(|(_, e)| e)?;
     File::options().write(true).open(&tmp)?.sync_all()?;
@@ -147,21 +151,30 @@ fn nearest(
         None => Err("Não foi possível ler uma solução válida".into()),
     }
 }
-/// Rows read to learn which topics a library has. Every library larger than
-/// this has all of the common ones among its first rows.
-const TOPIC_SAMPLE: usize = 20_000;
-
 fn topics(path: &Path) -> Result<Topics> {
     if !path.try_exists()? {
         return Ok(Topics::default());
     }
     let db = open(path)?;
-    let mut stmt = db.prepare("SELECT themes FROM puzzles LIMIT ?")?;
-    let mut rows = stmt.query([TOPIC_SAMPLE])?;
+    let mut metadata = db.prepare("SELECT * FROM metadata")?;
+    if let Ok(index) = metadata.column_index("topic_mask") {
+        let bits = metadata.query_row([], |r| r.get(index))?;
+        return Ok(Topics::from_bits(bits));
+    }
+    // Libraries built before the mask was added can be opened read-only.
+    scan_topics(&db, &AtomicBool::new(false))
+}
+
+fn scan_topics(db: &Connection, cancel: &AtomicBool) -> Result<Topics> {
+    let mut stmt = db.prepare("SELECT themes FROM puzzles")?;
+    let mut rows = stmt.query([])?;
     let mut found = Topics::default();
     while found != Topics::ALL
         && let Some(row) = rows.next()?
     {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Importação cancelada".into());
+        }
         for word in row.get_ref(0)?.as_str()?.split_ascii_whitespace() {
             found.insert(word);
         }
@@ -192,6 +205,15 @@ fn profile(dir: &Path) -> Result<Connection> {
 pub fn record(dir: &Path, s: Score, a: &Attempt, daily: Option<i64>) -> Result<()> {
     let mut db = profile(dir)?;
     let tx = db.transaction()?;
+    // Claim the daily result before changing any score or attempt history.
+    if let Some(day) = daily
+        && tx.execute(
+            "UPDATE daily SET outcome=?,seconds=? WHERE day=? AND puzzle=? AND outcome IS NULL",
+            params![a.outcome, a.seconds, day, a.id],
+        )? == 0
+    {
+        return Ok(());
+    }
     tx.execute(
         "INSERT OR REPLACE INTO profile VALUES (1,?,?,?)",
         params![s.rating, s.xp, s.tries],
@@ -200,12 +222,6 @@ pub fn record(dir: &Path, s: Score, a: &Attempt, daily: Option<i64>) -> Result<(
         "INSERT INTO attempts(puzzle,difficulty,outcome,seconds,delta,xp) VALUES(?,?,?,?,?,?)",
         params![a.id, a.difficulty, a.outcome, a.seconds, a.delta, a.xp],
     )?;
-    if let Some(day) = daily {
-        tx.execute(
-            "UPDATE daily SET outcome=?,seconds=? WHERE day=? AND outcome IS NULL",
-            params![a.outcome, a.seconds, day],
-        )?;
-    }
     tx.commit()?;
     Ok(())
 }
@@ -482,7 +498,24 @@ fn daily_puzzle_survives_a_new_library_and_records_the_first_result() {
 
     let day = Some(first.today);
     record(dir.path(), Score::default(), &attempt(&id, "Erro"), day).unwrap();
-    record(dir.path(), Score::default(), &attempt(&id, "Acerto"), day).unwrap();
+    let duplicate = Score {
+        rating: 1600,
+        xp: 100,
+        tries: 2,
+    };
+    record(dir.path(), duplicate, &attempt(&id, "Acerto"), day).unwrap();
+    let saved = progress(dir.path()).unwrap().0;
+    assert_eq!((saved.rating, saved.xp, saved.tries), (1500, 0, 0));
+    let attempts = history(dir.path(), 0).unwrap();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].outcome, "Erro");
+    assert_eq!(
+        overview_at(&new, dir.path(), History::default(), noon)
+            .unwrap()
+            .progress
+            .solved_today,
+        0
+    );
     let done = overview_at(&new, dir.path(), History::default(), noon)
         .unwrap()
         .daily
@@ -609,6 +642,39 @@ fn recent_days_end_at_the_current_rating() {
     .unwrap();
     let o = overview_at(&lib, dir.path(), History::default(), now).unwrap();
     assert!(o.days.windows(2).all(|pair| pair[0].day < pair[1].day));
+}
+
+#[test]
+fn rare_topic_after_twenty_thousand_rows_is_saved_and_visible_in_legacy_libraries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lib");
+    build(
+        &path,
+        "test",
+        |insert| {
+            for i in 0..=20_000 {
+                insert.execute((
+                    i.to_string(),
+                    "",
+                    "",
+                    1500,
+                    if i == 20_000 { "fork" } else { "short" },
+                ))?;
+            }
+            Ok(20_001)
+        },
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let db = Connection::open(&path).unwrap();
+    let mask: u16 = db
+        .query_row("SELECT topic_mask FROM metadata", [], |r| r.get(0))
+        .unwrap();
+    assert!(Topics::from_bits(mask).iter().eq(["fork"]));
+    assert!(topics(&path).unwrap().iter().eq(["fork"]));
+    db.execute_batch("ALTER TABLE metadata DROP COLUMN topic_mask")
+        .unwrap();
+    assert!(topics(&path).unwrap().iter().eq(["fork"]));
 }
 
 #[test]
