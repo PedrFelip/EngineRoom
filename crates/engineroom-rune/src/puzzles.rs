@@ -637,12 +637,13 @@ impl Training {
             (1, 11, 1691),
             (0, 7, 1684),
         ]
+        .into_iter()
         .map(|(ago, solved, rating)| puzzles::Day {
             day: o.today - ago,
             solved,
             rating,
         })
-        .to_vec();
+        .collect();
         t
     }
     pub fn busy(&self) -> bool {
