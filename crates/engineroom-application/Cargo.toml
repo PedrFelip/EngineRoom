@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
+smallvec = { version = "1", features = ["const_generics"] }
 tokio = { version = "1", features = ["sync", "macros", "time", "rt"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

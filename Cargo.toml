@@ -37,6 +37,7 @@ opt-level = 0
 incremental = true
 
 [dependencies]
+smallvec = { version = "1", features = ["const_generics"] }
 rfd = "0.18"
 rodio = "0.23"
 blake3 = "1"

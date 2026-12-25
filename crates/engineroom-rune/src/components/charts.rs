@@ -145,9 +145,11 @@ pub(super) fn week_bars(days: &[Day], today: i64, goal: u32, height: f32, k: &Ki
         .child(row().w_full().h_full().gap(8.0).children(bars))
 }
 
+type PlotPoints = smallvec::SmallVec<[[f32; 2]; RECENT_DAYS as usize]>;
+
 /// Where each day falls in a `width` × `height` plot, and the ratings at its
 /// top and bottom.
-fn plot(days: &[Day], today: i64, width: f32, height: f32) -> (Vec<[f32; 2]>, i32, i32) {
+fn plot(days: &[Day], today: i64, width: f32, height: f32) -> (PlotPoints, i32, i32) {
     let low = days.iter().map(|day| day.rating).min().unwrap_or(0);
     let high = days.iter().map(|day| day.rating).max().unwrap_or(0);
     // A few points of change must not look like a cliff.
@@ -188,7 +190,8 @@ pub(super) fn rating_curve(
         point[0] += INSET;
         point[1] += INSET;
     }
-    let mut area = points.clone();
+    let mut area = Vec::with_capacity(points.len() + 2);
+    area.extend_from_slice(&points);
     area.push([points[points.len() - 1][0], tall]);
     area.push([points[0][0], tall]);
     let end = points[points.len() - 1];
@@ -204,7 +207,7 @@ pub(super) fn rating_curve(
     }
     let shape = shape
         .fill(area, k.c.bg_accent.alpha(0.12))
-        .stroke(points.clone(), 2.0, k.c.bg_accent)
+        .stroke(points.to_vec(), 2.0, k.c.bg_accent)
         .fill(dot(6.0), k.c.bg_base)
         .fill(dot(4.0), k.c.bg_accent)
         .view_box(drawn, tall);
@@ -306,6 +309,20 @@ mod tests {
         // 2000-01-01 was a Saturday.
         assert_eq!(weekday(2_451_545), "S");
         assert_eq!(weekday(2_451_546), "D");
+    }
+
+    #[test]
+    fn the_curve_keeps_a_month_inline_and_handles_extra_dates() {
+        let mut days = engineroom_backend::puzzles::RecentDays::new();
+        for n in 1..=RECENT_DAYS {
+            days.push(day(n, 1, 1500));
+        }
+        assert!(!days.spilled());
+        assert!(!plot(&days, RECENT_DAYS, 290., 100.).0.spilled());
+        days.push(day(RECENT_DAYS + 1, 1, 1500));
+        let (points, _, _) = plot(&days, RECENT_DAYS, 290., 100.);
+        assert_eq!(points.len(), days.len());
+        assert!(points.spilled());
     }
 
     #[test]

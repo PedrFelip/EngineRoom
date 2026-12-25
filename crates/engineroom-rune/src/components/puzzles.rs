@@ -4,7 +4,7 @@ use crate::{
     puzzles::{GOALS, Mode, Screen, Training, signed},
     state::{FrameAnalysis, State},
 };
-use engineroom_backend::puzzles::{Level, Overview};
+use engineroom_backend::puzzles::{Level, Overview, Topics};
 use rune::{Color, El, col, el, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Select};
 use shakmaty::Role;
@@ -541,9 +541,9 @@ fn records_card(t: &Training, k: &Kit) -> El {
 }
 
 /// One theme at a time, for whoever wants to insist on it.
-fn topics_card(t: &Training, topics: &[&'static str], k: &Kit) -> El {
+fn topics_card(t: &Training, topics: &Topics, k: &Kit) -> El {
     let current = t.topic.filter(|_| t.in_progress(Mode::Topic));
-    let chips = topics.iter().map(|&topic| {
+    let chips = topics.iter().map(|topic| {
         let name = topic_name(topic);
         let title = if current == Some(topic) {
             format!("{name} · continuar")

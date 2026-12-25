@@ -75,7 +75,7 @@ pub fn signed(n: i32) -> String {
 pub struct Round {
     /// Where the player starts and every move since, for the replay.
     start: shakmaty::Chess,
-    played: Vec<shakmaty::Move>,
+    played: puzzles::MoveLine,
     pub motion: crate::puzzle_motion::Motion,
     pub hint: u8,
     pub wrong: Option<usize>,
@@ -544,9 +544,9 @@ impl Training {
                     puzzle,
                     result: None,
                 }),
-                days: Vec::new(),
+                days: puzzles::RecentDays::new(),
                 rating_before: 1500,
-                topics: puzzles::TOPICS.to_vec(),
+                topics: puzzles::Topics::ALL,
             }),
             fixture: true,
             started: true,

@@ -1,7 +1,7 @@
 //! Build a disposable database alongside the live one. Only publish a closed file.
 use engineroom_application::puzzles::{
     Attempt, DEFAULT_GOAL, Daily, Day, History, Overview, PAGE_SIZE, Puzzle, RECENT_DAYS, Recent,
-    Score, StoreResult, TOPICS, daily_target,
+    RecentDays, Score, StoreResult, Topics, daily_target,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
@@ -151,28 +151,22 @@ fn nearest(
 /// this has all of the common ones among its first rows.
 const TOPIC_SAMPLE: usize = 20_000;
 
-fn topics(path: &Path) -> Result<Vec<&'static str>> {
+fn topics(path: &Path) -> Result<Topics> {
     if !path.try_exists()? {
-        return Ok(Vec::new());
+        return Ok(Topics::default());
     }
     let db = open(path)?;
     let mut stmt = db.prepare("SELECT themes FROM puzzles LIMIT ?")?;
     let mut rows = stmt.query([TOPIC_SAMPLE])?;
-    let mut found = [false; TOPICS.len()];
-    while !found.iter().all(|found| *found)
+    let mut found = Topics::default();
+    while found != Topics::ALL
         && let Some(row) = rows.next()?
     {
         for word in row.get_ref(0)?.as_str()?.split_ascii_whitespace() {
-            if let Some(index) = TOPICS.iter().position(|topic| *topic == word) {
-                found[index] = true;
-            }
+            found.insert(word);
         }
     }
-    Ok(TOPICS
-        .into_iter()
-        .zip(found)
-        .filter_map(|(topic, found)| found.then_some(topic))
-        .collect())
+    Ok(found)
 }
 pub fn next(path: &Path, rating: i32, topic: Option<&str>, recent: &Recent) -> Result<Puzzle> {
     let db = open(path)?;
@@ -288,13 +282,13 @@ fn fold(db: &Connection, history: &mut History) -> Result<()> {
 
 /// Walks back from the last attempt, so only the days shown are read. `rating`
 /// is the one after that attempt.
-fn recent_days(db: &Connection, today: i64, mut rating: i32) -> Result<(Vec<Day>, i32)> {
+fn recent_days(db: &Connection, today: i64, mut rating: i32) -> Result<(RecentDays, i32)> {
     let mut day_of = db.prepare(DAY)?;
     let mut stmt =
         db.prepare("SELECT played,outcome='Acerto',delta FROM attempts ORDER BY seq DESC")?;
     let mut rows = stmt.query([])?;
     let (mut day, mut start, mut end) = (0, 0, 0);
-    let mut days: Vec<Day> = Vec::new();
+    let mut days = RecentDays::new();
     while let Some(r) = rows.next()? {
         let played: i64 = r.get(0)?;
         if !(start..end).contains(&played) {
@@ -580,7 +574,7 @@ fn recent_days_end_at_the_current_rating() {
     let lib = library(dir.path(), "lib", 0..10);
     let now = 1_790_000_000;
     let empty = overview_at(&lib, dir.path(), History::default(), now).unwrap();
-    assert_eq!((empty.days, empty.rating_before), (Vec::new(), 1500));
+    assert_eq!((empty.days, empty.rating_before), (RecentDays::new(), 1500));
     let db = profile(dir.path()).unwrap();
     db.execute("INSERT INTO profile VALUES (1,1530,0,4)", [])
         .unwrap();
@@ -643,7 +637,7 @@ fn a_topic_limits_the_puzzles_and_repeats_once_all_are_recent() {
         &AtomicBool::new(false),
     )
     .unwrap();
-    assert_eq!(topics(&path).unwrap(), ["fork", "pin"]);
+    assert!(topics(&path).unwrap().iter().eq(["fork", "pin"]));
     let mut recent = Recent::default();
     let mut seen = std::collections::BTreeSet::new();
     for _ in 0..3 {

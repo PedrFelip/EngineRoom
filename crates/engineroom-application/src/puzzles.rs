@@ -1,5 +1,6 @@
 //! A Lichess line starts with the opponent's last move.
 use shakmaty::{CastlingMode, Chess, Move, Position, fen::Fen, uci::UciMove};
+use smallvec::SmallVec;
 use std::{path::PathBuf, sync::atomic::AtomicBool};
 
 #[derive(Clone, Debug)]
@@ -9,7 +10,7 @@ pub struct Puzzle {
     pub themes: String,
     pub position: Chess,
     pub last: Move,
-    pub line: Vec<Move>,
+    pub line: MoveLine,
 }
 
 impl Puzzle {
@@ -28,7 +29,7 @@ impl Puzzle {
             .ok()?;
         position.play_unchecked(last);
         let mut check = position.clone();
-        let mut line = Vec::new();
+        let mut line = MoveLine::new();
         for word in words {
             let m = word.parse::<UciMove>().ok()?.to_move(&check).ok()?;
             check.play_unchecked(m);
@@ -235,11 +236,11 @@ pub struct Overview {
     pub history: History,
     pub daily: Option<Daily>,
     /// The last [`RECENT_DAYS`] days that had an attempt, oldest first.
-    pub days: Vec<Day>,
+    pub days: RecentDays,
     /// Rating before the first attempt of `days`, or the current one.
     pub rating_before: i32,
     /// The [`TOPICS`] the library has puzzles of.
-    pub topics: Vec<&'static str>,
+    pub topics: Topics,
 }
 
 /// Lichess themes offered for focused training, in display order.
@@ -257,6 +258,36 @@ pub const TOPICS: [&str; 12] = [
     "defensiveMove",
     "hangingPiece",
 ];
+
+/// Longer imported lines spill to the heap.
+pub type MoveLine = SmallVec<[Move; 8]>;
+
+/// A clock change can put additional dates inside the query window.
+pub type RecentDays = SmallVec<[Day; RECENT_DAYS as usize]>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Topics(u16);
+
+impl Topics {
+    pub const ALL: Self = Self(u16::MAX >> (u16::BITS as usize - TOPICS.len()));
+
+    pub fn insert(&mut self, word: &str) {
+        if let Some(index) = TOPICS.iter().position(|topic| *topic == word) {
+            self.0 |= 1 << index;
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &'static str> {
+        TOPICS
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, topic)| (self.0 & (1 << index) != 0).then_some(topic))
+    }
+}
 
 /// Days covered by [`Overview::days`], today included.
 pub const RECENT_DAYS: i64 = 30;
@@ -420,6 +451,32 @@ pub fn daily_target(day: i64, total: i64) -> (i32, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn topic_mask_preserves_display_order_and_ignores_unknowns() {
+        let mut topics = Topics::default();
+        topics.insert("unknown");
+        assert!(topics.is_empty());
+        for word in ["pin", "fork", "pin"] {
+            topics.insert(word);
+        }
+        assert!(topics.iter().eq(["fork", "pin"]));
+        for word in TOPICS {
+            topics.insert(word);
+        }
+        assert_eq!(topics, Topics::ALL);
+        assert!(topics.iter().eq(TOPICS));
+    }
+
+    #[test]
+    fn imported_lines_can_exceed_inline_capacity() {
+        let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        let parse = |moves| Puzzle::parse(String::new(), 1500, String::new(), fen, moves).unwrap();
+        assert!(!parse("e2e4 e7e5").line.spilled());
+        let puzzle = parse("e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d4 e5d4");
+        assert_eq!(puzzle.line.len(), 9);
+        assert!(puzzle.line.spilled());
+    }
+
     #[test]
     fn levels_get_longer_and_start_at_one() {
         let of = |xp| {
