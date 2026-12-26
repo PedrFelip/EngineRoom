@@ -312,7 +312,7 @@ mod tests {
         position.pv[0] = "g1f3".parse().unwrap();
         position.lines[0].pv[0] = "g1f3".parse().unwrap();
         let budget = EvidenceBudget {
-            mode: Mode::Time,
+            mode: Mode::Time.into(),
             value: 250,
             multipv: 1,
         };
@@ -346,7 +346,7 @@ mod tests {
         let game = extract("1. e4 e5 2. Nf3").unwrap();
         let review = ContextualReview::new(&game, "sf19", Some((2, 16)));
         let budget = EvidenceBudget {
-            mode: Mode::Depth,
+            mode: Mode::Depth.into(),
             value: 12,
             multipv: 1,
         };
@@ -374,7 +374,7 @@ mod tests {
         let game = extract("1. e4 e5 2. Nf3").unwrap();
         let review = ContextualReview::new(&game, "sf19", None);
         let budget = EvidenceBudget {
-            mode: Mode::Time,
+            mode: Mode::Time.into(),
             value: 100,
             multipv: 1,
         };
@@ -440,7 +440,7 @@ mod tests {
         let rb = ContextualReview::new(&b, "sf19", None);
         assert_eq!(a.fens[4], b.fens[4]);
         let budget = EvidenceBudget {
-            mode: Mode::Depth,
+            mode: Mode::Depth.into(),
             value: 12,
             multipv: 1,
         };

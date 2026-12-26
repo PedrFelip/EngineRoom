@@ -68,7 +68,6 @@ pub struct Candidate {
     pub moves: Vec<Move>,
     pub san: Vec<String>,
     pub cp: i32,
-    pub win_pct: f64,
     pub depth: usize,
 }
 /// Display index (a8 = 0 .. h1 = 63) of a square, matching the board tiles.

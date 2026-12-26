@@ -118,6 +118,8 @@ pub enum Classification {
     Excelente,
     Bom,
     Imprecisao,
+    // Older reviews stored missed opportunities as a separate classification.
+    #[serde(alias = "miss")]
     Erro,
     Blunder,
 }
@@ -265,11 +267,30 @@ pub enum EvidenceScope {
     FenOnly,
 }
 
+/// Historical search units. Nodes are readable but not a supported engine command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EvidenceMode {
+    Depth,
+    Time,
+    Nodes,
+}
+
+impl From<crate::db::mode::Mode> for EvidenceMode {
+    fn from(mode: crate::db::mode::Mode) -> Self {
+        use crate::db::mode::Mode;
+        match mode {
+            Mode::Depth => Self::Depth,
+            Mode::Time => Self::Time,
+        }
+    }
+}
+
 /// Requested search parameters, independent of the returned depth and lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceBudget {
-    pub mode: crate::db::mode::Mode,
+    pub mode: EvidenceMode,
     pub value: u32,
     pub multipv: u32,
 }
@@ -395,6 +416,59 @@ pub struct PgnMeta {
     pub event: Option<String>,
     pub plies: usize,
 }
+/// Side of a game the user chose to learn from.
+///
+/// Kept separate from the PGN tags: a side is a spectator/training choice, not
+/// PGN metadata, and an empty focus never presumes the user's identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FocusSide {
+    #[default]
+    White,
+    Black,
+}
+impl FocusSide {
+    /// Side-to-move letter used by the training selector and Luau scripts.
+    #[must_use]
+    pub fn uci_letter(self) -> &'static str {
+        match self {
+            Self::White => "w",
+            Self::Black => "b",
+        }
+    }
+    /// The opposite side, used when a filter has no eligible mistakes.
+    #[must_use]
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::White => Self::Black,
+            Self::Black => Self::White,
+        }
+    }
+}
+
+/// How the user's identity for a game was established, if at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FocusIdentity {
+    /// Generic PGN: never presume who the user is.
+    #[default]
+    Unknown,
+    /// A verified Chess.com search matched exactly one PGN player.
+    Inferred,
+    /// The user explicitly chose the player whose moves to train.
+    Explicit,
+}
+
+/// Per-game learning focus shared by the critical list and the training flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LearningFocus {
+    pub side: FocusSide,
+    pub identity: FocusIdentity,
+    /// Set only by an explicit user choice; board flips must not override it.
+    #[serde(default)]
+    pub explicit: bool,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AnalysisKind {
     #[default]
@@ -439,8 +513,14 @@ pub struct LiveRequest {
     pub source_fen: Option<String>,
     #[serde(default)]
     pub source_analysis: Option<PositionAnalysis>,
+    /// Restricts the search to these UCI moves (`go ... searchmoves`), each
+    /// scored on its own MultiPV line in one search of `fen`. Used to grade a
+    /// training attempt against the best and played moves at the same depth;
+    /// such a restricted search is never cached or classified.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub search_moves: Vec<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSettings {
     pub search_seconds: u32,
@@ -514,6 +594,22 @@ pub struct Envelope {
     pub request_id: Option<u64>,
     #[serde(flatten)]
     pub event: Event,
+}
+
+#[test]
+fn legacy_miss_reads_as_erro_and_writes_the_canonical_name() {
+    let class: Classification = serde_json::from_str(r#""miss""#).unwrap();
+    assert_eq!(class, Classification::Erro);
+    assert_eq!(serde_json::to_string(&class).unwrap(), r#""erro""#);
+    assert!(serde_json::from_str::<Classification>(r#""unknown""#).is_err());
+}
+
+#[test]
+fn nodes_roundtrips_only_as_historical_evidence() {
+    let json = r#"{"mode":"nodes","value":150000,"multipv":3}"#;
+    let budget: EvidenceBudget = serde_json::from_str(json).unwrap();
+    assert_eq!(serde_json::to_string(&budget).unwrap(), json);
+    assert!(serde_json::from_str::<crate::db::mode::Mode>(r#""nodes""#).is_err());
 }
 
 #[cfg(test)]

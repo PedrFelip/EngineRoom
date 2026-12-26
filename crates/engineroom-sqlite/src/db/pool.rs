@@ -9,10 +9,7 @@
 use rusqlite::Connection;
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Mutex, MutexGuard},
 };
 
 /// Idle connections kept after use. Extra concurrent callers open their own
@@ -22,7 +19,11 @@ const MAX_IDLE: usize = 4;
 pub struct ConnectionPool {
     path: PathBuf,
     idle: Mutex<Vec<Connection>>,
-    migrated: AtomicBool,
+    /// Whether the schema is current. Held while a connection prepares the
+    /// file: SQLite does not apply the busy timeout when connections switch a
+    /// new database to WAL at the same time, so the others would fail with
+    /// "database is locked" instead of waiting.
+    migrated: Mutex<bool>,
 }
 
 impl ConnectionPool {
@@ -30,7 +31,7 @@ impl ConnectionPool {
         Self {
             path,
             idle: Mutex::new(Vec::with_capacity(MAX_IDLE)),
-            migrated: AtomicBool::new(false),
+            migrated: Mutex::new(false),
         }
     }
 
@@ -58,35 +59,38 @@ impl ConnectionPool {
         if result.is_ok() && conn.is_autocommit() {
             self.checkin(conn);
         } else {
-            self.migrated.store(false, Ordering::Release);
+            *lock(&self.migrated) = false;
         }
         result
     }
 
     fn checkout(&self) -> rusqlite::Result<Connection> {
-        if let Some(conn) = self.lock().pop() {
+        if let Some(conn) = lock(&self.idle).pop() {
             return Ok(conn);
         }
+        let mut migrated = lock(&self.migrated);
+        if !*migrated {
+            let conn = super::open_file(&self.path)?;
+            *migrated = true;
+            return Ok(conn);
+        }
+        drop(migrated);
         let conn = Connection::open(&self.path)?;
         super::configure(&conn)?;
-        if !self.migrated.load(Ordering::Acquire) {
-            super::migrations::migrate(&conn)?;
-            self.migrated.store(true, Ordering::Release);
-        }
         Ok(conn)
     }
 
     fn checkin(&self, conn: Connection) {
-        let mut idle = self.lock();
+        let mut idle = lock(&self.idle);
         if idle.len() < MAX_IDLE {
             idle.push(conn);
         }
     }
+}
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Connection>> {
-        // The vector is always valid, even if a holder panicked.
-        self.idle.lock().unwrap_or_else(|e| e.into_inner())
-    }
+/// Both guarded values stay valid even if a holder panicked.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]

@@ -24,13 +24,13 @@ for scene in ("review", "review-light"):
             assert keyed["focus-board"]["focused"], (path.name, "focus returns to panel toggle")
         else:
             assert abs(keyed["review-inspector"]["rect"][2] - 384) < 0.5, (path.name, "drag grows right panel; Left decreases width by 8")
-            assert "candidate-0" in keyed, (path.name, "analysis tab survives toggling")
+            assert "candidate-0" in keyed, (path.name, "moves tab survives toggling")
             assert keyed["review-sidebar-grip"]["focusable"], path.name
             grip = accessible["review-sidebar-grip"]
             assert grip["role"] == "splitter" and grip["range"] == [384, 304, 392, 8], path.name
             assert {"increment", "decrement", "set-value"}.issubset(grip["actions"]), path.name
             assert "review-sidebar-handle" not in keyed, (path.name, "resize area has no visible handle")
-            assert "checked" in accessible["candidate-0"]["states"], (path.name, "selected candidate exposed")
-            assert "unchecked" in accessible["candidate-1"]["states"], (path.name, "other candidate unselected")
+            assert accessible["candidate-0"]["role"] == "button", (path.name, "candidate opens its line")
+            assert accessible["candidate-0"]["name"].startswith("Explorar "), path.name
         assert "11 / 16" in {e.get("text") for e in tree["elements"]}, (path.name, "selected move retained")
         print(f"{path.stem}: resize, focus and continuity OK")

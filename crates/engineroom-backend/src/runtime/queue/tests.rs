@@ -275,3 +275,79 @@ fn closed_mailbox_delivers_queued_intents_before_ending() {
         assert_eq!(mailbox.recv().await, None);
     });
 }
+
+/// Eight reviews publishing while the UI cannot drain. Each emits enough
+/// distinct ply updates to exercise both replacement and eviction.
+#[test]
+#[ignore = "opt-in runtime metrics"]
+fn runtime_metrics_progress_backlog() {
+    use engineroom_metrics::{Kind, Report, Samples};
+    let mut samples = Samples::default();
+    let sessions = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    for round in 0..12 {
+        let outbox = Outbox::default();
+        let start = std::time::Instant::now();
+        for ply in 0..SESSION_LIMIT + 32 {
+            for id in sessions {
+                for step in 0..2 {
+                    outbox.push_review(
+                        1,
+                        envelope(id, (2 * ply + step) as u64, None, progress(ply, Some(ply))),
+                    );
+                }
+            }
+        }
+        let events = outbox.drain(|_| Some(1));
+        let elapsed = start.elapsed();
+        assert_eq!(events.len(), sessions.len() * SESSION_LIMIT);
+        assert_eq!(outbox.stats().evicted, 32 * sessions.len() as u64);
+        assert_eq!(
+            outbox.stats().coalesced,
+            ((SESSION_LIMIT + 32) * sessions.len()) as u64
+        );
+        if round >= 2 {
+            samples.push(elapsed.as_micros() as u64);
+        }
+    }
+    Report::from_env("runtime").summary(
+        "progress-backlog-8",
+        "publish_and_drain",
+        "us",
+        Kind::Timing,
+        &samples.summary(),
+    );
+}
+
+#[test]
+fn replacing_progress_at_capacity_does_not_evict_another_slot_or_generation() {
+    let outbox = Outbox::default();
+    for i in 0..SESSION_LIMIT {
+        outbox.push_review(1, envelope("a", i as u64, None, progress(i, Some(i))));
+    }
+    outbox.push_review(2, envelope("a", 1, None, progress(1, Some(0))));
+    outbox.push_review(1, envelope("a", 300, None, progress(300, Some(0))));
+    assert_eq!(outbox.stats().coalesced, 1);
+    assert_eq!(outbox.stats().evicted, 0);
+    outbox.push_review(1, envelope("a", 301, None, progress(301, None)));
+    let events = reviews(outbox.drain(|_| Some(1)));
+    assert_eq!(events.len(), SESSION_LIMIT);
+    assert_eq!(events[0].sequence, 2);
+    assert_eq!(events[SESSION_LIMIT - 2].sequence, 300);
+    assert_eq!(outbox.stats().evicted, 1);
+}
+
+#[tokio::test]
+async fn ready_mailbox_shares_the_executor_without_losing_work() {
+    let mailbox = Mailbox::new(Queue::Sessions, 512);
+    for i in 0..512 {
+        mailbox.push(Item("same", i, true)).unwrap();
+    }
+    let sibling = tokio::spawn(async {});
+    let mut shared = false;
+    for i in 0..512 {
+        assert_eq!(mailbox.recv().await, Some(Item("same", i, true)));
+        shared |= sibling.is_finished();
+    }
+    assert!(shared, "other tasks should run before the backlog empties");
+    sibling.await.unwrap();
+}

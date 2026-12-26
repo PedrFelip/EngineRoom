@@ -1,7 +1,7 @@
 //! Transactional row storage for workspace checkpoints.
 use super::{
     Delta, Document, MAX_BYTES, Restored, SavedPlay, SavedReview, SavedSession, SessionKey,
-    VERSION, read,
+    VERSION, map_sessions, read,
 };
 use serde::Serialize;
 use std::{
@@ -58,19 +58,22 @@ impl Database {
     pub(super) fn load(
         path: &Path,
         legacy: &Path,
-    ) -> Result<(Self, Option<Box<Restored>>), String> {
+    ) -> Result<(Self, Option<Box<Restored>>, Delta), String> {
         let mut db = Self::new(path.to_owned());
         let snapshot = db
             .load_snapshot()
             .map_err(|error| format!("{}: {error}", path.display()))?;
-        let restored = match snapshot {
-            Some(doc) => Some(Box::new(
-                doc.hydrate()
-                    .map_err(|error| format!("{}: {error}", path.display()))?,
-            )),
-            None => read(legacy).map_err(|error| format!("{}: {error}", legacy.display()))?,
-        };
-        Ok((db, restored))
+        if let Some(doc) = snapshot {
+            let restored = doc
+                .hydrate()
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            return Ok((db, Some(Box::new(restored)), Delta::default()));
+        }
+        // Only a legacy import still has records to write.
+        let (restored, seed) = read(legacy)
+            .map_err(|error| format!("{}: {error}", legacy.display()))?
+            .unzip();
+        Ok((db, restored, seed.unwrap_or_default()))
     }
 
     fn load_snapshot(&mut self) -> Result<Option<Document>, String> {
@@ -255,6 +258,14 @@ fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     serde_json::from_slice(bytes).map_err(|e| format!("Sessões inválidas: {e}"))
 }
 
+fn decode_review((key, payload): (String, Vec<u8>)) -> Result<SavedReview, String> {
+    let value: SavedReview = decode(&payload)?;
+    if record_key(SessionKey::Review(value.key)).1 != key {
+        return Err("Chave de revisão divergente no workspace.".into());
+    }
+    Ok(value)
+}
+
 fn read_records(db: &rusqlite::Connection) -> Result<Document, String> {
     // Validate actual payload sizes before allocating, even for a corrupt
     // database whose accounting row no longer matches its contents.
@@ -289,13 +300,7 @@ fn read_records(db: &rusqlite::Connection) -> Result<Document, String> {
             (0, "") => globals = Some(decode(payload)?),
             (1, "") => order = Some(decode(payload)?),
             (2, "") => pgn = Some(decode(payload)?),
-            (3, _) => {
-                let value: SavedReview = decode(payload)?;
-                if record_key(SessionKey::Review(value.key)).1 != key {
-                    return Err("Chave de revisão divergente no workspace.".into());
-                }
-                reviews.push(value);
-            }
+            (3, _) => reviews.push((key, payload.to_vec())),
             (4, _) => {
                 let value: SavedPlay = decode(payload)?;
                 if record_key(SessionKey::Play(value.key)).1 != key {
@@ -306,6 +311,8 @@ fn read_records(db: &rusqlite::Connection) -> Result<Document, String> {
             _ => return Err("Registro desconhecido no workspace.".into()),
         }
     }
+    // Reviews hold the full analysis, so decoding them dominates the load.
+    let reviews = map_sessions(reviews, decode_review)?;
     Ok(Document {
         version: VERSION,
         globals: globals.ok_or("Metadados ausentes no workspace.")?,

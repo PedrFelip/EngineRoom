@@ -6,8 +6,15 @@
 //! so selecting a running review only changes its key and cached slot
 //! and background events route directly to the owning entry.
 use super::{Profile, ReviewTab, State};
-use crate::{features::board::BoardView, game::Game, variation::Variations};
-use engineroom_backend::review::types::{ReviewConfig, ReviewResult};
+use crate::{
+    features::board::BoardView,
+    game::Game,
+    positions::{LiveKey, LiveResults},
+    session_style::SessionState,
+    variation::Variations,
+};
+use engineroom_backend::review::types::{FocusSide, LearningFocus, ReviewConfig, ReviewResult};
+use shakmaty::Position as _;
 
 /// Engine session IDs are process-local and must change on every reopen,
 /// even for the same workspace key and within the same frame.
@@ -18,10 +25,7 @@ pub(super) fn next_session_id() -> String {
     format!("review-{id}")
 }
 
-/// Compact render state for one workspace entry.
-///
-/// The grouping pass packs this into the upper bits of each sidebar slot so
-/// the renderer does not re-read the analysis fields to pick a row subtitle.
+/// How far the analysis of one workspace entry got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RenderStatus {
     Preview,
@@ -31,37 +35,6 @@ pub(crate) enum RenderStatus {
 }
 
 impl RenderStatus {
-    /// Stable numeric code stored in a sidebar slot.
-    pub(crate) fn code(self) -> u32 {
-        match self {
-            Self::Preview => 0,
-            Self::Running => 1,
-            Self::Complete => 2,
-            Self::Error => 3,
-        }
-    }
-
-    /// Rebuilds a status from its packed code, rejecting reserved values.
-    pub(crate) fn from_code(code: u32) -> Option<Self> {
-        match code {
-            0 => Some(Self::Preview),
-            1 => Some(Self::Running),
-            2 => Some(Self::Complete),
-            3 => Some(Self::Error),
-            _ => None,
-        }
-    }
-
-    /// Short status shown in the sidebar subtitle.
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Preview => "Prévia",
-            Self::Running => "Em andamento",
-            Self::Complete => "Concluída",
-            Self::Error => "Erro",
-        }
-    }
-
     /// Full status shown in the row's accessible help.
     pub(crate) fn detail(self) -> &'static str {
         match self {
@@ -85,19 +58,22 @@ pub(crate) struct ReviewData {
     pub variations: Variations,
     pub active_variation: Option<usize>,
     pub selected_candidate: usize,
-    pub real_result: Option<ReviewResult>,
+    real_result: Option<ReviewResult>,
+    training_counts: [std::cell::OnceCell<usize>; 2],
+    mistake_counts: [std::cell::OnceCell<usize>; 2],
     pub real_progress: Option<(usize, usize)>,
     pub bridge_error: Option<String>,
     pub session: crate::review_session::ReviewSession,
-    pub live_positions:
-        std::collections::HashMap<String, engineroom_backend::review::types::PositionAnalysis>,
+    pub live_results: LiveResults,
     pub live_running: bool,
     pub live_during_review: bool,
     pub live_error: Option<String>,
-    pub live_key: Option<String>,
+    pub live_key: Option<LiveKey>,
     pub profile: Profile,
     pub depth: usize,
     pub manual_time: bool,
+    /// Player whose moves the critical list, training and Luau exports use.
+    pub focus: LearningFocus,
 }
 
 impl Default for ReviewData {
@@ -111,10 +87,12 @@ impl Default for ReviewData {
             active_variation: None,
             selected_candidate: 0,
             real_result: None,
+            training_counts: Default::default(),
+            mistake_counts: Default::default(),
             real_progress: None,
             bridge_error: None,
             session: Default::default(),
-            live_positions: Default::default(),
+            live_results: Default::default(),
             live_running: false,
             live_during_review: false,
             live_error: None,
@@ -122,11 +100,67 @@ impl Default for ReviewData {
             profile: Profile::Fast,
             depth: 20,
             manual_time: false,
+            focus: LearningFocus::default(),
         }
     }
 }
 
 impl ReviewData {
+    pub(crate) fn result(&self) -> &Option<ReviewResult> {
+        &self.real_result
+    }
+
+    pub(crate) fn set_result(&mut self, result: Option<ReviewResult>) {
+        self.training_counts = Default::default();
+        self.mistake_counts = Default::default();
+        self.real_result = result;
+    }
+
+    pub(crate) fn result_mut(&mut self) -> Option<&mut ReviewResult> {
+        self.training_counts = Default::default();
+        self.mistake_counts = Default::default();
+        self.real_result.as_mut()
+    }
+
+    /// Selection validates positions and ranks challenges. Only the result
+    /// and side affect the count, so cursor and focus changes can reuse it.
+    pub(crate) fn training_count(&self, side: FocusSide) -> usize {
+        let index = match side {
+            FocusSide::White => 0,
+            FocusSide::Black => 1,
+        };
+        *self.training_counts[index].get_or_init(|| {
+            crate::features::training::eligible_count_for(self.real_result.as_ref(), side)
+        })
+    }
+
+    /// Mistakes the learning side made: the moves "next mistake" visits.
+    pub(crate) fn mistake_count(&self) -> usize {
+        let side = self.focus.side;
+        let index = match side {
+            FocusSide::White => 0,
+            FocusSide::Black => 1,
+        };
+        *self.mistake_counts[index].get_or_init(|| {
+            let Some(result) = &self.real_result else {
+                return 0;
+            };
+            result
+                .moves
+                .iter()
+                .filter(|m| super::display_classification(m.classification).critical())
+                .filter(|m| {
+                    self.game
+                        .positions()
+                        .get(m.played.ply.saturating_sub(1))
+                        .is_some_and(|position| {
+                            position.turn().is_white() == (side == FocusSide::White)
+                        })
+                })
+                .count()
+        })
+    }
+
     /// The unregistered configure preview of `game`, keeping the board
     /// orientation the user had.
     pub(crate) fn draft(game: Game, flipped: bool) -> Self {
@@ -136,6 +170,7 @@ impl ReviewData {
                 flipped,
                 ..BoardView::default()
             },
+            focus: crate::features::training::suggested_focus(flipped),
             ..Self::default()
         }
     }
@@ -146,12 +181,12 @@ impl ReviewData {
         if variation.cursor == 0 {
             return None;
         }
+        // The backend echoes this back untouched. Arena nodes are never
+        // recycled, so the node alone tells replaced branches apart.
         Some(format!(
-            "{}:{}:{}:{}",
-            i,
+            "{i}:{}:{}",
             variation.cursor,
-            self.variations.node(i, variation.cursor - 1).fen,
-            self.variations.current(i).fen
+            self.variations.node_index(i, variation.cursor)
         ))
     }
 
@@ -186,10 +221,10 @@ impl ReviewData {
     /// must also halt visible playback (only the active review may do so).
     pub(crate) fn stop_live_with_error(&mut self, error: String) -> bool {
         self.live_running = false;
-        if let Some(key) = &mut self.live_key
-            && let Some(prefix) = key.strip_suffix(":true")
-        {
-            *key = format!("{prefix}:false");
+        // Playback stops with the search: the paused key must match the
+        // failed request, or the next poll would immediately retry it.
+        if let Some(key) = &mut self.live_key {
+            key.settings.fast_pass = false;
         }
         self.live_error = Some(error);
         true
@@ -216,6 +251,12 @@ impl ReviewData {
             self.profile as u8,
             self.depth,
             self.manual_time,
+        )
+            .hash(hash);
+        (
+            self.focus.side as u8,
+            self.focus.identity as u8,
+            self.focus.explicit,
         )
             .hash(hash);
         self.variations.revision().hash(hash);
@@ -248,6 +289,32 @@ impl WorkspaceReview {
         }
     }
 
+    /// The sidebar group this review belongs to.
+    pub(crate) fn session_state(&self) -> SessionState {
+        match self.render_status() {
+            // Nothing runs until the person resumes it.
+            RenderStatus::Preview => SessionState::YourTurn,
+            RenderStatus::Running => SessionState::Running,
+            RenderStatus::Complete | RenderStatus::Error => SessionState::Ready,
+        }
+    }
+
+    /// The few words beside the review's name in the sidebar.
+    pub(crate) fn short_status(&self) -> String {
+        match self.render_status() {
+            RenderStatus::Preview => "Pausada".into(),
+            RenderStatus::Running => self
+                .progress()
+                .map_or_else(String::new, |(done, total)| format!("{done} de {total}")),
+            RenderStatus::Complete => match self.data.mistake_count() {
+                0 => "Sem erros".into(),
+                1 => "1 erro".into(),
+                count => format!("{count} erros"),
+            },
+            RenderStatus::Error => "Falhou".into(),
+        }
+    }
+
     /// Applies one bridge envelope directly to this entry. Returns `true`
     /// when visible playback must halt; only routes the halt for the active
     /// review so background failures never disturb the visible workspace.
@@ -270,7 +337,16 @@ impl WorkspaceReview {
                 (false, resumed)
             }
             Event::Completed { result } => {
-                self.data.real_result = Some(result);
+                // A first analysis opens on its summary, unless the person is
+                // already looking at a position.
+                if self.data.result().is_none()
+                    && self.data.ply == 0
+                    && self.data.active_variation.is_none()
+                {
+                    self.data.review_tab = ReviewTab::Summary;
+                    self.data.board.compact_panel = true;
+                }
+                self.data.set_result(Some(result));
                 self.data.real_progress = None;
                 if !std::mem::take(&mut self.data.live_during_review) {
                     self.data.live_key = None;
@@ -297,15 +373,10 @@ impl WorkspaceReview {
             }
             Event::LiveCompleted { analysis, .. } => {
                 self.data.live_running = false;
-                let replace = self
-                    .data
-                    .live_positions
-                    .get(&analysis.fen)
-                    .is_none_or(|old| crate::state::prefer_live(old, &analysis));
-                if replace {
-                    self.data
-                        .live_positions
-                        .insert(analysis.fen.clone(), analysis);
+                // Only the latest request is accepted, and it is the one
+                // that set the key.
+                if let Some(key) = self.data.live_key {
+                    self.data.record_live(key.position, analysis);
                 }
                 (false, false)
             }
@@ -608,11 +679,6 @@ impl Workspace {
 }
 
 impl State {
-    /// Render status of one workspace entry, read straight from its data.
-    pub(crate) fn render_status_for(&self, entry: &WorkspaceReview) -> RenderStatus {
-        entry.render_status()
-    }
-
     pub(crate) fn data(&self) -> &ReviewData {
         self.workspace.data()
     }
@@ -644,6 +710,9 @@ impl State {
         &mut self,
         envelope: engineroom_backend::review::types::Envelope,
     ) -> bool {
+        if self.route_training_envelope(&envelope) {
+            return true;
+        }
         let Some(halt) = self.workspace.route_envelope(envelope) else {
             return false;
         };
@@ -792,6 +861,7 @@ impl WorkspaceReview {
                 profile: self.data.profile,
                 depth: self.data.depth,
                 manual_time: self.data.manual_time,
+                focus: Some(self.data.focus),
             },
         }
     }
@@ -857,10 +927,12 @@ impl WorkspaceReview {
                 active_variation,
                 selected_candidate: saved.view.selected_candidate.min(4),
                 real_result: result,
+                training_counts: Default::default(),
+                mistake_counts: Default::default(),
                 real_progress: progress,
                 bridge_error: None,
                 session: Default::default(),
-                live_positions: Default::default(),
+                live_results: Default::default(),
                 live_running: false,
                 live_during_review: false,
                 live_error: None,
@@ -868,6 +940,9 @@ impl WorkspaceReview {
                 profile: saved.view.profile,
                 depth: saved.view.depth,
                 manual_time: saved.view.manual_time,
+                focus: saved.view.focus.unwrap_or_else(|| {
+                    crate::features::training::suggested_focus(saved.view.flipped)
+                }),
             },
         })
     }
@@ -917,7 +992,7 @@ mod tests {
         // Dirty the active entry through the single-entry accessors.
         state.data_mut().ply = 3;
         state.data_mut().board.flipped = true;
-        state.data_mut().review_tab = crate::state::ReviewTab::Analysis;
+        state.data_mut().review_tab = crate::state::ReviewTab::Summary;
         state.data_mut().board.compact_panel = true;
         state.data_mut().active_variation = Some(0);
         state.data_mut().selected_candidate = 2;
@@ -953,7 +1028,7 @@ mod tests {
         assert!(first_entry.data.board.flipped);
         assert_eq!(
             first_entry.data.review_tab,
-            crate::state::ReviewTab::Analysis
+            crate::state::ReviewTab::Summary
         );
         assert_eq!(first_entry.data.active_variation, Some(0));
         assert_eq!(first_entry.data.selected_candidate, 2);
@@ -967,14 +1042,14 @@ mod tests {
         assert!(first_entry.data.real_result.is_some());
         // Render status comes straight from each entry, active or not.
         assert_eq!(
-            state.render_status_for(state.review_by_key(first).unwrap()),
+            state.review_by_key(first).unwrap().render_status(),
             crate::state::RenderStatus::Complete
         );
 
         state.activate_review(first);
         assert_eq!(state.data().ply, 3);
         assert!(state.data().board.flipped);
-        assert_eq!(state.data().review_tab, crate::state::ReviewTab::Analysis);
+        assert_eq!(state.data().review_tab, crate::state::ReviewTab::Summary);
         assert_eq!(state.data().active_variation, Some(0));
         assert_eq!(state.data().selected_candidate, 2);
         assert_eq!(state.data().live_error.as_deref(), Some("boom"));

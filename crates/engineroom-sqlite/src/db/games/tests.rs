@@ -50,7 +50,10 @@ fn partida_em_modo_time_coexiste_com_depth_na_mesma_pgn() {
     time_game.depth = 3000;
     store.save(&time_game).unwrap();
 
-    let lista = store.list_page(50, None).unwrap().games;
+    let lista = store
+        .list_page(50, None, &Default::default())
+        .unwrap()
+        .games;
     assert_eq!(lista.len(), 2, "mesma PGN, modos diferentes = 2 entradas");
 }
 
@@ -69,7 +72,10 @@ fn perfil_automatico_coexiste_com_tempo_manual_na_mesma_pgn() {
     automatico.depth = 1500;
     store.save(&automatico).unwrap();
 
-    let lista = store.list_page(50, None).unwrap().games;
+    let lista = store
+        .list_page(50, None, &Default::default())
+        .unwrap()
+        .games;
     assert_eq!(lista.len(), 2);
     assert!(lista.iter().any(|game| game.analysis_kind == "auto-fast"));
     assert!(lista.iter().any(|game| game.analysis_kind == "manual"));
@@ -105,7 +111,10 @@ fn lista_devolve_mais_recentes_primeiro() {
     recente.white = "Recente".to_string();
     store.save(&recente).unwrap();
 
-    let lista = store.list_page(50, None).unwrap().games;
+    let lista = store
+        .list_page(50, None, &Default::default())
+        .unwrap()
+        .games;
 
     assert_eq!(lista.len(), 2);
     assert_eq!(lista[0].white, "Recente");
@@ -123,12 +132,12 @@ fn lista_pagina_por_cursor_sem_repetir_partidas() -> Result<(), Box<dyn std::err
         store.save(&game)?;
     }
 
-    let first = store.list_page(2, None)?;
+    let first = store.list_page(2, None, &Default::default())?;
     let cursor = first
         .next_cursor
         .as_ref()
         .ok_or("deve haver próxima página")?;
-    let second = store.list_page(2, Some(cursor))?;
+    let second = store.list_page(2, Some(cursor), &Default::default())?;
 
     assert_eq!(first.total, 3);
     assert_eq!(first.games.len(), 2);
@@ -154,7 +163,10 @@ fn reanalise_com_mesma_chave_substitui_entrada() {
 
     let id = store.save(&nova).unwrap();
 
-    let lista = store.list_page(50, None).unwrap().games;
+    let lista = store
+        .list_page(50, None, &Default::default())
+        .unwrap()
+        .games;
     assert_eq!(lista.len(), 1);
     assert_eq!(lista[0].accuracy_white, 100.0);
     let game = store.get(id).unwrap().unwrap();
@@ -170,7 +182,13 @@ fn delete_remove_partida_do_store() {
     store.remove(id).unwrap();
 
     assert_eq!(store.get(id).unwrap(), None);
-    assert!(store.list_page(50, None).unwrap().games.is_empty());
+    assert!(
+        store
+            .list_page(50, None, &Default::default())
+            .unwrap()
+            .games
+            .is_empty()
+    );
 }
 
 #[test]
@@ -182,12 +200,113 @@ fn clear_games_esvazia_store_de_partidas() {
     outra.pgn = "1. d4 d5".to_string();
     store.save(&outra).unwrap();
     assert_eq!(
-        store.list_page(50, None).unwrap().games.len(),
+        store
+            .list_page(50, None, &Default::default())
+            .unwrap()
+            .games
+            .len(),
         2,
         "pré-condição"
     );
 
     store.clear().unwrap();
 
-    assert!(store.list_page(50, None).unwrap().games.is_empty());
+    assert!(
+        store
+            .list_page(50, None, &Default::default())
+            .unwrap()
+            .games
+            .is_empty()
+    );
+}
+
+fn salva(store: &Store, white: &str, black: &str, result: &str, created_at: &str) -> i64 {
+    let mut game = partida_exemplo();
+    game.pgn = format!("{white} {black} {created_at}");
+    (game.white, game.black, game.result) = (white.into(), black.into(), result.into());
+    let id = store.save(&game).unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE games SET created_at = ?1 WHERE id = ?2",
+            (created_at, id),
+        )
+        .unwrap();
+    id
+}
+
+fn busca(text: &str) -> GameFilter {
+    GameFilter {
+        text: text.into(),
+        ..GameFilter::default()
+    }
+}
+
+#[test]
+fn a_busca_ignora_acentos_e_trata_curingas_como_texto() {
+    let conn = open_memory().unwrap();
+    let store = Store::new(&conn);
+    let jose = salva(&store, "José Silva", "Ana", "1-0", "2026-12-01 10:00:00");
+    let percent = salva(&store, "100%_x", "d'Ávila", "0-1", "2026-12-02 10:00:00");
+    salva(&store, "Marina", "Bruno", "1-0", "2026-12-03 10:00:00");
+    let ids = |text: &str| -> Vec<i64> {
+        let page = store.list_page(50, None, &busca(text)).unwrap();
+        assert_eq!(page.total, page.games.len() as i64);
+        page.games.iter().map(|game| game.id).collect()
+    };
+    assert_eq!(ids("JOSE"), [jose]);
+    assert_eq!(ids("ana silva"), [jose]);
+    assert_eq!(ids("%"), [percent]);
+    assert_eq!(ids("_"), [percent]);
+    assert_eq!(ids("d'avila"), [percent]);
+    assert_eq!(ids("' OR 1=1 --"), [] as [i64; 0]);
+    assert_eq!(ids("  ").len(), 3);
+}
+
+#[test]
+fn resultado_e_periodo_filtram_com_e_sem_texto() {
+    let conn = open_memory().unwrap();
+    let store = Store::new(&conn);
+    salva(&store, "Ana", "Bo", "1-0", "2026-11-01 10:00:00");
+    let recent = salva(&store, "Ana", "Bo", "1-0", "2026-12-01 10:00:00");
+    let lost = salva(&store, "Ana", "Bo", "0-1", "2026-12-02 10:00:00");
+    for text in ["", "ana"] {
+        let mut filter = busca(text);
+        filter.since = Some("2026-12-01 10:00:00".into());
+        let ids = |filter: &GameFilter| -> (i64, Vec<i64>) {
+            let page = store.list_page(50, None, filter).unwrap();
+            (page.total, page.games.iter().map(|game| game.id).collect())
+        };
+        assert_eq!(ids(&filter), (2, vec![lost, recent]));
+        filter.result = Some("1-0".into());
+        assert_eq!(ids(&filter), (1, vec![recent]));
+        filter.since = None;
+        assert_eq!(ids(&filter).0, 2);
+    }
+}
+
+#[test]
+fn a_busca_pagina_sem_repetir_nem_pular_partidas() {
+    let conn = open_memory().unwrap();
+    let store = Store::new(&conn);
+    for i in 0..7 {
+        // Games saved in the same second are ordered by id.
+        let second = i / 3;
+        let created_at = format!("2026-12-01 10:00:0{second}");
+        salva(&store, "Ana", &format!("Rival {i}"), "1-0", &created_at);
+        salva(&store, "Zé", &format!("Outro {i}"), "1-0", &created_at);
+    }
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = store.list_page(3, cursor.as_ref(), &busca("ana")).unwrap();
+        assert_eq!(page.total, 7);
+        seen.extend(page.games.iter().map(|game| game.black.clone()));
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let expected: Vec<_> = (0..7).rev().map(|i| format!("Rival {i}")).collect();
+    assert_eq!(seen, expected);
 }

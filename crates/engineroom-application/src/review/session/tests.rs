@@ -699,3 +699,57 @@ async fn native_and_pipeline_schedulers_produce_identical_reviews_while_native_s
         serde_json::to_value(&pipeline_result).unwrap()
     );
 }
+
+#[tokio::test]
+async fn a_panicking_session_reports_one_fatal_error_and_frees_its_id() {
+    use crate::review::engine::{Cancellation, EngineFactory, EnginePort, Task};
+    struct PanickingFactory;
+    impl EngineFactory for PanickingFactory {
+        fn acquire<'a>(&'a self, _: &'a Cancellation) -> Task<'a, Result<Box<dyn EnginePort>>> {
+            panic!("engine factory failure")
+        }
+    }
+    let manager = ReviewSessions::new(
+        Arc::new(PanickingFactory),
+        Arc::new(MemoryRepo::default()),
+        None,
+    );
+    let config = restored();
+    let fen = config.initial_result.as_ref().unwrap().positions[0]
+        .fen
+        .clone();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    manager
+        .open("session", "main", config, move |e| tx.send(e).is_ok())
+        .unwrap();
+    manager
+        .analyze_position("session", "main", 1, request(&fen), settings())
+        .unwrap();
+    // The channel closes once the session task has ended.
+    let seen = tokio::time::timeout(Duration::from_secs(3), async {
+        let mut seen = Vec::new();
+        while let Some(event) = rx.recv().await {
+            seen.push(event);
+        }
+        seen
+    })
+    .await
+    .expect("session task should end after a panic");
+    let fatal = seen
+        .iter()
+        .filter(|e| matches!(e.event, Event::Error { fen: None, .. }))
+        .count();
+    assert_eq!(fatal, 1);
+    assert!(matches!(
+        seen.last().unwrap().event,
+        Event::Error { fen: None, .. }
+    ));
+    assert!(seen.windows(2).all(|w| w[0].sequence < w[1].sequence));
+    let rejected = manager.analyze_position("session", "main", 2, request(&fen), settings());
+    assert_eq!(rejected.unwrap_err().code, ReviewErrorCode::SessionClosed);
+    manager.close("session", "main").await.unwrap();
+    manager
+        .open("session", "main", restored(), |_| true)
+        .expect("the ID is free after a panic");
+    manager.shutdown().await;
+}

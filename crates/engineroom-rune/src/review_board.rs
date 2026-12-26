@@ -1,9 +1,13 @@
 //! Review board intents: move navigation, variations, playback and
 //! square input. Board reads resolve by page (Play match or review).
 use super::*;
+use engineroom_backend::review::types::FocusSide;
 
 impl State {
     pub fn go_to(&mut self, ply: usize) {
+        if self.training_active() {
+            return;
+        }
         if self.page == Page::Play {
             self.play_go_to(ply);
             return;
@@ -30,12 +34,16 @@ impl State {
             self.audio.play(sound, volume);
         }
         self.review.playing = false;
+        self.review.return_ply = None;
         let data = self.data_mut();
         data.active_variation = None;
         data.board.selected_square = None;
         data.selected_candidate = 0;
     }
     pub fn go_to_variation(&mut self, index: usize, cursor: usize) {
+        if self.training_active() {
+            return;
+        }
         self.review.playing = false;
         let data = self.data_mut();
         let Some(variation) = data.variations.get_mut(index) else {
@@ -48,6 +56,9 @@ impl State {
         data.selected_candidate = 0;
     }
     pub fn next(&mut self) {
+        if self.training_active() {
+            return;
+        }
         if self.page == Page::Play {
             self.play_go_to(self.play.cursor() + 1);
             return;
@@ -65,6 +76,9 @@ impl State {
         }
     }
     pub fn previous(&mut self) {
+        if self.training_active() {
+            return;
+        }
         if self.page == Page::Play {
             self.play_go_to(self.play.cursor().saturating_sub(1));
             return;
@@ -95,6 +109,9 @@ impl State {
         }
     }
     pub fn first(&mut self) {
+        if self.training_active() {
+            return;
+        }
         if self.page == Page::Play {
             self.play_go_to(0);
             return;
@@ -113,6 +130,9 @@ impl State {
         }
     }
     pub fn last(&mut self) {
+        if self.training_active() {
+            return;
+        }
         if self.page == Page::Play {
             self.play_go_to(self.play.game().map_or(0, |g| g.moves.len()));
             return;
@@ -138,6 +158,11 @@ impl State {
         }
     }
     pub fn position(&self) -> &Chess {
+        if self.page == Page::Puzzles
+            && let Some(p) = &self.puzzles.round.current
+        {
+            return &p.position;
+        }
         if self.page == Page::Play
             && let Some(entry) = self.play.current()
         {
@@ -147,14 +172,6 @@ impl State {
         match data.active_variation {
             Some(i) => &data.variations.current(i).position,
             None => &data.game.positions()[data.ply],
-        }
-    }
-    /// FEN of the current position from the flat mainline/variation arrays.
-    pub(crate) fn current_fen(&self) -> &str {
-        let data = self.data();
-        match data.active_variation {
-            Some(i) => &data.variations.current(i).fen,
-            None => data.game.fen(data.ply),
         }
     }
     pub fn visible_variation_cursor(&self) -> Option<(usize, usize)> {
@@ -208,6 +225,7 @@ impl State {
                     .map(review_data::squares)
             })
     }
+    #[cfg(test)]
     pub(super) fn variation_node_id(&self) -> Option<String> {
         self.data().variation_node_id()
     }
@@ -221,6 +239,9 @@ impl State {
             .apply_variation_classification(node_id, classification);
     }
     pub fn explore_candidate(&mut self) {
+        if self.training_active() {
+            return;
+        }
         let lines = self.candidates();
         let selected = self.data().selected_candidate;
         let Some(line) = lines.get(selected) else {
@@ -229,29 +250,105 @@ impl State {
         if line.moves.is_empty() {
             return;
         }
-        let position = self.position().clone();
-        let data = self.data_mut();
-        let i = match data.active_variation {
-            Some(parent) => {
-                let cursor = data.variations[parent].cursor;
-                data.variations.branch(parent, cursor)
-            }
-            None => {
-                let ply = data.ply;
-                data.variations.root(ply, position)
-            }
-        };
-        let start = data.variations[i].cursor;
-        for m in &line.moves {
-            data.variations.append(i, *m);
-        }
-        data.variations[i].cursor = start;
-        data.active_variation = Some(i);
-        data.board.selected_square = None;
+        self.open_line(&line.moves);
         self.review.playing = true;
         self.review.next_step = self.review.clock + 0.65;
     }
+    /// Opens `moves` as a variation of the visible position, at its origin.
+    /// A line that is already there is reused instead of repeated.
+    fn open_line(&mut self, moves: &[shakmaty::Move]) -> usize {
+        let position = self.position().clone();
+        let data = self.data_mut();
+        let lines = &data.variations;
+        let origin = data.active_variation.map(|i| (i, lines[i].cursor));
+        let root_ply = data
+            .active_variation
+            .map_or(data.ply, |i| lines[i].root_ply);
+        let start = origin.map_or(0, |(_, cursor)| cursor);
+        let existing = (0..lines.len()).find(|&i| {
+            let v = &lines[i];
+            v.root_ply == root_ply
+                && v.branch_from == origin
+                && v.len() >= start + moves.len()
+                && moves
+                    .iter()
+                    .enumerate()
+                    .all(|(j, m)| lines.node(i, start + j + 1).played == Some(*m))
+        });
+        let i = existing.unwrap_or_else(|| {
+            let i = match origin {
+                Some((parent, cursor)) => data.variations.branch(parent, cursor),
+                None => data.variations.root(root_ply, position),
+            };
+            for m in moves {
+                data.variations.append(i, *m);
+            }
+            i
+        });
+        data.variations[i].cursor = start;
+        data.active_variation = Some(i);
+        data.board.selected_square = None;
+        i
+    }
+    /// Shows the line that should have been played instead of the visible
+    /// mainline move, with its first move already on the board.
+    pub fn show_better_move(&mut self) {
+        if self.training_active() || self.active_variation().is_some() {
+            return;
+        }
+        let ply = self.ply();
+        let Some((best, _)) = self.better_move(ply) else {
+            return;
+        };
+        let before = &self.game().positions()[ply - 1];
+        let first = |pv: &[engineroom_backend::review::types::PackedMove]| {
+            pv.first().and_then(|m| m.uci().to_move(before).ok()) == Some(best)
+        };
+        let mut moves = Vec::new();
+        if let Some(analysis) = self
+            .real_result()
+            .as_ref()
+            .and_then(|result| result.positions.get(ply - 1))
+            && let Some(pv) = std::iter::once(&analysis.pv)
+                .chain(analysis.lines.iter().map(|line| &line.pv))
+                .find(|pv| first(pv))
+        {
+            let mut board = before.clone();
+            for m in pv {
+                let Ok(m) = m.uci().to_move(&board) else {
+                    break;
+                };
+                board.play_unchecked(m);
+                moves.push(m);
+            }
+        }
+        if moves.is_empty() {
+            moves.push(best);
+        }
+        self.go_to(ply - 1);
+        let i = self.open_line(&moves);
+        let data = self.data_mut();
+        data.variations[i].cursor = 1;
+        if data.variations.node(i, 1).class.is_none() {
+            data.variations.set_class(
+                i,
+                1,
+                Some(engineroom_backend::review::types::Classification::Melhor),
+            );
+        }
+        self.review.return_ply = Some(ply);
+    }
+    /// Leaves the variation for the mainline move it came from.
+    pub fn return_to_game(&mut self) {
+        let root = self.ply();
+        let ply = self.review.return_ply.filter(|&ply| ply == root + 1);
+        self.clear_square_selection();
+        self.go_to(ply.unwrap_or(root));
+    }
     pub fn toggle_playback(&mut self) {
+        if self.training_active() {
+            return;
+        }
         let was_not_playing = !self.review.playing;
         self.review.playing = !self.review.playing;
         self.review.next_step = self.review.clock + 0.65;
@@ -284,6 +381,9 @@ impl State {
     }
     pub fn tick(&mut self, now: f64) -> bool {
         self.review.clock = now;
+        if self.training_active() {
+            return self.tick_training(now);
+        }
         if !self.review.playing || now < self.review.next_step {
             return false;
         }
@@ -307,6 +407,13 @@ impl State {
         true
     }
     pub fn click_square(&mut self, index: usize) {
+        if self.page == Page::Puzzles {
+            return self.puzzles.click(index, None);
+        }
+        if self.training_active() {
+            self.training_click_square(index);
+            return;
+        }
         if self.page == Page::Play && !self.play_can_move() {
             return;
         }
@@ -340,6 +447,10 @@ impl State {
         self.update_board(BoardIntent::Select(selected));
     }
     pub fn promote(&mut self, role: Role) {
+        if self.training_active() {
+            self.training_promote(role);
+            return;
+        }
         if self.page == Page::Play && !self.play_can_move() {
             return;
         }
@@ -357,6 +468,9 @@ impl State {
         }
     }
     pub(crate) fn play_exploration_move(&mut self, m: shakmaty::Move) {
+        if self.training_active() {
+            return;
+        }
         if self.page == Page::Play {
             self.push_play_move(m);
             return;
@@ -382,13 +496,12 @@ impl State {
     pub fn critical_matches(&self, ply: usize) -> bool {
         self.classification(ply)
             .is_some_and(|class| class.critical())
-            && match self.review.learning_side {
-                LearningSide::All => true,
-                LearningSide::White => self.data().game.positions()[ply - 1].turn().is_white(),
-                LearningSide::Black => self.data().game.positions()[ply - 1].turn().is_black(),
-            }
+            && self.focus().side == self.move_side(ply)
     }
     pub fn next_critical(&mut self) {
+        if self.training_active() {
+            return;
+        }
         let (ply, len) = {
             let data = self.data();
             (data.ply, data.game.moves.len())
@@ -397,7 +510,34 @@ impl State {
             self.go_to(ply);
         }
     }
+    /// Whether the chosen player has a mistake to visit.
+    pub fn has_critical(&self) -> bool {
+        (1..=self.game().moves.len()).any(|ply| self.critical_matches(ply))
+    }
+    /// [`Self::next_critical`] that starts over after the last mistake.
+    pub fn cycle_critical(&mut self) {
+        if let Some(ply) = self.next_matching(|s, ply| s.critical_matches(ply)) {
+            self.go_to(ply);
+        }
+    }
+    /// Shows the next move of `class` played by `side`, starting over at the end.
+    pub fn show_class(&mut self, class: review_data::Classification, side: FocusSide) {
+        let found = self.next_matching(|s, ply| {
+            s.classification(ply) == Some(class) && s.move_side(ply) == side
+        });
+        if let Some(ply) = found {
+            self.go_to(ply);
+            self.set_review_tab(ReviewTab::Moves);
+        }
+    }
+    fn next_matching(&self, matches: impl Fn(&Self, usize) -> bool) -> Option<usize> {
+        let (ply, len) = (self.ply(), self.game().moves.len());
+        ((ply + 1)..=len).chain(1..=ply).find(|&p| matches(self, p))
+    }
     pub fn previous_critical(&mut self) {
+        if self.training_active() {
+            return;
+        }
         if let Some(ply) = (1..self.data().ply)
             .rev()
             .find(|&p| self.critical_matches(p))

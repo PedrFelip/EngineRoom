@@ -1,6 +1,6 @@
 //! Persistent workers under one session lease. Every worker owns its UCI stream.
 use super::{
-    engine::{self, Cancellation, EngineFactory, EnginePort, SearchCheckpoint, SearchCheckpoints},
+    engine::{self, Cancellation, EngineFactory, EnginePort, SearchCheckpoints},
     types::*,
 };
 use crate::db::mode::Mode;
@@ -16,16 +16,11 @@ pub struct Completed {
     /// UCI time budget used for this search.
     pub value: u32,
 }
-pub(super) struct Evaluation {
-    pub(super) completed: oneshot::Receiver<Result<Completed>>,
-    pub(super) checkpoint: watch::Receiver<Option<SearchCheckpoint>>,
-}
-
 struct Job {
     fen: String,
     history: Option<super::core::PositionContext>,
     result: oneshot::Sender<Result<Completed>>,
-    checkpoints: SearchCheckpoints,
+    checkpoints: Option<SearchCheckpoints>,
     value: u32,
     multipv: u32,
 }
@@ -107,10 +102,8 @@ impl Pool {
         value: u32,
         multipv: u32,
     ) -> Result<oneshot::Receiver<Result<Completed>>> {
-        Ok(self
-            .submit_position(worker, fen, None, value, multipv)
-            .await?
-            .completed)
+        self.submit_position(worker, fen, None, value, multipv, None)
+            .await
     }
 
     pub(super) async fn submit_position(
@@ -120,9 +113,9 @@ impl Pool {
         history: Option<super::core::PositionContext>,
         value: u32,
         multipv: u32,
-    ) -> Result<Evaluation> {
+        checkpoints: Option<SearchCheckpoints>,
+    ) -> Result<oneshot::Receiver<Result<Completed>>> {
         let (result, completed) = oneshot::channel();
-        let (checkpoints, checkpoint) = SearchCheckpoints::channel(multipv);
         if let Some(error) = self.failure()? {
             return Err(error);
         }
@@ -154,10 +147,7 @@ impl Pool {
                     )
                 }),
             })?;
-        Ok(Evaluation {
-            completed,
-            checkpoint,
-        })
+        Ok(completed)
     }
     pub async fn close(&mut self) -> Result<()> {
         let mut cleanup_error = None;
@@ -248,7 +238,7 @@ async fn worker(
             }
             configured = Some(multipv);
             let timeout = super::pipeline::timeout(Mode::Time, value);
-            let mut raw = engine::evaluate_with_checkpoints(
+            let mut raw = engine::evaluate_timed(
                 port.as_mut(),
                 &fen,
                 history.as_ref(),
@@ -401,7 +391,7 @@ mod tests {
                     history: None,
                     fen: String::new(),
                     result,
-                    checkpoints: SearchCheckpoints::channel(1).0,
+                    checkpoints: None,
                     value: 1,
                     multipv: 1,
                 })

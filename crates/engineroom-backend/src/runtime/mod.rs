@@ -2,8 +2,9 @@
 //!
 //! [`Backend`] owns the multi-threaded Tokio runtime and its actors: the
 //! session actor (open/analyze/cancel/close with per-generation
-//! registration), the Chess.com import actor, the isolated history, file
-//! and export queues, and tracked play/probe/export tasks. Dropping it
+//! registration), the Chess.com import actor, the isolated history, file,
+//! export and puzzle queues, and tracked play/probe/export tasks and puzzle
+//! library updates. Dropping it
 //! signals every cancellation first, awaits tracked tasks in parallel
 //! (non-engine work bounded by [`SHUTDOWN_GRACE`]), closes the mailboxes
 //! in order and awaits engine teardown before the lease is released.
@@ -33,7 +34,8 @@
 //! This module keeps the shared state (`Inner`), construction and the
 //! command/query dispatch of [`BackendHandle`]. Each actor and its intent
 //! policy lives in `actors` (`sessions`, `history`, `files`, `imports`,
-//! `exports`); play/probe jobs in `play`; the ordered teardown in
+//! `exports`, `puzzles`); play/probe jobs in `play`; the puzzle library
+//! update in `puzzles`; the ordered teardown in
 //! `shutdown`; mailboxes and the outbox in `queue`; tracked tasks in
 //! `tasks`. The queue and task modules are the observation points for
 //! admission, merging and cancellation.
@@ -44,21 +46,23 @@ mod actors;
 mod api;
 mod play;
 mod ports;
+mod puzzles;
 mod queue;
 mod shutdown;
 mod tasks;
 
 pub use api::{
-    BackendError, BackendEvent, Command, DataEvent, Lifecycle, LifecycleOrigin, Query, Queue,
-    Service, TaskKind,
+    BackendError, BackendEvent, Command, DataEvent, GameList, Lifecycle, LifecycleOrigin,
+    ListScope, PuzzleEvent, Query, Queue, Service, TaskKind,
 };
-pub use ports::{FileReader, Library, LocalFileReader, Wake};
+pub use ports::{FileReader, Library, LocalFileReader, PuzzleStore, Wake};
 pub use queue::OutboxStats;
 
 #[cfg(test)]
 use actors::exports::ExportGate;
 use actors::{
-    exports::ExportIntent, history::HistoryIntent, imports::ImportIntent, sessions::SessionIntent,
+    exports::ExportIntent, history::HistoryIntent, imports::ImportIntent, puzzles::PuzzleIntent,
+    sessions::SessionIntent,
 };
 use tasks::TaskRegistry;
 
@@ -100,6 +104,13 @@ pub const HISTORY_CAPACITY: usize = 32;
 pub const FILE_CAPACITY: usize = 8;
 /// Pending PGN exports admitted before [`BackendError::Busy`].
 pub const EXPORT_CAPACITY: usize = 2;
+/// Pending puzzle reads admitted before [`BackendError::Busy`]; writes are
+/// always admitted.
+pub const PUZZLE_CAPACITY: usize = 16;
+/// How long `Drop` waits for a cancelled puzzle library update. One blocked
+/// in the network is abandoned: it only owns a temporary file, which the
+/// next update reclaims.
+pub const PUZZLE_UPDATE_GRACE: Duration = Duration::from_secs(1);
 /// Global grace for non-engine tasks and export actors during shutdown:
 /// after every cancellation is signalled, this bounds how long `Drop`
 /// waits for work that does not own an engine lease before abandoning it
@@ -132,6 +143,10 @@ pub struct Config {
     pub http: Arc<dyn imports::Http>,
     /// Saved-games/storage port; `None` reports history as unavailable.
     pub history: Option<Arc<dyn Library>>,
+    /// Keeps the last Chess.com listing; `None` keeps nothing.
+    pub searches: Option<Arc<dyn imports::SearchStore>>,
+    /// Puzzle library/progress port; `None` reports puzzles as unavailable.
+    pub puzzles: Option<Arc<dyn PuzzleStore>>,
     /// Text-file reader for session file imports.
     pub files: Arc<dyn FileReader>,
     /// Concurrent engine groups sharing this host; live analysis settings
@@ -156,6 +171,8 @@ impl Config {
             wake,
             http,
             history: None,
+            searches: None,
+            puzzles: None,
             files: Arc::new(LocalFileReader),
             engine_slots: crate::host::resources::engine_slots(),
         }
@@ -178,6 +195,8 @@ struct Inner {
     history: Mailbox<HistoryIntent>,
     files: Mailbox<PathBuf>,
     exports: Mailbox<ExportIntent>,
+    puzzles: Mailbox<PuzzleIntent>,
+    puzzle_store: Option<Arc<dyn PuzzleStore>>,
     generation: AtomicU64,
     registrations: Mutex<HashMap<String, u64>>,
     outbox: Outbox,
@@ -185,6 +204,8 @@ struct Inner {
     play_tasks: Arc<TaskRegistry<u64>>,
     /// The single in-flight probe, keyed by `()`.
     probe_tasks: Arc<TaskRegistry<()>>,
+    /// The single puzzle library update, keyed by `()`.
+    puzzle_updates: Arc<TaskRegistry<()>>,
     /// Running PGN exports by request ID.
     export_tasks: Arc<TaskRegistry<u64>>,
     /// Export IDs whose cancellation is still in flight. Checked after an
@@ -209,6 +230,10 @@ impl Inner {
     fn data(&self, event: DataEvent) {
         self.outbox.push_data(event);
         self.notify();
+    }
+
+    fn puzzle(&self, event: PuzzleEvent) {
+        self.data(DataEvent::Puzzle(event));
     }
 
     fn registered(&self, id: &str) -> Option<u64> {
@@ -247,14 +272,15 @@ pub struct BackendHandle {
 ///
 /// Dropping the backend signals every tracked cancellation first, awaits
 /// play/probe/export tasks in parallel (exports bounded by
-/// [`SHUTDOWN_GRACE`]), drains the import, export, file, history and
-/// session actors in order — awaiting engine teardown before the lease
+/// [`SHUTDOWN_GRACE`]), drains the import, export, file, history,
+/// puzzle and session actors in order — awaiting engine teardown before the lease
 /// is released — and finally shuts the runtime down explicitly so a stuck
 /// blocking task cannot hang the drop.
 pub struct Backend {
     handle: BackendHandle,
     runtime: Option<tokio::runtime::Runtime>,
-    /// Actors in shutdown order: imports, exports, files, history, sessions.
+    /// Actors in shutdown order: imports, exports, files, history,
+    /// puzzles, sessions.
     actors: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -286,6 +312,8 @@ impl Backend {
             wake,
             http,
             history,
+            searches,
+            puzzles,
             files,
             engine_slots,
         } = config;
@@ -305,11 +333,14 @@ impl Backend {
             history: Mailbox::new(Queue::History, HISTORY_CAPACITY),
             files: Mailbox::new(Queue::Files, FILE_CAPACITY),
             exports: Mailbox::new(Queue::Exports, EXPORT_CAPACITY),
+            puzzles: Mailbox::new(Queue::Puzzles, PUZZLE_CAPACITY),
+            puzzle_store: puzzles,
             generation: AtomicU64::new(0),
             registrations: Mutex::new(HashMap::new()),
             outbox: Outbox::default(),
             play_tasks: TaskRegistry::new(),
             probe_tasks: TaskRegistry::new(),
+            puzzle_updates: TaskRegistry::new(),
             export_tasks: TaskRegistry::new(),
             export_cancels: Mutex::new(std::collections::HashSet::new()),
             #[cfg(test)]
@@ -318,10 +349,11 @@ impl Backend {
         let sessions =
             Arc::new(ReviewSessions::new(factory, repository, resources).with_scheduler(scheduler));
         let actors = vec![
-            runtime.spawn(actors::imports::run(inner.clone(), http)),
+            runtime.spawn(actors::imports::run(inner.clone(), http, searches)),
             runtime.spawn(actors::exports::run(inner.clone())),
             runtime.spawn(actors::files::run(inner.clone(), files)),
             runtime.spawn(actors::history::run(inner.clone(), history)),
+            runtime.spawn(actors::puzzles::run(inner.clone())),
             runtime.spawn(actors::sessions::run(inner.clone(), sessions)),
         ];
         Ok(Self {
@@ -384,13 +416,21 @@ impl BackendHandle {
                 .sessions
                 .push(SessionIntent::Cancel { id, request_id }),
             Command::CloseReview { id } => {
-                lock(&inner.registrations).remove(&id);
-                inner.sessions.push(SessionIntent::Close { id })
+                // Serialize registration changes with mailbox admission.
+                // Otherwise a concurrent reopen can overtake this close.
+                let mut registrations = lock(&inner.registrations);
+                inner
+                    .sessions
+                    .push(SessionIntent::Close { id: id.clone() })?;
+                registrations.remove(&id);
+                Ok(())
             }
             Command::SearchChessCom(request) => inner.imports.push(ImportIntent::Search(request)),
             Command::CancelChessCom { request_id } => {
                 inner.imports.push(ImportIntent::Cancel(request_id))
             }
+            Command::SaveSearch(search) => inner.imports.push(ImportIntent::Save(search)),
+            Command::ForgetSearch => inner.imports.push(ImportIntent::Forget),
             Command::ReadFile(path) => inner.files.push(path),
             Command::DeleteGame(id) => inner.history.push(HistoryIntent::DeleteGame(id)),
             Command::ClearCache => inner.history.push(HistoryIntent::ClearCache),
@@ -411,12 +451,43 @@ impl BackendHandle {
                 path,
                 pgn,
                 review,
+                policy,
             } => inner.exports.push(ExportIntent::Start {
                 request_id,
                 path,
                 pgn,
                 review,
+                policy,
             }),
+            Command::RecordPuzzle {
+                score,
+                attempt,
+                daily,
+            } => inner.puzzles.push(PuzzleIntent::Record {
+                score,
+                attempt,
+                daily,
+            }),
+            Command::SetPuzzleGoal(solves) => inner.puzzles.push(PuzzleIntent::SetGoal(solves)),
+            Command::UpdatePuzzles(source) => self.start_puzzle_update(source),
+            Command::CancelPuzzleUpdate => {
+                inner.puzzle_updates.cancel(&());
+                Ok(())
+            }
+            Command::PreviewAnnotations {
+                request_id,
+                pgn,
+                review,
+                policy,
+            } => inner.exports.push(ExportIntent::Preview {
+                request_id,
+                pgn,
+                review,
+                policy,
+            }),
+            Command::LoadLuauScript { request_id, path } => inner
+                .exports
+                .push(ExportIntent::LoadScript { request_id, path }),
             Command::CancelExport { request_id } => {
                 // Sinaliza já: uma exportação em execução confere o
                 // cancelamento antes de persistir. O intento enfileirado
@@ -438,16 +509,35 @@ impl BackendHandle {
     /// Submits a read whose result arrives as [`BackendEvent::Data`].
     ///
     /// # Errors
-    /// [`BackendError::Busy`] when the history queue is full and
+    /// [`BackendError::Busy`] when the history or puzzle queue is full and
     /// [`BackendError::Closed`] after shutdown began.
     pub fn query(&self, query: Query) -> Result<(), BackendError> {
+        let puzzles = &self.inner.puzzles;
         self.inner.history.push(match query {
-            Query::ListGames { cursor } => HistoryIntent::ListGames(cursor),
+            Query::LoadPuzzles => return puzzles.push(PuzzleIntent::Load),
+            Query::NextPuzzle {
+                rating,
+                topic,
+                recent,
+            } => {
+                return puzzles.push(PuzzleIntent::Next {
+                    rating,
+                    topic,
+                    recent,
+                });
+            }
+            Query::PuzzleOverview(history) => {
+                return puzzles.push(PuzzleIntent::Overview(history));
+            }
+            Query::PuzzleHistory { page } => return puzzles.push(PuzzleIntent::History(page)),
+            Query::SavedSearch => return self.inner.imports.push(ImportIntent::Load),
+            Query::ListGames(list) => HistoryIntent::ListGames(list),
             Query::LoadGame {
                 id,
                 reanalyze,
                 request_id,
             } => HistoryIntent::LoadGame(id, reanalyze, request_id),
+            Query::GamePreviews(ids) => HistoryIntent::Previews(ids),
             Query::StorageStats => HistoryIntent::StorageStats,
         })
     }
@@ -467,22 +557,20 @@ impl BackendHandle {
 
     fn open(&self, id: String, config: ReviewConfig) -> Result<(), BackendError> {
         let inner = &self.inner;
-        let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        {
-            let mut registrations = lock(&inner.registrations);
-            if registrations.contains_key(&id) {
-                return Err(BackendError::SessionExists);
-            }
-            registrations.insert(id.clone(), generation);
+        // Both open and close lock registrations before the mailbox. The
+        // actor releases the mailbox lock before consulting registrations.
+        let mut registrations = lock(&inner.registrations);
+        if registrations.contains_key(&id) {
+            return Err(BackendError::SessionExists);
         }
-        inner
-            .sessions
-            .push(SessionIntent::Open {
-                id: id.clone(),
-                config: Box::new(config),
-                generation,
-            })
-            .inspect_err(|_| inner.unregister(&id, generation))
+        let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        inner.sessions.push(SessionIntent::Open {
+            id: id.clone(),
+            config: Box::new(config),
+            generation,
+        })?;
+        registrations.insert(id, generation);
+        Ok(())
     }
 }
 

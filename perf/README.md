@@ -39,6 +39,7 @@ como referência versionada neste documento, conforme a versão fixada no lockfi
 | --- | --- |
 | [`strobe.json`](../strobe.json) | Referência ao schema da config do Strobe 0.32.0. |
 | [`pipeline.bench.ts`](pipeline.bench.ts) | Casos determinísticos da pipeline com engine falsa e cache SQLite isolado. |
+| [`review-frames.bench.ts`](review-frames.bench.ts) | Quadros da revisão e do histórico (runtime Rune headless): dois binários de teste em `STROBE_BASE` e `STROBE_HEAD`. |
 | [`real-game.bench.ts`](real-game.bench.ts) | Casos com Stockfish real, reaproveitando `crates/engineroom-backend/examples/strobe_review.rs`. |
 | [`../crates/engineroom-backend/examples/pipeline_strobe.rs`](../crates/engineroom-backend/examples/pipeline_strobe.rs) | Harness: dirige o `Pipeline` de produção pelas portas públicas `EnginePort`/`EngineFactory`/`Repository` e imprime contadores `strobe:metric`. |
 | [`../crates/engineroom-backend/examples/pipeline_strobe_cache.rs`](../crates/engineroom-backend/examples/pipeline_strobe_cache.rs) | Harness de cache parcial e retomada: interrompe uma revisão no barreira, confirma o flush parcial e relê o resultado com um segundo `Pipeline`. |

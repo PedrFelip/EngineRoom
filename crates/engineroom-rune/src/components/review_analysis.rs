@@ -1,147 +1,111 @@
-//! Candidate lines, preliminary triage and legal variation exploration.
-use super::ui;
-use crate::{
-    review_data,
-    state::{FrameAnalysis, State},
-};
-use rune::{Color, El, Icon, ScrollSpec, col, row};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl};
+//! Candidate lines of the visible position and the live analysis settings.
+use super::{review_graph, ui};
+use crate::state::{FrameAnalysis, State};
+use rune::{Color, El, ScrollSpec, col, row};
+use rune_kit::{Dialog, Kit, SegmentedControl};
+use shakmaty::Position;
 
-// Primer Octicons, MIT; see assets/OCTICONS-LICENSE.txt.
-static PLAY: Icon = Icon {
-    name: "play",
-    view: 16.0,
-    body: concat!(
-        "<g fill=\"currentColor\" stroke=\"none\">",
-        include_str!("../../../../assets/triangle-right-16.svg"),
-        "</g>"
-    ),
-};
-static CHECK: Icon = Icon {
-    name: "check",
-    view: 16.0,
-    body: concat!(
-        "<g fill=\"currentColor\" stroke=\"none\">",
-        include_str!("../../../../assets/check-16.svg"),
-        "</g>"
-    ),
-};
-pub fn view(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
+/// Height of one candidate row, reserved while a search is still running so
+/// the move list below never jumps.
+const LINE_HEIGHT: f32 = 30.0;
+
+/// The engine's alternatives for the visible position. One press opens a line
+/// on the board. Nothing is shown while the live engine is off or not ready.
+pub fn lines(s: &State, k: &Kit, limit: usize, frame: &FrameAnalysis<'_>) -> Option<El> {
     if !s.live_ready() || !s.preferences.live_engine {
-        return col()
-            .gap(14.0)
-            .child(ui::label(
-                "Linhas candidatas indisponíveis",
-                16.0,
-                k.c.text_base,
-            ))
-            .child(
-                ui::label(
-                    "As linhas aparecem após a análise. Ative Linhas para explorar alternativas.",
-                    13.0,
-                    k.c.text_muted,
-                )
-                .wrap()
-                .w_full(),
-            );
+        return None;
     }
+    let count = s.preferences.lines.min(limit);
     let lines = frame.candidate_previews(s);
-    let mut content =
-        col()
-            .gap(12.0)
-            .child(ui::label("Alternativas da posição", 16.0, k.c.text_base));
-    if let Some(error) = &s.live_error() {
+    let white_cp = |cp| review_graph::white_cp(s.position().turn(), cp);
+    let mut content = col()
+        .key("candidate-lines")
+        .role("group")
+        .label("Alternativas da posição")
+        .w_full()
+        .min_h(LINE_HEIGHT * count as f32);
+    if let Some(error) = s.live_error() {
         content = content.child(
             ui::label(format!("Análise ao vivo: {error}"), 12.0, k.c.danger.fg)
+                .key("candidate-error")
                 .wrap()
                 .w_full(),
         );
-    } else if s.live_running() {
-        content = content.child(ui::label("Analisando posição…", 12.0, k.c.text_muted));
     }
-    for (i, line) in lines.iter().take(s.preferences.lines).enumerate() {
-        let title = format!(
-            "{}  {} · avaliação {} · profundidade {}",
-            i + 1,
-            line.san.first().map_or("—", String::as_str),
-            review_data::eval(line.cp),
-            line.depth
+    if lines.is_empty() && s.live_error().is_none() {
+        content = content.child(
+            ui::label(
+                if s.live_running() {
+                    "Buscando alternativas…"
+                } else {
+                    "Nenhuma alternativa para esta posição."
+                },
+                12.0,
+                k.c.text_muted,
+            )
+            .key("candidate-empty"),
         );
-        let selected = i == s.selected_candidate();
-        let button = Button::new(title)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::ExtraLarge);
-        let button = if selected {
-            button.icon(&CHECK)
+    }
+    for (i, line) in lines.iter().take(count).enumerate() {
+        let Some(first) = line.san.first() else {
+            continue;
+        };
+        let cp = white_cp(line.cp);
+        let score = review_graph::score(cp);
+        let (fill, ink) = if cp >= 0 {
+            (Color::WHITE.alpha(0.92), Color::BLACK)
         } else {
-            button
+            (Color::BLACK, Color::WHITE)
         };
         content = content.child(
-            button
-                .build(k)
+            k.interactive(row())
                 .key(format!("candidate-{i}"))
-                .checked(selected)
+                .role("button")
+                .focusable(true)
+                .label(format!(
+                    "Explorar {}, avaliação {score}",
+                    line.san.join(" ")
+                ))
+                .help(format!("Explorar esta linha · profundidade {}", line.depth))
                 .w_full()
-                .border(
-                    1.0,
-                    if selected {
-                        k.c.border_focus
-                    } else {
-                        Color::TRANSPARENT
-                    },
+                .h(LINE_HEIGHT)
+                .px(4.0)
+                .gap(10.0)
+                .center_y()
+                .radius(k.radius.md)
+                .child(
+                    row()
+                        .w(52.0)
+                        .h(20.0)
+                        .center()
+                        .radius(k.radius.sm)
+                        .fill(fill)
+                        .border(1.0, k.c.border_base)
+                        .child(ui::mono(score, 11.0, ink))
+                        .a11y_hidden(),
                 )
-                .fill(if selected {
-                    k.c.bg_accent.alpha(0.1)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .on_press(move |s: &mut State| {
+                .child(
+                    rune::text(first.clone())
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .a11y_hidden(),
+                )
+                .child(
+                    ui::label(line.san[1..].join(" "), 12.0, k.c.text_muted)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .a11y_hidden(),
+                )
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.select_candidate(i);
-                    s.review.playing = false;
+                    s.explore_candidate();
+                    crate::reveal_move(s, tx);
+                    tx.wake_after(std::time::Duration::from_millis(50));
                 }),
         );
     }
-    if let Some(line) = lines.get(s.selected_candidate()) {
-        content = content
-            .child(
-                ui::mono(line.san.join("  "), 13.0, k.c.text_base)
-                    .wrap()
-                    .w_full(),
-            )
-            .child(
-                ui::label(
-                    format!(
-                        "Estimativa baseada na avaliação para as brancas: {:.1}%",
-                        line.win_pct
-                    ),
-                    12.0,
-                    k.c.text_muted,
-                )
-                .wrap()
-                .w_full(),
-            )
-            .child(
-                ui::button_icon("explore-line", "Explorar esta linha", &PLAY, k).on_press(
-                    |s: &mut State, tx: &mut rune::Tx| {
-                        s.explore_candidate();
-                        tx.wake_after(std::time::Duration::from_millis(50));
-                    },
-                ),
-            );
-    } else {
-        content = content.child(ui::label(
-            if s.live_running() {
-                "Analisando posição…"
-            } else if s.live_error().is_some() {
-                "Não foi possível analisar esta posição."
-            } else {
-                "Nenhuma linha disponível para esta posição."
-            },
-            13.0,
-            k.c.text_muted,
-        ));
-    }
-    content
+    Some(content)
 }
 
 pub fn dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
@@ -183,7 +147,7 @@ pub fn dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
                 s.preferences.lines = i + 1;
                 s.select_candidate(0);
             })
-            .build(k)
+            .build(&ui::segmented_kit(k))
             .key("dialog-lines"),
         )
         .child(
@@ -195,93 +159,25 @@ pub fn dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
             .wrap()
             .w_full(),
         );
-    let switches = switches
-        .child(ui::rule(k))
-        .child(ui::setting(
+    let switches = switches.child(ui::rule(k)).child(ui::setting(
+        "Tempo de busca",
+        &format!("{} s", s.preferences.search_seconds),
+        ui::integer_slider::<State>(
+            "dialog-time",
             "Tempo de busca",
-            &format!("{} s", s.preferences.search_seconds),
-            ui::integer_slider::<State>(
-                "dialog-time",
-                "Tempo de busca",
-                s.preferences.search_seconds,
-                (1, 30, "segundos"),
-                |s| (s.preferences.search_seconds as f32 - 1.0) / 29.0,
-                |s, v| {
-                    if s.preferences.live_engine {
-                        s.preferences.search_seconds = (1.0 + v * 29.0).round() as usize;
-                    }
-                },
-                k,
-            )
-            .disabled(!s.preferences.live_engine),
+            s.preferences.search_seconds,
+            (1, 30, "segundos"),
+            |s| (s.preferences.search_seconds as f32 - 1.0) / 29.0,
+            |s, v| {
+                if s.preferences.live_engine {
+                    s.preferences.search_seconds = (1.0 + v * 29.0).round() as usize;
+                }
+            },
             k,
-        ))
-        .child(ui::setting(
-            "Threads",
-            &format!("{} threads", s.preferences.threads),
-            ui::integer_slider::<State>(
-                "dialog-threads",
-                "Threads",
-                s.preferences.threads,
-                (1, 8, "threads"),
-                |s| (s.preferences.threads as f32 - 1.0) / 7.0,
-                |s, v| {
-                    if s.preferences.live_engine && !s.preferences.threads_auto {
-                        s.preferences.threads = (1.0 + v * 7.0).round() as usize;
-                    }
-                },
-                k,
-            )
-            .disabled(s.preferences.threads_auto || !s.preferences.live_engine)
-            .opacity(if s.preferences.threads_auto { 0.4 } else { 1.0 }),
-            k,
-        ))
-        .child(
-            row()
-                .w_full()
-                .min_h(28.0)
-                .center_y()
-                .child(ui::label("Adaptar ao computador", 13.0, k.c.text_base).grow(1.0))
-                .child(ui::switch::<State>(
-                    "dialog-threads-auto",
-                    "Adaptar ao computador",
-                    s.preferences.threads_auto,
-                    |s| s.preferences.threads_auto = !s.preferences.threads_auto,
-                    k,
-                )),
         )
-        .child(ui::setting(
-            "Memória Hash",
-            &format!("{} MB", s.preferences.hash_mb),
-            ui::slider::<State>(
-                "dialog-memory",
-                "Memória",
-                (s.preferences.hash_mb as f32 - 16.0) / 1008.0,
-                |s| (s.preferences.hash_mb as f32 - 16.0) / 1008.0,
-                |s, v| {
-                    if s.preferences.live_engine {
-                        s.preferences.hash_mb = 16 + (v * 63.0).round() as usize * 16;
-                    }
-                },
-                k,
-            )
-            .range_value(s.preferences.hash_mb as f64, 16.0, 1024.0)
-            .range_step(16.0)
-            .a11y_value(format!("{} MB", s.preferences.hash_mb))
-            .on_step(|s: &mut State, steps, _| {
-                if s.preferences.live_engine {
-                    s.preferences.hash_mb = (s.preferences.hash_mb as i64 + i64::from(steps) * 16)
-                        .clamp(16, 1024) as usize;
-                }
-            })
-            .on_step_limit(|s: &mut State, max, _| {
-                if s.preferences.live_engine {
-                    s.preferences.hash_mb = if max { 1024 } else { 16 };
-                }
-            })
-            .disabled(!s.preferences.live_engine),
-            k,
-        ));
+        .disabled(!s.preferences.live_engine),
+        k,
+    ));
     Dialog::new("review-settings", "Análise na revisão")
         .open(s.review.settings_open)
         .width(560.0)

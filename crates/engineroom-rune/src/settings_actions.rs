@@ -54,6 +54,13 @@ impl State {
             self.navigate(Page::Settings);
         }
     }
+    pub(crate) fn show_settings(&mut self, section: super::SettingsSection) {
+        self.section = section;
+        if section == super::SettingsSection::Storage {
+            self.refresh_storage();
+        }
+        self.open_settings();
+    }
     pub fn refresh_storage(&mut self) {
         if let Some(bridge) = &self.bridge {
             let result = bridge

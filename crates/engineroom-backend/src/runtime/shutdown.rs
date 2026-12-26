@@ -4,10 +4,11 @@
 //! runtime: tracked engine jobs (play/probe) and the session actor's
 //! teardown are awaited up to [`ENGINE_SHUTDOWN_GRACE`], so the engine
 //! lease is only released after its processes stopped; exports and the
-//! remaining actors share [`SHUTDOWN_GRACE`]; and the runtime itself is
+//! remaining actors share [`SHUTDOWN_GRACE`]; a cancelled puzzle library
+//! update gets [`PUZZLE_UPDATE_GRACE`]; and the runtime itself is
 //! shut down with the time left, so a stuck blocking task cannot hang the
 //! drop.
-use super::{Backend, ENGINE_SHUTDOWN_GRACE, SHUTDOWN_GRACE};
+use super::{Backend, ENGINE_SHUTDOWN_GRACE, PUZZLE_UPDATE_GRACE, SHUTDOWN_GRACE};
 use std::time::Instant;
 
 impl Drop for Backend {
@@ -20,7 +21,8 @@ impl Drop for Backend {
         let probe = inner.probe_tasks.begin_shutdown();
         let play = inner.play_tasks.begin_shutdown();
         let exports = inner.export_tasks.begin_shutdown();
-        for task in probe.iter().chain(play.iter()).chain(exports.iter()) {
+        let updates = inner.puzzle_updates.begin_shutdown();
+        for task in probe.iter().chain(&play).chain(&exports).chain(&updates) {
             task.signal_cancel();
         }
         // Fechar todas as mailboxes já: cada ator drena o que foi admitido e
@@ -30,6 +32,7 @@ impl Drop for Backend {
         inner.exports.close();
         inner.files.close();
         inner.history.close();
+        inner.puzzles.close();
         inner.sessions.close();
         let Some(runtime) = self.runtime.take() else {
             return;
@@ -55,13 +58,19 @@ impl Drop for Backend {
                     task.await_task().await;
                 }
             };
+            let puzzle_updates = async move {
+                for task in updates {
+                    task.await_task().await;
+                }
+            };
             let _ = tokio::join!(
                 tokio::time::timeout(ENGINE_SHUTDOWN_GRACE, engine),
-                tokio::time::timeout(SHUTDOWN_GRACE, export_tasks)
+                tokio::time::timeout(SHUTDOWN_GRACE, export_tasks),
+                tokio::time::timeout(PUZZLE_UPDATE_GRACE, puzzle_updates)
             );
         });
         // 3. Aguardar os atores na ordem importações/exportações/arquivos/
-        // histórico/sessões. Atores não-motor respeitam o restante do prazo
+        // histórico/puzzles/sessões. Atores não-motor respeitam o restante do prazo
         // global; o ator de sessões (o teardown do motor) respeita
         // `ENGINE_SHUTDOWN_GRACE`. Suas mailboxes já foram fechadas no
         // passo 1, então o teardown das sessões correu em paralelo.

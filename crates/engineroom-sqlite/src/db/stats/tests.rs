@@ -95,3 +95,15 @@ fn file_bytes_includes_uncheckpointed_wal() {
         std::fs::metadata(&path).unwrap().len() + wal
     );
 }
+
+#[test]
+fn storage_stats_counts_bytes_instead_of_characters() {
+    let conn = open_memory().unwrap();
+    Store::new(&conn).save(&partida_exemplo()).unwrap();
+    let ascii = Stats::new(&conn).compute().unwrap().games_bytes;
+    Store::new(&conn).clear().unwrap();
+    let mut accented = partida_exemplo();
+    accented.white = "Bráncas".into();
+    Store::new(&conn).save(&accented).unwrap();
+    assert_eq!(Stats::new(&conn).compute().unwrap().games_bytes, ascii + 1);
+}

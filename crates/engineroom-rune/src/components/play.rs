@@ -1,12 +1,14 @@
 //! Games use the review workspace, move list, player rows, and inspector sizing.
-use super::{review, ui};
+use super::{position_preview, position_preview::Setup, review, ui};
 use crate::{
     layout::Layout,
     play::{MAX_ELO, MIN_ELO, Match, PlaySetup, Side},
     state::State,
 };
-use rune::{El, ScrollSpec, col, el, icon, row};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Callout, Kit, SegmentedControl};
+use rune::{El, ScrollSpec, col, el, row};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, Kit, SegmentedControl,
+};
 use shakmaty::Position;
 
 /// Quick strength choices for the normal game; the slider stays available for fine tuning.
@@ -51,7 +53,8 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
     }
     let draw_mode = s.play.setup == PlaySetup::Draw;
     let compact = layout.compact_height();
-    let width = (layout.width - layout.padding() * 2.0).min(520.0);
+    let preview_size = position_preview::board_size(layout);
+    let width = position_preview::form_width(layout);
     // The shared card pads its content by 16 on each side.
     let slider_width = (width - 32.0).max(180.0);
     let (eval_change, feedback_change): (Toggle, Toggle) = if draw_mode {
@@ -115,7 +118,7 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
             s.play.side = picked;
         }
     })
-    .build(k)
+    .build(&ui::segmented_kit(k))
     .key("play-color");
     let level_names = LEVELS.map(|(_, label)| label);
     let levels = SegmentedControl::new(&level_names, Some(level_index(s.play.rating)))
@@ -124,49 +127,18 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
         .on_pick(|s: &mut State, i, _| {
             s.play.rating = LEVELS[i.min(LEVELS.len() - 1)].0;
         })
-        .build(k)
+        .build(&ui::segmented_kit(k))
         .key("play-level");
-    ui::page(
-        "play-setup-page",
-        col()
-            .w_full()
-            .gap(if compact { 12.0 } else { ui::PAGE_GAP })
-            .child(ui::page_header(
-                if draw_mode {
-                    "Busca pelo empate"
-                } else {
-                    "Nova partida"
-                },
-                Some(if draw_mode {
-                    "Tente vencer um adversário que busca manter a posição equilibrada."
-                } else {
-                    "Uma partida sem relógio, no seu ritmo."
-                }),
-                None,
-                k,
-            ))
-            .child(
-                ui::group(
+    let preview = preview_size.map(|size| (size, setup_preview(s, side, draw_mode, size, k)));
+    let form = ui::group(
                     col()
                         .gap(if compact { 10.0 } else { 16.0 })
-                        .child(if draw_mode {
+                        .children(draw_mode.then(|| {
                             col().gap(8.0)
                                 .child(ui::label("Objetivo do adversário", 13.0, k.c.text_base).wrap().w_full())
                                 .child(ui::label("Regras normais de xadrez. O adversário avalia os lances legais e busca a avaliação mais próxima de 0,00, mesmo abrindo mão de vantagem. Isso não garante empate.", 13.0, k.c.text_muted).wrap().w_full())
-                        } else {
-                            row().w_full().child(
-                                ui::button_icon(
-                                    "play-special-modes",
-                                    "Modos especiais",
-                                    &super::icons::RIGHT,
-                                    k,
-                                )
-                                .on_press(|s: &mut State| {
-                                    s.play.setup = PlaySetup::SpecialModes
-                                }),
-                            )
-                        })
-                .child(ui::rule(k))
+                                .child(ui::rule(k))
+                        }))
                 .children((!draw_mode).then(|| {
                     col()
                         .gap(12.0)
@@ -249,42 +221,81 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
                 ),
                     k,
                 )
-                .key("play-setup-card"),
-            )
-            .child(ui::page_actions(
-                draw_mode.then(|| {
-                    ui::secondary_button(
-                        "play-special-back",
-                        "Voltar aos modos especiais",
-                        k,
-                    )
-                    .on_press(|s: &mut State| s.play.setup = PlaySetup::SpecialModes)
-                }),
-                ui::primary_button("play-start", "Iniciar partida", k).on_press(
-                    |s: &mut State, tx: &mut rune::Tx| {
-                        s.start_play();
-                        if let Some(key) = s.play.active {
-                            tx.scroll_into_view(format!("play-session-{key}"));
-                        }
-                    },
-                ),
-            )),
-        layout.padding(),
-        520.0,
+                .key("play-setup-card");
+    let (title, other) = if draw_mode {
+        (
+            "Busca pelo empate",
+            ui::escape_button("Voltar aos modos especiais")
+                .variant(rune_kit::ButtonVariant::Ghost)
+                .control_size(ControlSize::Large)
+                .build(k)
+                .key("play-special-back"),
+        )
+    } else {
+        (
+            "Nova partida",
+            ui::ghost_button(
+                "play-special-modes",
+                "Modos especiais",
+                ControlSize::Large,
+                k,
+            ),
+        )
+    };
+    let other = other.on_press(|s: &mut State| s.play.setup = PlaySetup::SpecialModes);
+    let action = ui::primary_button("play-start", "Iniciar partida", k).on_press(
+        |s: &mut State, tx: &mut rune::Tx| {
+            s.start_play();
+            if let Some(key) = s.play.active {
+                tx.scroll_into_view(format!("play-session-{key}"));
+            }
+        },
+    );
+    ui::screen(
+        ui::bar(title, Some(other), k),
+        Setup {
+            key: "play-setup-page",
+            form,
+            preview,
+            action,
+            tail: None,
+        }
+        .build(layout),
     )
 }
+/// The starting position as the player will see it from the chosen side.
+fn setup_preview(s: &State, side: Side, draw_mode: bool, size: f32, k: &Kit) -> El {
+    let mut game = crate::game::Game::empty();
+    let opponent = if draw_mode {
+        "Stockfish".to_owned()
+    } else {
+        format!("Stockfish {}", s.play.rating)
+    };
+    let black = side == Side::Black;
+    let caption = match side {
+        Side::White => "Você joga de brancas e faz o primeiro lance.",
+        Side::Black => "Você joga de pretas. O Stockfish faz o primeiro lance.",
+        Side::Random => "Sua cor será sorteada ao iniciar a partida.",
+    };
+    (game.white, game.black) = if black {
+        (opponent, "Você".to_owned())
+    } else {
+        ("Você".to_owned(), opponent)
+    };
+    position_preview::game(&game, black, size, caption, k)
+}
 fn special_modes(k: &Kit, layout: Layout) -> El {
-    ui::page(
+    let back = ui::escape_button("Voltar à partida normal")
+        .variant(rune_kit::ButtonVariant::Ghost)
+        .control_size(ControlSize::Large)
+        .build(k)
+        .key("play-normal-back")
+        .on_press(|s: &mut State| s.play.setup = PlaySetup::Normal);
+    ui::screen(ui::bar("Modos especiais", Some(back), k), ui::page(
         "special-modes-page",
         col()
             .w_full()
             .gap(ui::PAGE_GAP)
-            .child(ui::page_header(
-                "Modos especiais",
-                Some("Outra forma de desafiar seu xadrez, com as regras de sempre."),
-                None,
-                k,
-            ))
             .child(
                 ui::group(
                     col()
@@ -313,10 +324,7 @@ fn special_modes(k: &Kit, layout: Layout) -> El {
                 .key("play-special-card"),
             )
             .child(ui::page_actions(
-                Some(
-                    ui::secondary_button("play-normal-back", "Voltar à partida normal", k)
-                        .on_press(|s: &mut State| s.play.setup = PlaySetup::Normal),
-                ),
+                None,
                 ui::primary_button("play-draw-preview", "Configurar modo", k).on_press(
                     |s: &mut State| {
                         s.play.setup = PlaySetup::Draw;
@@ -327,8 +335,8 @@ fn special_modes(k: &Kit, layout: Layout) -> El {
                 ),
             )),
         layout.padding(),
-        520.0,
-    )
+        ui::COLUMN,
+    ))
 }
 fn status(s: &State) -> String {
     let Some(game) = s.play.game() else {
@@ -371,8 +379,13 @@ fn outcome(game: &Match) -> &'static str {
     }
 }
 
-fn actions(s: &State, k: &Kit) -> El {
-    let mut actions = col().gap(8.0).w_full();
+/// The match's actions: stacked in the panel, side by side under the board.
+fn actions(s: &State, k: &Kit, docked: bool) -> El {
+    let mut actions = if docked {
+        col().gap(8.0).w_full()
+    } else {
+        row().gap(8.0).w_full().flex_wrap().justify_center()
+    };
     if let Some(game) = s.play.game() {
         if let Some(error) = s.play.error()
             && game.result.is_none()
@@ -409,8 +422,8 @@ fn actions(s: &State, k: &Kit) -> El {
         if game.result.is_some() {
             if !game.moves.is_empty() {
                 actions = actions.child(
-                    Button::new("Analisar partida")
-                        .variant(ButtonVariant::Contrast)
+                    Button::new("Revisar partida")
+                        .variant(ButtonVariant::Submit)
                         .build(k)
                         .key("play-analyze")
                         .on_press(|s: &mut State| s.analyze_play()),
@@ -425,7 +438,7 @@ fn actions(s: &State, k: &Kit) -> El {
         } else {
             if s.play.cursor() < game.moves.len() {
                 actions = actions.child(
-                    Button::new("Voltar à posição atual")
+                    ui::escape_button("Voltar à posição atual")
                         .build(k)
                         .key("play-current")
                         .on_press(|s: &mut State| s.last()),
@@ -441,28 +454,14 @@ fn actions(s: &State, k: &Kit) -> El {
     }
     actions
 }
-pub(super) fn inspector(s: &State, k: &Kit) -> El {
-    col()
-        .key("review-inspector")
-        .role("region")
-        .label("Lances da partida")
-        .min_h(0.0)
-        .padding(16.0)
-        .gap(12.0)
-        .fill(k.c.bg_deep)
-        .child(
-            row()
-                .center_y()
-                .min_h(36.0)
-                .child(ui::label("Partida", 16.0, k.c.text_base).grow(1.0))
-                .child(review::panel_toggle(s, k)),
-        )
+pub(super) fn inspector(s: &State, k: &Kit, docked: bool) -> El {
+    review::inspector_surface("review-inspector", "Lances da partida", "focus-board")
         .child(
             row()
                 .key("play-status-row")
                 .gap(8.0)
                 .center_y()
-                .min_h(20.0)
+                .min_h(36.0)
                 .child(turn_dot(s, k))
                 .child(
                     ui::label(status(s), 13.0, k.c.text_muted)
@@ -470,7 +469,8 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
                         .grow(1.0)
                         .min_w(0.0)
                         .key("play-status"),
-                ),
+                )
+                .children(docked.then(|| review::panel_toggle(s, k))),
         )
         .children(s.play.game().and_then(|game| {
             game.result.map(|result| {
@@ -494,7 +494,7 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
                 Callout::neutral()
                     .description("Consultando um lance anterior.")
                     .action(
-                        Button::new("Voltar ao lance atual")
+                        ui::escape_button("Voltar ao lance atual")
                             .build(k)
                             .key("play-return-live")
                             .on_press(|s: &mut State| s.last()),
@@ -538,6 +538,7 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
                         Badge::new("Preliminar")
                             .variant(BadgeVariant::Subtle)
                             .build(k)
+                            .radius(ui::RADIUS_DETAIL)
                             .key("play-feedback-preliminary"),
                     )
             } else {
@@ -575,8 +576,8 @@ pub(super) fn inspector(s: &State, k: &Kit) -> El {
                     review::move_list(s, k)
                 }),
         )
-        .child(ui::rule(k))
-        .child(actions(s, k))
+        .children(docked.then(|| review::foot(s, k)))
+        .child(actions(s, k, true))
 }
 pub fn view(
     s: &State,
@@ -589,58 +590,26 @@ pub fn view(
         return setup(s, k, layout);
     }
     review::promotion_dialog(s, k, layers);
-    let game = s.displayed_game();
     let compact = layout.stacked_review();
-    let header = row()
-        .min_h(layout.header_height())
-        .px(16.0)
-        .gap(8.0)
+    let open = s.review_sidebar.is_open();
+    let docked = open && !compact;
+    // The panel says it when it is beside the board.
+    let detail = if docked { String::new() } else { status(s) };
+    let bar = row()
+        .key("play-actions")
+        .gap(4.0)
         .center_y()
+        .child(review::flip_button(s, k))
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .min_w(0.0)
-                        .child(icon(&super::icons::GAME, 16.0).color(k.c.bg_accent))
-                        .child(
-                            ui::label(
-                                format!("{} × {}", game.white, game.black),
-                                18.0,
-                                k.c.text_base,
-                            )
-                            .truncate()
-                            .grow(1.0)
-                            .min_w(0.0),
-                        ),
-                )
-                .child(
-                    ui::label(status(s), 12.0, k.c.text_muted)
-                        .truncate()
-                        .w_full(),
-                ),
-        )
-        .child(
-            Button::new("Nova partida")
-                .build(k)
-                .key("play-add")
+            ui::ghost_button("play-add", "Nova partida", ControlSize::Large, k)
                 .on_press(|s: &mut State| s.open_play_setup()),
         )
-        .children((!s.review_sidebar.is_open()).then(|| review::panel_toggle(s, k)));
-    let size = if s.review_sidebar.is_open() {
-        layout.board_size()
-    } else {
-        layout.focus_board_size()
-    };
-    let size = if compact {
-        (size - 32.0).max(240.0)
-    } else {
-        size
-    };
+        .children((!docked).then(|| review::panel_toggle(s, k)));
+    let header = ui::bar_with(
+        review::players_title(s, ui::label(detail, 12.0, k.c.text_muted), true, k),
+        Some(bar),
+    );
+    let size = layout.play_board_size(docked, compact);
     let board = col()
         .key("board-scroll")
         .grow(1.0)
@@ -653,14 +622,15 @@ pub fn view(
             k,
             size,
             layout.compact_height(),
+            !docked,
             frame,
         ));
-    let board = if compact || !s.review_sidebar.is_open() {
+    let board = if !docked {
         col()
             .grow(1.0)
             .min_h(0.0)
             .child(board)
-            .child(actions(s, k).padding(8.0))
+            .child(actions(s, k, false).padding(8.0))
     } else {
         board
     };
@@ -671,20 +641,23 @@ pub fn view(
         .w_full()
         .child(header)
         .children((compact && s.review_sidebar.is_open()).then(|| {
-            SegmentedControl::new(
-                &["Tabuleiro", "Lances"],
-                Some(usize::from(s.compact_panel())),
+            row().key("play-toolbar").px(12.0).child(
+                SegmentedControl::new(
+                    &["Tabuleiro", "Lances"],
+                    Some(usize::from(s.compact_panel())),
+                )
+                .label("Painéis da partida")
+                .width(None)
+                .on_pick(|s: &mut State, i, _| s.set_compact_panel(i == 1))
+                .build(&ui::segmented_kit(k))
+                .key("play-panels")
+                .grow(1.0)
+                .min_w(0.0),
             )
-            .label("Painéis da partida")
-            .width(None)
-            .on_pick(|s: &mut State, i, _| s.set_compact_panel(i == 1))
-            .build(k)
-            .key("play-panels")
         }))
-        .child(ui::rule(k))
         .child(
             if compact && s.compact_panel() && s.review_sidebar.is_open() {
-                inspector(s, k).grow(1.0).min_h(0.0)
+                inspector(s, k, false).grow(1.0).min_h(0.0)
             } else {
                 board
             },

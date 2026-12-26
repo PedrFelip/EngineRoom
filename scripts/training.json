@@ -1,0 +1,9 @@
+{
+  "events": [
+    { "t": 0.3, "type": "tap", "key": "review-tabs/segment1" },
+    { "t": 0.6, "type": "tap", "key": "start-training" },
+    { "t": 1.6, "type": "tap", "key": "training-reveal" },
+    { "t": 2.6, "type": "tap", "key": "training-next" },
+    { "t": 3.6, "type": "tap", "key": "training-exit" }
+  ]
+}

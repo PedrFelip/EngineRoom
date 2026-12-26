@@ -17,9 +17,6 @@ pub struct Game {
     pub avatar_key: Option<String>,
     pub ratings: [Option<String>; 2],
     positions: Vec<Chess>,
-    /// FEN for each position, parallel to `positions`. Analysis lookups reuse
-    /// these instead of re-serializing the same board several times per frame.
-    fens: Vec<String>,
     pub moves: Vec<String>,
     /// Decoded played moves, parallel to `moves`, packed at parse time so
     /// per-frame lookups (e.g. the last-move highlight) never re-parse SAN.
@@ -36,7 +33,6 @@ impl Game {
             event: "Nova partida".into(),
             avatar_key: None,
             ratings: [None, None],
-            fens: vec![core::fen(&position)],
             positions: vec![position],
             moves: Vec::new(),
             packed: Vec::new(),
@@ -47,6 +43,12 @@ impl Game {
     /// game was built through the PGN parser (or [`Self::record_packed_move`]).
     pub fn packed_move(&self, index: usize) -> Option<PackedMove> {
         self.packed.get(index).copied()
+    }
+
+    /// Squares of the move that led to `ply`, if the game was decoded.
+    pub(crate) fn last_move(&self, ply: usize) -> Option<(usize, usize)> {
+        self.packed_move(ply.checked_sub(1)?)
+            .map(crate::review_data::packed_squares)
     }
 
     /// Decoded packed moves, parallel to the prefix of `moves` decoded so far.
@@ -63,7 +65,6 @@ impl Game {
     }
 
     pub(crate) fn push_position(&mut self, position: Chess) {
-        self.fens.push(core::fen(&position));
         self.positions.push(position);
     }
 
@@ -71,28 +72,25 @@ impl Game {
         &self.positions
     }
 
-    /// Cached FEN for the position at `ply`.
-    pub fn fen(&self, ply: usize) -> &str {
-        &self.fens[ply.min(self.fens.len() - 1)]
-    }
-
     #[cfg(test)]
     pub(crate) fn replace_position(&mut self, ply: usize, position: Chess) {
-        self.fens[ply] = core::fen(&position);
         self.positions[ply] = position;
     }
 
     pub fn board(&self, ply: usize) -> [char; 64] {
-        let position = &self.positions[ply.min(self.moves.len())];
-        std::array::from_fn(|index| {
-            let square = Square::new((index ^ 56) as u32);
-            position
-                .board()
-                .piece_at(square)
-                .map_or('.', |piece| piece.char())
-        })
+        pieces(&self.positions[ply.min(self.moves.len())])
     }
 }
+/// The pieces of `position` from a8 to h1, `.` where there is none.
+pub(crate) fn pieces(position: &Chess) -> [char; 64] {
+    std::array::from_fn(|index| {
+        position
+            .board()
+            .piece_at(Square::new((index ^ 56) as u32))
+            .map_or('.', |piece| piece.char())
+    })
+}
+
 const MAX_HALF_MOVES: usize = 2000;
 
 #[derive(Default)]
@@ -127,7 +125,6 @@ impl Visitor for Preview {
             None => Chess::default(),
         };
         ControlFlow::Continue(Game {
-            fens: vec![core::fen(&position)],
             white: tags
                 .get("White")
                 .cloned()
@@ -161,7 +158,6 @@ impl Visitor for Preview {
             Ok(m) => {
                 let mut position = previous.clone();
                 position.play_unchecked(m);
-                game.fens.push(core::fen(&position));
                 let check = position.is_check();
                 game.positions.push(position);
                 game.record_packed_move(m, check);

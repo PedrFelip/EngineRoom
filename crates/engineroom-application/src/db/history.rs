@@ -24,12 +24,34 @@ pub struct GameSummary {
     pub created_at: String,
 }
 
+/// What a card needs of one saved review, beyond its [`GameSummary`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GamePreview {
+    pub id: i64,
+    pub pgn: String,
+    /// Moves worth training for White and for Black, or `None` when the saved
+    /// review cannot be read.
+    pub lessons: Option<[usize; 2]>,
+}
+
 /// Cursor composto para a ordem `(created_at DESC, id DESC)` do histórico.
 #[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameCursor {
     pub created_at: String,
     pub id: i64,
+}
+
+/// Which saved games a listing returns; the default returns all of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GameFilter {
+    /// Words that must all appear in the players' names, in any order and
+    /// without regard to case or accents.
+    pub text: String,
+    /// Exact result, such as `1-0`.
+    pub result: Option<String>,
+    /// Oldest creation time, as stored (`YYYY-MM-DD HH:MM:SS`, UTC).
+    pub since: Option<String>,
 }
 
 /// Página leve do histórico, sem PGN ou revisão completa.
@@ -56,8 +78,16 @@ pub struct StorageStats {
 
 /// Read and mutate the saved games shown in the desktop history.
 pub trait GameHistory: Send + Sync {
-    fn list_games(&self, limit: usize, cursor: Option<GameCursor>) -> Task<'_, Result<GamePage>>;
+    /// One page of the games `filter` accepts, newest first, with their total.
+    fn list_games(
+        &self,
+        limit: usize,
+        cursor: Option<GameCursor>,
+        filter: GameFilter,
+    ) -> Task<'_, Result<GamePage>>;
     fn review_config(&self, id: i64) -> Task<'_, Result<Option<ReviewConfig>>>;
+    /// Previews of the games in `ids` that still exist.
+    fn game_previews(&self, ids: Vec<i64>) -> Task<'_, Result<Vec<GamePreview>>>;
     fn delete_game(&self, id: i64) -> Task<'_, Result<()>>;
     fn clear_games(&self) -> Task<'_, Result<()>>;
 }
