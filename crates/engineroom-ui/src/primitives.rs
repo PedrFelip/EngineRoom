@@ -6,6 +6,32 @@ use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Kit, Switch};
 /// Standard vertical rhythm between page-level blocks.
 pub const PAGE_GAP: f32 = 24.0;
 
+/// Height of the bar that names every screen.
+pub const BAR_HEIGHT: f32 = 44.0;
+
+/// Reading column of pages that hold one short list or form.
+pub const COLUMN: f32 = 720.0;
+
+/// Column of pages that put a form beside a board.
+pub const WIDE_COLUMN: f32 = 860.0;
+
+/// Width of the pages made of panels.
+pub const PANEL_WIDTH: f32 = 1120.0;
+
+/// Space between two panels.
+pub const PANEL_GAP: f32 = 16.0;
+
+/// Inner margin of a [`card`].
+pub const CARD_PADDING: f32 = 20.0;
+
+/// Height of one line of a list.
+pub const ROW_HEIGHT: f32 = 40.0;
+
+/// Viewports of rows a virtual list builds beyond each edge, and how close the
+/// view gets to that margin before it moves. Rune's default of two viewports
+/// builds five screens of rows on every commit to show one.
+pub const LIST_OVERSCAN: (f32, f32) = (0.5, 0.25);
+
 /// Size of the muted subtitle rendered under a page heading.
 pub const SUBTITLE_SIZE: f32 = 13.0;
 
@@ -25,9 +51,9 @@ pub fn heading(value: &str, kit: &Kit) -> El {
         .min_w(0.0)
 }
 
-/// Creates a one-point separator line.
+/// Creates a one-point line between unrelated groups of one surface.
 pub fn rule(kit: &Kit) -> El {
-    el().h(1.0).w_full().fill(kit.c.border_base).a11y_hidden()
+    el().h(1.0).w_full().fill(kit.c.border_muted).a11y_hidden()
 }
 
 /// Creates a prominent button with a stable element key.
@@ -64,15 +90,62 @@ pub fn button_trailing(key: &str, title: &str, variant: ButtonVariant, kit: &Kit
         .key(key)
 }
 
-/// Wraps content in the standard bordered surface.
+/// Wraps content in the standard surface, set apart by its fill.
 pub fn group(content: El, kit: &Kit) -> El {
     col()
         .w_full()
         .padding(16.0)
-        .radius(12.0)
-        .border(1.0, kit.c.border_base)
+        .radius(super::RADIUS_SURFACE)
         .fill(kit.c.bg_base)
         .child(content)
+}
+
+/// A panel of a page: like [`group`], with room for a board or a chart.
+pub fn card(content: El, kit: &Kit) -> El {
+    group(content, kit).padding(CARD_PADDING)
+}
+
+/// Names what a [`card`] is about.
+pub fn card_title(title: &str, kit: &Kit) -> El {
+    text(title)
+        .font(TextStyle::new(15.0, 600.0))
+        .color(kit.c.text_base)
+        .truncate()
+}
+
+/// Two panels of equal height sharing `width` in the proportion `left` : `right`.
+pub fn split(width: f32, [left, right]: [(El, f32); 2]) -> El {
+    let room = width - PANEL_GAP;
+    let share = (room * left.1 / (left.1 + right.1)).floor();
+    row()
+        .w_full()
+        .gap(PANEL_GAP)
+        .items_stretch()
+        .child(left.0.w(share))
+        .child(right.0.w(room - share))
+}
+
+/// Padding of a [`list`], which leaves its rows concentric with its corners.
+const LIST_PADDING: f32 = super::RADIUS_SURFACE - super::RADIUS_CONTROL;
+
+/// Creates the surface shared by the rows of one list.
+pub fn list(kit: &Kit) -> El {
+    col()
+        .w_full()
+        .gap(2.0)
+        .padding(LIST_PADDING)
+        .radius(super::RADIUS_SURFACE)
+        .fill(kit.c.bg_base)
+}
+
+/// Shapes one row of a [`list`], filled while it is the chosen one.
+pub fn list_row(row: El, selected: bool, kit: &Kit) -> El {
+    let row = row.w_full().radius(super::RADIUS_CONTROL);
+    if selected {
+        row.fill(super::selected(kit))
+    } else {
+        row
+    }
 }
 
 /// Creates the muted title that heads a section or a group of panels.
@@ -83,7 +156,7 @@ pub fn section_title(title: &str, kit: &Kit) -> El {
         .pl(4.0)
 }
 
-/// Creates a titled section with the standard bordered content surface.
+/// Creates a titled section with the standard content surface.
 pub fn section(title: &str, content: El, kit: &Kit) -> El {
     col()
         .gap(10.0)
@@ -92,26 +165,57 @@ pub fn section(title: &str, content: El, kit: &Kit) -> El {
         .child(group(content, kit))
 }
 
-/// Creates the standard page header: heading, optional subtitle, optional trailing action.
-pub fn page_header(title: &str, subtitle: Option<&str>, action: Option<El>, kit: &Kit) -> El {
-    let mut copy = col()
-        .gap(8.0)
-        .grow(1.0)
-        .min_w(0.0)
-        .child(heading(title, kit));
-    if let Some(subtitle) = subtitle {
-        copy = copy.child(
-            label(subtitle, SUBTITLE_SIZE, kit.c.text_muted)
-                .wrap()
-                .w_full(),
-        );
-    }
+/// Creates the bar that names a screen, with its actions at the right edge.
+pub fn bar(title: &str, actions: Option<El>, kit: &Kit) -> El {
+    bar_with(
+        text(title)
+            .font(kit.ty.ui_medium)
+            .color(kit.c.text_base)
+            .truncate()
+            .min_w(0.0)
+            .key("bar-title"),
+        actions,
+    )
+}
+
+/// [`bar`] with any element in place of the title.
+pub fn bar_with(title: El, actions: Option<El>) -> El {
     row()
+        .key("page-bar")
         .w_full()
-        .gap(16.0)
+        .h(BAR_HEIGHT)
+        .px(16.0)
+        .gap(8.0)
         .center_y()
-        .child(copy)
-        .children(action)
+        .child(
+            row()
+                .key("bar-lead")
+                .grow(1.0)
+                .min_w(0.0)
+                .center_y()
+                .child(title),
+        )
+        .children(actions)
+}
+
+/// Stacks a [`bar`] over the scrolling content of its screen.
+pub fn screen(bar: El, body: El) -> El {
+    col()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(bar)
+        .child(body.key("screen-body"))
+}
+
+/// Creates a list whose rows sit straight on the page, with no surface of its own.
+pub fn rows() -> El {
+    col().w_full().gap(2.0)
+}
+
+/// Shapes one line of [`rows`].
+pub fn line(row: El, selected: bool, kit: &Kit) -> El {
+    list_row(row.min_h(ROW_HEIGHT).px(10.0), selected, kit)
 }
 
 /// Creates the standard form footer: secondary action left, primary action right.
@@ -138,7 +242,7 @@ pub fn page_actions(back: Option<El>, primary: El) -> El {
 
 /// Creates the prominent forward action of a screen (contrast surface, trailing chevron).
 pub fn primary_button(key: &str, title: &str, kit: &Kit) -> El {
-    button_trailing(key, title, ButtonVariant::Contrast, kit)
+    button_trailing(key, title, ButtonVariant::Submit, kit)
 }
 
 /// Creates a secondary ExtraLarge button (back, close, cancel, load more).
@@ -189,7 +293,7 @@ pub fn switch<S: 'static>(
         .key(key)
 }
 
-/// Creates a bordered empty state with a title, optional description, and optional action.
+/// Creates an empty state with a title, optional description, and optional action.
 pub fn empty_state(
     title: &str,
     description: Option<&str>,
@@ -322,7 +426,7 @@ pub fn sized_slider<S: 'static>(
             el().size(width, 4.0)
                 .radius(2.0)
                 .absolute(0.0, 12.0)
-                .fill(kit.c.layer_01)
+                .fill(kit.c.layer_03)
                 .a11y_hidden(),
         )
         .child(

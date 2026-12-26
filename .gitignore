@@ -5,7 +5,8 @@ __pycache__/
 /artifacts/
 /node_modules/
 /app/
-/experimental/
+/experimental/*
+!/experimental/uci-blood/
 
 /resources/stockfish
 /resources/stockfish.exe

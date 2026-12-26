@@ -1,45 +1,46 @@
 //! Native Rune desktop shell with a resizable sidebar.
 use super::{icons, ui};
 use crate::{
-    play::PlaySession,
     session_style::{
         self, DragItem, FolderState, InsertSide, SessionColor, SessionDrag, SessionDropTarget,
-        SessionEntry, SessionFolder, SessionKey,
+        SessionFolder, SessionKey, SessionState,
     },
-    state::{Page, RenderStatus, State, WorkspaceReview},
+    state::{Page, State},
 };
 use rune::{Color, Cursor, Cx, Drag, El, Phase, col, el, icon, row};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, MenuItem,
     TextInput, context_menu,
-    shell::{Sidebar, SidebarRow, SidebarSection},
+    shell::{Sidebar, SidebarRow},
 };
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
-const SESSIONS_TITLE: &str = "SESSÕES ABERTAS";
-const LOGO_WIDTH: f32 = 116.0;
-const LOGO_HEIGHT: f32 = LOGO_WIDTH * 601.0 / 854.0;
-fn sidebar_logo(dark: bool, wake: Option<&rune::Waker>) -> &'static rune::Image {
-    static DARK: OnceLock<rune::Image> = OnceLock::new();
-    static LIGHT: OnceLock<rune::Image> = OnceLock::new();
-    let (slot, bytes) = if dark {
-        (
-            &DARK,
-            include_bytes!("../../../../docs/brand/engineroom-logo.svg").as_slice(),
-        )
-    } else {
-        (
-            &LIGHT,
-            include_bytes!("../../../../docs/brand/engineroom-logo-light.svg").as_slice(),
-        )
-    };
-    let image = slot.get_or_init(|| {
+const MARK: f32 = 24.0;
+const SEARCH_KEYS: &str = if cfg!(target_os = "macos") {
+    "⌘K"
+} else {
+    "Ctrl K"
+};
+/// Height of a navigation or session row.
+const ROW: f32 = 32.0;
+
+/// The application mark beside the name.
+fn mark(wake: Option<&rune::Waker>) -> &'static rune::Image {
+    static MARK_IMAGE: OnceLock<rune::Image> = OnceLock::new();
+    let image = MARK_IMAGE.get_or_init(|| {
         let cache = rune::ImageCache::new(wake.cloned().unwrap_or_else(|| Arc::new(|| {})));
-        cache.svg(bytes, LOGO_WIDTH, 3.0)
+        cache.svg(
+            include_bytes!("../../../../docs/brand/engineroom-icon.svg").as_slice(),
+            MARK,
+            3.0,
+        )
     });
     // A headless snapshot captures a single frame without a desktop wake loop.
     if wake.is_none() {
-        image.wait().expect("embedded EngineRoom logo must decode");
+        image.wait().expect("embedded EngineRoom mark must decode");
     }
     image
 }
@@ -61,7 +62,7 @@ fn session_menu(key: SessionKey, trigger: El, s: &State, k: &Kit, layers: &mut V
         return menu.build(k, layers);
     }
     let current = s.session_folder(key).map(|folder| folder.id.as_str());
-    let mut menu = menu.group_label("MOVER PARA PASTA");
+    let mut menu = menu.group_label("Mover para pasta");
     menu = menu.item(
         MenuItem::new("Sem pasta")
             .lead(session_style::marker(SessionColor::None, k))
@@ -158,159 +159,111 @@ fn reorder_indicator(s: &State, item: &DragItem, k: &Kit) -> Option<El> {
     )
 }
 
-fn review_row(
+/// One open session on one line: its short name, then its short status, which
+/// gives way to a close button under the pointer or keyboard focus.
+fn session_row(
     s: &State,
-    entry: &WorkspaceReview,
-    status: RenderStatus,
+    session: SessionKey,
+    name: &str,
     folder: Option<&SessionFolder>,
     k: &Kit,
     layers: &mut Vec<El>,
 ) -> El {
-    debug_assert_eq!(status, s.render_status_for(entry));
-    let key = entry.key;
-    let active = s.workspace.active == Some(key);
-    let (status, detail) = if active {
-        if let Some((done, total)) = entry.data.real_progress {
-            ("Analisando", format!("Analisando {done} de {total}"))
-        } else if let Some(error) = &entry.data.bridge_error {
-            ("Erro", format!("Erro · {error}"))
-        } else if entry.data.real_result.is_some() {
-            ("Concluída", "Análise concluída".to_string())
-        } else {
-            (status.label(), status.detail().to_string())
-        }
-    } else if let Some((done, total)) = entry.progress() {
-        (status.label(), format!("Analisando {done} de {total}"))
-    } else {
-        (status.label(), status.detail().to_string())
-    };
-    let folder_name = folder.map_or("Sem pasta", |folder| folder.name.as_str());
-    let item = SidebarRow::new(&entry.title)
-        .subtitle(status)
-        .subtitle_color(if active && entry.data.real_progress.is_some() {
-            Color::TRANSPARENT
-        } else {
-            k.c.text_muted
-        })
-        .selected(active && s.page == Page::Review)
-        .height(48.0)
-        .on_select(move |s: &mut State, _| s.activate_review(key))
-        .trailing(
-            row()
-                .key(format!("session-actions-{key}"))
-                .role("group")
-                .label("Ações da sessão")
-                .focus_group()
-                .child(
-                    ui::icon_feedback(
-                        IconButton::new(&icons::CLOSE)
-                            .variant(IconButtonVariant::GhostMuted)
-                            .control_size(ControlSize::Small)
-                            .label(format!("Fechar sessão {}", entry.title))
-                            .help("Fechar sessão")
-                            .build(k),
-                        k,
-                    )
-                    .group_opacity(0.0, 1.0)
-                    .key(format!("close-session-{key}"))
-                    .on_press(move |s: &mut State| s.close_review(key)),
-                ),
-        );
-    let item = if folder.is_none() {
-        item.icon(&icons::REVIEW)
-    } else {
-        item
-    };
-    let session_key = SessionKey::Review(key);
-    let drag_item = DragItem::Session(session_key);
-    let dragging = s
-        .sessions
-        .drag
-        .as_ref()
-        .is_some_and(|drag| drag.item == drag_item);
-    let row = item
-        .build(k)
-        .key(format!("session-{key}"))
-        .hover_group_focus()
-        .cursor(if dragging {
-            Cursor::Grabbing
-        } else {
-            Cursor::Grab
-        })
-        .opacity(if dragging { 0.55 } else { 1.0 })
-        .label(format!("{}, {status}, Pasta: {}", entry.title, folder_name))
-        .help(format!(
-            "{} — {detail} · {} · Arraste para mover · Shift+F10 para opções",
-            entry.title, folder_name
-        ))
-        .on_secondary_press(move |s: &mut State, press, _| s.open_session_menu(session_key, press))
-        .on_drag({
-            let drag_item = drag_item.clone();
-            move |s: &mut State, drag, tx| drag_session(s, drag_item.clone(), drag, tx)
-        })
-        .children(reorder_indicator(s, &drag_item, k))
-        .children((active && entry.data.real_progress.is_some()).then(|| {
-            ui::analysis_label(status, k.ty.caption(), s, k)
-                .absolute(if folder.is_some() { 8.0 } else { 30.0 }, 25.0)
-                .inert()
-                .a11y_hidden()
-        }));
-    session_menu(session_key, row, s, k, layers)
-}
-
-fn play_row(
-    s: &State,
-    entry: &PlaySession,
-    folder: Option<&SessionFolder>,
-    k: &Kit,
-    layers: &mut Vec<El>,
-) -> El {
-    let key = entry.key;
-    let active = s.play.active == Some(key) && s.page == Page::Play;
-    let game = if active {
-        s.play.game().unwrap_or(&entry.game)
-    } else {
-        &entry.game
-    };
-    let status = if game.result.is_some() {
-        "Partida encerrada"
-    } else if entry.request.is_some() {
-        "Stockfish pensando"
-    } else if game.human_turn() {
-        "Sua vez"
-    } else {
-        "Vez do Stockfish"
-    };
-    let title = format!("Partida {key} · {}", game.opponent_label());
-    let folder_name = folder.map_or("Sem pasta", |folder| folder.name.as_str());
-    let session_key = SessionKey::Play(key);
-    let drag_item = DragItem::Session(session_key);
-    let dragging = s
-        .sessions
-        .drag
-        .as_ref()
-        .is_some_and(|drag| drag.item == drag_item);
-    let row = SidebarRow::new(&title)
-        .icon(&icons::GAME)
-        .subtitle(status)
-        .selected(active)
-        .height(48.0)
-        .on_select(move |s: &mut State, _| s.activate_play(key))
-        .trailing(
-            ui::icon_feedback(
-                IconButton::new(&icons::CLOSE)
-                    .variant(IconButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Small)
-                    .label(format!("Fechar partida {key}"))
-                    .help("Fechar partida")
-                    .build(k),
-                k,
+    let title = s.session_title(session).unwrap_or_default();
+    let (status, detail, current, analysing) = match session {
+        SessionKey::Review(key) => {
+            let entry = s.workspace.index_of(key).map(|i| &s.workspace.reviews[i]);
+            let entry = entry.expect("grouped review is open");
+            let active = s.workspace.active == Some(key);
+            let running = entry.progress().is_some() && entry.data.bridge_error.is_none();
+            let detail = match (&entry.data.bridge_error, entry.progress()) {
+                (Some(error), _) => format!("Erro · {error}"),
+                (None, Some((done, total))) => format!("Analisando {done} de {total}"),
+                (None, None) => entry.render_status().detail().to_string(),
+            };
+            (
+                entry.short_status(),
+                detail,
+                active && s.page == Page::Review,
+                active && running,
             )
-            .key(format!("close-play-{key}"))
-            .on_press(move |s: &mut State| s.close_play(key)),
+        }
+        SessionKey::Play(key) => {
+            let entry = s.play.session(key).expect("grouped match is open");
+            (
+                entry.short_status(),
+                entry.status_label().to_string(),
+                s.play.active == Some(key) && s.page == Page::Play,
+                false,
+            )
+        }
+    };
+    let (row_key, close_key, close_label) = match session {
+        SessionKey::Review(key) => (
+            format!("session-{key}"),
+            format!("close-session-{key}"),
+            format!("Fechar sessão {title}"),
+        ),
+        SessionKey::Play(key) => (
+            format!("play-session-{key}"),
+            format!("close-play-{key}"),
+            format!("Fechar partida {key}"),
+        ),
+    };
+    let folder_name = folder.map_or("Sem pasta", |folder| folder.name.as_str());
+    let drag_item = DragItem::Session(session);
+    let dragging = s
+        .sessions
+        .drag
+        .as_ref()
+        .is_some_and(|drag| drag.item == drag_item);
+    let accessible = format!("{title}, {status}, Pasta: {folder_name}");
+    let status = if analysing {
+        ui::analysis_label(&status, k.ty.small, s, k)
+    } else {
+        ui::label(status, 12.0, k.c.text_muted)
+    };
+    let close = ui::icon_feedback(
+        IconButton::new(&icons::CLOSE)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .label(close_label)
+            .help("Fechar")
+            .build(k),
+        k,
+    )
+    .group_opacity(0.0, 1.0)
+    .key(close_key)
+    .on_press(move |s: &mut State| s.close_session(session));
+    let trailing = row()
+        .key("session-end")
+        .role("group")
+        .label("Ações da sessão")
+        .focus_group()
+        .min_w(24.0)
+        .h(24.0)
+        .center_y()
+        .justify_end()
+        .child(
+            status
+                .key("session-status")
+                .group_opacity(1.0, 0.0)
+                .a11y_hidden()
+                .inert(),
         )
+        .child(
+            row()
+                .key("session-close")
+                .pin(None, Some(0.0), Some(0.0), None)
+                .child(close),
+        );
+    let row = SidebarRow::new(name)
+        .selected(current)
+        .height(ROW)
+        .on_select(move |s: &mut State, _| s.activate_session(session))
+        .trailing(trailing)
         .build(k)
-        .key(format!("play-session-{key}"))
+        .key(row_key)
         .hover_group_focus()
         .cursor(if dragging {
             Cursor::Grabbing
@@ -318,49 +271,63 @@ fn play_row(
             Cursor::Grab
         })
         .opacity(if dragging { 0.55 } else { 1.0 })
-        .label(format!("{title}, {status}, Pasta: {folder_name}"))
+        .label(accessible)
         .help(format!(
-            "{title} · {folder_name} · {status} · Arraste para mover · Shift+F10 para opções"
+            "{title} — {detail} · {folder_name} · Arraste para mover · Shift+F10 para opções"
         ))
-        .on_secondary_press(move |s: &mut State, press, _| s.open_session_menu(session_key, press))
+        .on_secondary_press(move |s: &mut State, press, _| s.open_session_menu(session, press))
         .on_drag({
             let drag_item = drag_item.clone();
             move |s: &mut State, drag, tx| drag_session(s, drag_item.clone(), drag, tx)
         })
         .children(reorder_indicator(s, &drag_item, k));
-    session_menu(session_key, row, s, k, layers)
+    session_menu(session, row, s, k, layers)
 }
 
 fn group_rows(
     s: &State,
-    entries: &[SessionEntry],
+    entries: &[SessionKey],
+    names: &BTreeMap<SessionKey, String>,
     folder: Option<&SessionFolder>,
     k: &Kit,
     layers: &mut Vec<El>,
 ) -> Vec<El> {
     entries
         .iter()
-        .map(|slot| match slot {
-            SessionEntry::Review(slot) => {
-                let entry = slot
-                    .get(&s.workspace.reviews)
-                    .expect("group slot index comes from this workspace");
-                review_row(s, entry, slot.status(), folder, k, layers)
-            }
-            SessionEntry::Play(slot) => {
-                let entry = s
-                    .play
-                    .sessions
-                    .get(*slot)
-                    .expect("group slot index comes from this game workspace");
-                play_row(s, entry, folder, k, layers)
-            }
-        })
+        .map(|&key| session_row(s, key, &names[&key], folder, k, layers))
         .collect()
 }
 
+/// The muted title over the loose sessions that wait for the same thing.
+fn state_title(state: SessionState, k: &Kit) -> El {
+    row()
+        .key("session-state-title")
+        .w_full()
+        .h(28.0)
+        .px(8.0)
+        .pt(8.0)
+        .center_y()
+        .child(ui::label(state.title(), 12.0, k.c.text_muted))
+        .a11y_hidden()
+}
+
+/// The sidebar's own menu, opened away from any session.
+fn list_menu(list: El, s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
+    let menu = context_menu("sidebar-menu", list, s.sessions.list_menu);
+    if s.sessions.list_menu.is_none() {
+        return menu.build(k, layers);
+    }
+    menu.item(
+        MenuItem::new("Nova pasta…")
+            .icon(&icons::PLUS)
+            .on_select(|s: &mut State| s.edit_folder(None, None)),
+    )
+    .on_close(|s: &mut State| s.sessions.list_menu = None)
+    .build(k, layers)
+}
+
 fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
-    let logo = sidebar_logo(k.dark, s.startup.wake.as_ref());
+    let mark = mark(s.startup.wake.as_ref());
     let nav = |page: Page, key: &str, title: &str, icon: &'static rune::Icon| {
         SidebarRow::new(title)
             .icon(icon)
@@ -368,7 +335,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 (s.page == page && (page != Page::Play || s.play.game().is_none()))
                     || (page == Page::Home && s.page == Page::Configure),
             )
-            .height(36.0)
+            .height(ROW)
             .on_select(move |s: &mut State, _| {
                 if page == Page::Play {
                     s.open_play_setup();
@@ -382,58 +349,64 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     let groups = s.session_groups();
     let mut shell = Sidebar::new()
         .label("Navegação principal")
-        .row_gap(4.0)
+        .row_gap(2.0)
+        .header_padding(8.0, 8.0)
         .header(
             row()
                 .window_drag()
+                .h(ROW)
+                .pl(8.0)
+                .gap(8.0)
                 .center_y()
                 .child(
-                    col().grow(1.0).min_w(0.0).px(12.0).py(12.0).child(
-                        el().key("sidebar-logo")
-                            .role("img")
-                            .label("EngineRoom")
-                            .w(LOGO_WIDTH)
-                            .h(LOGO_HEIGHT)
-                            .pixels_fit(logo.pixels(), rune::SurfaceFit::Fit),
-                    ),
+                    row()
+                        .key("sidebar-logo")
+                        .role("img")
+                        .label("EngineRoom")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            el().size(MARK, MARK)
+                                .pixels_fit(mark.pixels(), rune::SurfaceFit::Fit),
+                        )
+                        .child(
+                            rune::text("EngineRoom")
+                                .font(rune::TextStyle::new(14.0, 600.0).lh(20.0))
+                                .color(k.c.text_base)
+                                .truncate()
+                                .a11y_hidden(),
+                        ),
                 )
                 .child(toggle(true, k)),
         )
-        .child(nav(
-            Page::Play,
-            "play-nav",
-            "Jogar contra Stockfish",
-            &icons::GAME,
-        ))
-        .child(nav(Page::Home, "home-nav", "Nova revisão", &icons::REVIEW))
+        .child(
+            SidebarRow::new("Buscar")
+                .icon(&icons::SEARCH)
+                .height(ROW)
+                .on_select(super::palette::open)
+                .trailing(
+                    ui::label(SEARCH_KEYS, 12.0, k.c.text_muted)
+                        .a11y_hidden()
+                        .inert(),
+                )
+                .build(k)
+                .key("search-nav"),
+        )
+        .child(nav(Page::Start, "start-nav", "Início", &icons::HOME))
+        .child(nav(Page::Play, "play-nav", "Jogar", &icons::GAME))
+        .child(nav(Page::Home, "home-nav", "Revisar", &icons::REVIEW))
+        .child(nav(Page::Puzzles, "puzzles-nav", "Puzzles", &icons::STAR))
         .child(nav(
             Page::History,
             "history-nav",
             "Histórico",
             &icons::HISTORY,
         ));
-    let empty_hint = || {
-        ui::label("Importe uma partida para começar", 12.0, k.c.text_muted)
-            .wrap()
-            .w_full()
-            .padding(12.0)
-    };
-    shell = shell.section(
-        SidebarSection::new(SESSIONS_TITLE)
-            .count(s.workspace.reviews.len() + s.play.sessions.len())
-            .action(
-                row().focus_group().child(
-                    IconButton::new(&icons::PLUS)
-                        .variant(IconButtonVariant::GhostMuted)
-                        .control_size(ControlSize::Small)
-                        .label("Nova pasta")
-                        .help("Nova pasta")
-                        .build(k)
-                        .key("new-folder")
-                        .on_press(|s: &mut State| s.edit_folder(None, None)),
-                ),
-            ),
-    );
+    shell = shell.child(el().key("sidebar-gap").h(8.0).a11y_hidden());
+    let names = s.session_names();
+    let mut loose = Vec::new();
     for group in groups {
         if let Some(folder) = group.folder {
             let collapsed = s
@@ -452,7 +425,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
             let drag_source = drag_item.clone();
             let header = row()
                 .w_full()
-                .h(38.0)
+                .h(ROW)
                 .px(8.0)
                 .gap(8.0)
                 .center_y()
@@ -571,7 +544,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 .gap(2.0)
                 .child(header);
             if !collapsed {
-                let mut contents = col().w_full().min_w(0.0).pl(26.0).gap(2.0);
+                let mut contents = col().w_full().min_w(0.0).pl(16.0).gap(2.0);
                 if group.entries.is_empty() {
                     contents = contents.child(
                         ui::label("Nenhuma sessão", 11.0, k.c.text_faint)
@@ -579,26 +552,48 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                             .py(10.0),
                     );
                 }
-                contents =
-                    contents.children(group_rows(s, &group.entries, Some(folder), k, layers));
+                contents = contents.children(group_rows(
+                    s,
+                    &group.entries,
+                    &names,
+                    Some(folder),
+                    k,
+                    layers,
+                ));
                 section = section.child(contents);
             }
             shell = shell.child(section.children(reorder_indicator(s, &drag_item, k)));
-        } else {
-            let dragging = s
-                .sessions
-                .drag
-                .as_ref()
-                .is_some_and(|drag| matches!(drag.item, DragItem::Session(_)));
-            if group.entries.is_empty() && !s.preferences.sessions.folders.is_empty() && !dragging {
-                continue;
-            }
-            let hovered = s
-                .sessions
-                .drag
-                .as_ref()
-                .is_some_and(|drag| drag.target == Some(SessionDropTarget::Unfiled));
-            let mut rows = col()
+        } else if let Some(state) = group.state {
+            loose.push(
+                col()
+                    .key(format!("session-group-{}", state.slug()))
+                    .role("group")
+                    .label(state.title())
+                    .w_full()
+                    .gap(2.0)
+                    .child(state_title(state, k))
+                    .children(group_rows(s, &group.entries, &names, None, k, layers)),
+            );
+        }
+    }
+    // Only a filed session has somewhere new to go outside the folders.
+    let filed = s
+        .sessions
+        .drag
+        .as_ref()
+        .is_some_and(|drag| match drag.item {
+            DragItem::Session(key) => s.session_folder(key).is_some(),
+            DragItem::Folder(_) => false,
+        });
+    let empty = loose.is_empty() && s.preferences.sessions.folders.is_empty();
+    if filed || empty || !loose.is_empty() {
+        let hovered = s
+            .sessions
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.target == Some(SessionDropTarget::Unfiled));
+        shell = shell.child(
+            col()
                 .key("session-unfiled")
                 .role("group")
                 .label("Sessões fora de pastas")
@@ -617,28 +612,35 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                     } else {
                         Color::TRANSPARENT
                     },
-                );
-            if dragging {
-                rows = rows.child(
+                )
+                .children(filed.then(|| {
                     ui::label(
                         "Solte aqui para deixar fora de pastas",
-                        11.0,
+                        12.0,
                         k.c.text_muted,
                     )
+                    .key("session-unfiled-hint")
                     .wrap()
-                    .padding(10.0),
-                );
-            } else if group.entries.is_empty() {
-                rows = rows.child(empty_hint());
-            }
-            rows = rows.children(group_rows(s, &group.entries, None, k, layers));
-            shell = shell.child(rows);
-        }
+                    .padding(8.0)
+                }))
+                .children((empty && !filed).then(|| {
+                    ui::label(
+                        "Suas partidas e revisões aparecem aqui.",
+                        12.0,
+                        k.c.text_muted,
+                    )
+                    .key("sessions-empty")
+                    .wrap()
+                    .w_full()
+                    .padding(8.0)
+                }))
+                .children(loose),
+        );
     }
     let mut settings = SidebarRow::new("Configurações")
         .icon(&icons::GEAR)
         .selected(s.page == Page::Settings)
-        .height(36.0)
+        .height(ROW)
         .on_select(open_settings_from_sidebar);
     if s.updater.available() {
         settings = settings.trailing(
@@ -650,10 +652,11 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 .help("Atualização disponível"),
         );
     }
-    shell
+    let list = shell
         .footer(settings.build(k).key("settings-nav"))
-        .footer(col().gap(5.0).px(12.0).py(8.0))
         .build(k)
+        .on_secondary_press(|s: &mut State, press, _| s.open_list_menu(press));
+    list_menu(list, s, k, layers).w_full().h_full()
 }
 fn open_settings_from_sidebar(s: &mut State, _: &mut rune::Tx) {
     s.open_settings();
@@ -718,6 +721,7 @@ fn toggle(open: bool, k: &Kit) -> El {
         .build(k),
         k,
     )
+    .fill(Color::TRANSPARENT)
     .key("sidebar-toggle")
     .on_press(|s: &mut State| s.sidebar.toggle())
 }
@@ -731,23 +735,13 @@ pub fn view(
 ) -> El {
     if let Some(drag) = &s.sessions.drag
         && let Some((title, glyph)) = match &drag.item {
-            DragItem::Session(SessionKey::Review(key)) => s
-                .workspace
-                .reviews
-                .iter()
-                .find(|entry| entry.key == *key)
-                .map(|entry| (entry.title.clone(), &icons::SESSION)),
-            DragItem::Session(SessionKey::Play(key)) => s
-                .play
-                .sessions
-                .iter()
-                .find(|entry| entry.key == *key)
-                .map(|entry| {
-                    (
-                        format!("Partida {} · {}", entry.key, entry.game.opponent_label()),
-                        &icons::GAME,
-                    )
-                }),
+            DragItem::Session(key) => s.session_names().remove(key).map(|name| {
+                let glyph = match key {
+                    SessionKey::Review(_) => &icons::REVIEW,
+                    SessionKey::Play(_) => &icons::GAME,
+                };
+                (name, glyph)
+            }),
             DragItem::Folder(id) => s
                 .preferences
                 .sessions
@@ -873,15 +867,20 @@ pub fn view(
                 .child(toggle(false, k))
                 .child(rail_divider(k))
                 .child(
+                    rail_button(&icons::SEARCH, "Buscar", false, ControlSize::ExtraLarge, k)
+                        .key("rail-search")
+                        .on_press(super::palette::open),
+                )
+                .child(
                     rail_button(
-                        &icons::REVIEW,
-                        "Nova revisão",
-                        matches!(s.page, Page::Home | Page::Configure),
+                        &icons::HOME,
+                        "Início",
+                        s.page == Page::Start,
                         ControlSize::ExtraLarge,
                         k,
                     )
-                    .key("rail-home")
-                    .on_press(|s: &mut State| s.navigate(Page::Home)),
+                    .key("rail-start")
+                    .on_press(|s: &mut State| s.navigate(Page::Start)),
                 )
                 .child(
                     rail_button(
@@ -893,6 +892,28 @@ pub fn view(
                     )
                     .key("rail-play")
                     .on_press(|s: &mut State| s.open_play_setup()),
+                )
+                .child(
+                    rail_button(
+                        &icons::REVIEW,
+                        "Revisar",
+                        matches!(s.page, Page::Home | Page::Configure),
+                        ControlSize::ExtraLarge,
+                        k,
+                    )
+                    .key("rail-home")
+                    .on_press(|s: &mut State| s.navigate(Page::Home)),
+                )
+                .child(
+                    rail_button(
+                        &icons::STAR,
+                        "Puzzles",
+                        s.page == Page::Puzzles,
+                        ControlSize::ExtraLarge,
+                        k,
+                    )
+                    .key("rail-puzzles")
+                    .on_press(|s: &mut State| s.navigate(Page::Puzzles)),
                 )
                 .child(
                     rail_button(
@@ -910,34 +931,40 @@ pub fn view(
                 .child(settings),
         );
     }
-    shell
-        .child(
-            col()
-                .key("main-column")
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .px(8.0)
-                .pt(if cfg!(target_os = "macos") && cx.titlebar_inset() > 0.0 {
-                    40.0
-                } else {
-                    8.0
-                })
-                .pb(8.0)
-                .child(
-                    col()
-                        .key("main-pane")
-                        .role("main")
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .min_w(0.0)
-                        .fill(k.c.page)
-                        .radius(k.radius.lg)
-                        .clip_rounded(k.radius.lg)
-                        .child(main.grow(1.0).min_h(0.0)),
-                ),
-        )
-        .children(trailing)
+    shell.child(
+        col()
+            .key("main-column")
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .px(8.0)
+            .pt(if cfg!(target_os = "macos") && cx.titlebar_inset() > 0.0 {
+                40.0
+            } else {
+                8.0
+            })
+            .pb(8.0)
+            .child(
+                row()
+                    .key("main-surface")
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .min_w(0.0)
+                    .fill(k.c.page)
+                    .radius(k.radius.lg)
+                    .clip_rounded(k.radius.lg)
+                    .child(
+                        col()
+                            .key("main-pane")
+                            .role("main")
+                            .grow(1.0)
+                            .h_full()
+                            .min_w(0.0)
+                            .child(main.grow(1.0).min_h(0.0)),
+                    )
+                    .children(trailing),
+            ),
+    )
 }
 
 fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
@@ -956,7 +983,7 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
                 .placeholder("Ex.: Aberturas")
                 .width(None)
                 .on_edit(|s: &mut State| &mut s.sessions.folder_name)
-                .build(k)
+                .build(&ui::field_kit(k))
                 .key("folder-name"),
         );
     let mut colors = row()
@@ -1021,7 +1048,7 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
             .gap(8.0)
             .child(el().grow(1.0))
             .child(
-                Button::new("Cancelar")
+                ui::escape_button("Cancelar")
                     .variant(ButtonVariant::Ghost)
                     .on_press(|s: &mut State| s.sessions.folder_editor = None)
                     .build(k),
@@ -1060,13 +1087,9 @@ mod tests {
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
     #[test]
-    fn embedded_logos_decode_before_the_first_frame() {
-        for (dark, name) in [(true, "dark"), (false, "light")] {
-            let logo = super::sidebar_logo(dark, None);
-            assert!(logo.is_ready(), "{name} logo is ready synchronously");
-            let [width, height] = logo.wait().expect("embedded logo must decode");
-            assert!(width > 0 && height > 0, "{name} logo has pixels");
-        }
+    fn embedded_mark_decodes_before_the_first_frame() {
+        let [width, height] = super::mark(None).wait().expect("embedded mark must decode");
+        assert!(width > 0 && height > 0);
     }
 
     #[test]
@@ -1153,6 +1176,21 @@ mod tests {
             .find(|e| e.label.as_deref() == Some(action))
             .map(|e| (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0))
             .expect("edit menu item");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt);
+    }
+    /// "Nova pasta…" from the sidebar's own menu, opened on its empty space.
+    fn open_list_menu(rt: &mut Runtime<State>) {
+        rt.secondary_down(40.0, 700.0);
+        rt.secondary_up(40.0, 700.0);
+        settle(rt);
+        let (x, y) = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.label.as_deref() == Some("Nova pasta…"))
+            .map(|e| (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0))
+            .expect("new folder item");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(rt);
@@ -1335,7 +1373,7 @@ mod tests {
         );
         rt.state = State::fixture();
         settle(&mut rt);
-        tap(&mut rt, "new-folder");
+        open_list_menu(&mut rt);
         settle(&mut rt);
         assert!(rt.find("folder-name").is_some());
         rt.state.sessions.folder_name.replace_text("Aberturas");

@@ -12,12 +12,16 @@ mod fixtures;
 mod game;
 mod layout;
 mod play;
+mod positions;
 mod preference_migration;
 mod preferences;
+mod puzzle_motion;
+mod puzzles;
 mod review_data;
 mod review_session;
 mod session_store;
 mod session_style;
+mod shortcuts;
 mod startup;
 mod state;
 mod theme;
@@ -25,7 +29,7 @@ mod updater;
 mod variation;
 
 use rune::{AppSpec, Cx, El};
-use state::{Appearance, FrameAnalysis, ImportSource, Page, Profile, SettingsSection, State};
+use state::{Appearance, FrameAnalysis, Page, Profile, SettingsSection, State};
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.reduced_motion(s.preferences.reduced_motion);
     let k = &theme::kit(s.preferences.appearance);
@@ -48,7 +52,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.page == Page::Review || (s.page == Page::Play && s.play.game().is_some()) {
             review_size
         } else {
-            cx.layout_size("page-body").unwrap_or([984.0, 836.0])
+            cx.layout_size("page-body").unwrap_or(review_size)
         },
     )
     .with_inspector_width(s.review_sidebar.width());
@@ -57,10 +61,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let frame = FrameAnalysis::new(s);
     let content = match s.page {
         Page::Play => components::play::view(s, k, layout, &mut layers, &frame),
-        Page::Home => components::home::view(s, k, layout),
+        Page::Puzzles => components::puzzles::view(s, k, layout, &mut layers, &frame),
+        Page::Start => components::start::view(s, k, layout, &mut layers),
+        Page::Home => components::home::view(s, k, layout, &mut layers),
         Page::Configure => components::home::configure(s, k, layout),
         Page::Review => components::review::view(s, k, layout, &mut layers, &frame),
-        Page::History => components::history::view(s, k, layout),
+        Page::History => components::history::view(s, k, layout, &mut layers),
         Page::Settings => components::settings::view(s, k, layout, &mut layers),
     };
     let content = if let Some(error) = &s.startup.error {
@@ -81,18 +87,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         && s.review_sidebar.is_open()
         && !layout.stacked_review()
         && !(s.training_active() && s.training.is_full_page()))
-    .then(|| {
-        components::review::docked_sidebar(
-            s,
-            k,
-            if cfg!(target_os = "macos") && cx.titlebar_inset() > 0.0 {
-                40.0
-            } else {
-                8.0
-            },
-            &frame,
-        )
-    });
+    .then(|| components::review::docked_sidebar(s, k, layout, &frame));
+    components::palette::view(s, k, &mut layers);
     rune_kit::root(
         components::shell::view(
             s,
@@ -106,17 +102,18 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         layers,
     )
     .on_drop_files(|s: &mut State, files, _| {
-        if s.page == Page::Home && s.import.source == ImportSource::File {
+        if matches!(s.page, Page::Home | Page::Start) {
             s.import.file.drag_over = false;
             s.drop_pgn_files(files);
         }
     })
 }
 fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
-    if !matches!(s.page, Page::Review | Page::Play)
+    if tx.text_focused()
+        || key.key == rune::Key::Escape
+        || !matches!(s.page, Page::Review | Page::Play | Page::Puzzles)
         || (s.page == Page::Play && s.play.game().is_none())
-        || s.review.settings_open
-        || s.sessions.folder_editor.is_some()
+        || shortcuts::layer_open(s)
         || s.sessions.drag.is_some()
         || s.promotion_pending().is_some()
         || s.training_active()
@@ -124,8 +121,28 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
         || key.mods.ctrl
         || key.mods.alt
         || key.mods.logo
-        || matches!(tx.focused(), Some("review-sidebar-grip" | "sidebar-grip"))
     {
+        return false;
+    }
+    // Puzzles use no arrows, so a focused grip keeps its keys. Rune moves focus
+    // there when the pressed button leaves the page.
+    if s.page == Page::Puzzles {
+        if tx.key_repeat() {
+            return false;
+        }
+        let flipped = s.puzzles.round.flipped;
+        let used = s.puzzles.key(&key.key, s.preferences.reduced_motion);
+        // Turning the board rebuilds its rows, so the focused square is asked back.
+        if s.puzzles.training()
+            && s.puzzles.round.flipped != flipped
+            && let Some(square) = tx.focused().filter(|key| key.starts_with("square-"))
+        {
+            let square = square.to_owned();
+            tx.focus(square, true);
+        }
+        return used;
+    }
+    if matches!(tx.focused(), Some("review-sidebar-grip" | "sidebar-grip")) {
         return false;
     }
     match &key.key {
@@ -135,7 +152,7 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
         rune::Key::Left => s.previous(),
         rune::Key::Home if !key.mods.shift => s.first(),
         rune::Key::End if !key.mods.shift => s.last(),
-        rune::Key::Text(text) if !key.mods.shift && text.eq_ignore_ascii_case("f") => {
+        rune::Key::Text(text) if !key.mods.shift && text.eq_ignore_ascii_case(shortcuts::FLIP) => {
             if !tx.key_repeat() {
                 s.flip_board();
             }
@@ -160,10 +177,17 @@ fn mode_key(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
             .preview()
             .is_some_and(|p| p.policy == features::export::PolicyChoice::Worksheet);
         match &key.key {
-            rune::Key::Escape => {
-                tx.settle();
-                s.close_annotation_preview();
-                return true;
+            rune::Key::Text(t)
+                if !key.mods.ctrl
+                    && !key.mods.alt
+                    && !key.mods.logo
+                    && t.eq_ignore_ascii_case(shortcuts::FLIP) =>
+            {
+                if !tx.key_repeat()
+                    && let Some(preview) = &mut s.export.preview
+                {
+                    preview.flipped = !preview.flipped;
+                }
             }
             // Worksheet is a question sheet: no keyboard move navigation.
             rune::Key::Right if !worksheet && !tx.key_repeat() => s.preview_step(true),
@@ -179,9 +203,6 @@ fn mode_key(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     // While the entry replay runs every key is consumed so no shortcut can
     // navigate, toggle the pane or mutate the challenge. Escape still exits.
     if s.training.intro_running() {
-        if matches!(key.key, rune::Key::Escape) {
-            s.exit_training();
-        }
         return true;
     }
     if s.promotion_pending().is_some() {
@@ -190,10 +211,18 @@ fn mode_key(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.logo;
     let revealed = s.training.phase == Phase::Revealed;
     let action: fn(&mut State) = match &key.key {
-        rune::Key::Escape => State::exit_training,
-        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case("r") => State::training_reveal,
-        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case("s") => State::training_skip,
-        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case("n") => State::training_next,
+        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case(shortcuts::FLIP) => {
+            State::flip_board
+        }
+        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case(shortcuts::SOLUTION) => {
+            State::training_reveal
+        }
+        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case(shortcuts::SKIP) => {
+            State::training_skip
+        }
+        rune::Key::Text(text) if plain && text.eq_ignore_ascii_case(shortcuts::NEXT) => {
+            State::training_next
+        }
         rune::Key::Right if revealed => State::training_pv_next,
         rune::Key::Left if revealed => State::training_pv_previous,
         rune::Key::Home if revealed => State::training_pv_reset,
@@ -208,13 +237,12 @@ fn mode_key(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
 /// Reveals the current move in the virtual move list: by the key of the row
 /// that holds it, which also mounts a row that is not built yet.
 fn reveal_move(s: &State, tx: &mut rune::Tx) {
+    if s.page == Page::Puzzles {
+        return;
+    }
     let row = |ply| components::review::move_row_key(s, ply).unwrap_or_else(|| "move-list".into());
     if s.page == Page::Play {
-        tx.scroll_into_view(if s.play.cursor() > 0 {
-            row(s.play.cursor())
-        } else {
-            "move-list".into()
-        });
+        tx.scroll_into_view(row(s.play.cursor().max(1)));
         return;
     }
     let data = s.data();
@@ -226,8 +254,9 @@ fn reveal_move(s: &State, tx: &mut rune::Tx) {
                 tx.scroll_into_view(format!("variation-{i}-move-{cursor}"));
             }
         }
-        None if data.ply > 0 => tx.scroll_into_view(row(data.ply)),
-        None => tx.scroll_into_view("move-list"),
+        // The start reveals the first row: the whole list already fills the
+        // view, so asking for the list itself would not scroll.
+        None => tx.scroll_into_view(row(data.ply.max(1))),
     }
 }
 
@@ -249,6 +278,94 @@ fn spec() -> AppSpec<State> {
         fonts: theme::FONTS,
         families: theme::FAMILIES,
         scenes: &[
+            ("start", |s| {
+                fixtures::start_scene(s, fixtures::play_scene(2));
+            }),
+            ("start-light", |s| {
+                fixtures::start_scene(s, fixtures::play_scene(2));
+                s.preferences.appearance = Appearance::Light;
+            }),
+            ("start-review", |s| {
+                fixtures::start_scene(s, fixtures::workspace_scene());
+                s.sessions.last_visited = s
+                    .workspace
+                    .reviews
+                    .last()
+                    .map(|entry| session_style::SessionKey::Review(entry.key));
+            }),
+            ("start-empty", |s| {
+                *s = State::default();
+                s.page = Page::Start;
+                s.puzzles = puzzles::Training::fixture();
+            }),
+            ("start-goal", |s| {
+                fixtures::start_scene(s, State::fixture());
+                if let Some(o) = &mut s.puzzles.overview {
+                    o.progress.solved_today = o.goal;
+                }
+            }),
+            ("start-puzzles-failed", |s| {
+                fixtures::start_scene(s, fixtures::play_scene(1));
+                s.puzzles = Default::default();
+                s.puzzles.unavailable("sem dados");
+            }),
+            ("puzzles", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture();
+                s.puzzles.open_adaptive();
+            }),
+            ("puzzles-home", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture_with_progress();
+            }),
+            ("puzzles-home-light", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture_with_progress();
+                s.preferences.appearance = Appearance::Light;
+            }),
+            ("puzzles-home-new", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture();
+            }),
+            ("puzzles-home-records", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture_with_progress();
+                s.puzzles.records_open = true;
+            }),
+            ("puzzles-home-empty", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = Default::default();
+                s.puzzles.unavailable("sem dados");
+            }),
+            ("puzzles-daily", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture();
+                s.puzzles.open_daily();
+            }),
+            ("puzzles-progress", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture_with_progress();
+                s.puzzles.open_adaptive();
+            }),
+            ("puzzles-history", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture_with_progress();
+                s.puzzles.show_history(0);
+            }),
+            ("puzzles-history-empty", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture();
+                s.puzzles.show_history(0);
+            }),
+            ("puzzles-celebration", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture_celebrating();
+            }),
+            ("puzzles-library", |s| {
+                s.page = Page::Puzzles;
+                s.puzzles = puzzles::Training::fixture();
+                s.puzzles.show_library();
+            }),
             ("play", |s| s.page = Page::Play),
             ("play-special", |s| {
                 s.page = Page::Play;
@@ -390,36 +507,38 @@ fn spec() -> AppSpec<State> {
                     fixtures::file_session(s, key, color);
                 }
             }),
-            ("home-file", |s| s.import.source = ImportSource::File),
-            ("home-chesscom", |s| {
-                s.import.source = ImportSource::ChessCom
+            ("home-empty", |s| s.import.pgn.replace_text("")),
+            ("home-chesscom", |s| s.import.pgn.replace_text("jogador")),
+            ("home-chesscom-results", |s| fixtures::chess_listing(s)),
+            ("home-chesscom-light", |s| {
+                s.preferences.appearance = Appearance::Light;
+                fixtures::chess_listing(s);
             }),
-            ("home-chesscom-results", |s| {
-                use engineroom_backend::imports::{Player, RemoteGame};
-                s.import.source = ImportSource::ChessCom;
-                s.import.chess.username.replace_text("jogador");
-                s.import.chess.games = (1..=20)
-                    .map(|i| RemoteGame {
-                        url: String::new(),
-                        end_time: 0,
-                        time_class: Some(if i % 2 == 0 { "rapid" } else { "blitz" }.into()),
-                        white: Player {
-                            username: "jogador".into(),
-                            rating: Some(1500),
-                        },
-                        black: Player {
-                            username: format!("Oponente{i}"),
-                            rating: Some(1450),
-                        },
-                        result: "1-0".into(),
-                        pgn: "[UTCDate \"2026.11.08\"]\n\n1. e4 e5 *".into(),
-                    })
-                    .collect();
-                s.import.chess.selected = Some(0);
+            ("home-chesscom-loading", |s| {
+                s.import.chess.searched_username = "jogador".into();
+                s.import.chess.loading = true;
+            }),
+            ("home-chesscom-filtered", |s| {
+                fixtures::chess_listing(s);
+                s.import.chess.outcome = Some(features::import::Outcome::Lost);
+                s.import.chess.sync_selection();
+            }),
+            ("home-refresh-error", |s| {
+                fixtures::chess_listing(s);
+                s.import.chess.error = Some("Não foi possível buscar partidas.".into());
+            }),
+            ("home-known-user", |s| {
+                s.import.pgn.replace_text("");
+                s.preferences.chess_username = "jogador".into();
+            }),
+            ("home-manual", |s| {
+                fixtures::chess_listing(s);
+                s.set_profile(Profile::Manual);
             }),
             ("home-valid", |s| s.load_fixture()),
             ("home-invalid", |s| {
-                s.import.pgn.replace_text("1. e4 e5 2. Invalid")
+                s.import.pgn.replace_text("1. e4 e5 2. Invalid");
+                s.confirm_study();
             }),
             ("home-light", |s| {
                 s.preferences.appearance = Appearance::Light
@@ -477,7 +596,7 @@ fn spec() -> AppSpec<State> {
             ("training-empty", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.data_mut().real_result = None;
+                s.data_mut().set_result(None);
                 s.start_training();
             }),
             ("preview-coach", |s| {
@@ -542,12 +661,14 @@ fn spec() -> AppSpec<State> {
                 s.page = Page::Review;
                 s.set_review_tab(state::ReviewTab::Summary);
                 s.export_select_policy(features::export::PolicyChoice::Coach);
+                s.review.export_open = true;
             }),
             ("review-export-custom", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
                 s.set_review_tab(state::ReviewTab::Summary);
                 s.export_select_policy(features::export::PolicyChoice::Custom);
+                s.review.export_open = true;
             }),
             ("review", |s| {
                 *s = State::fixture();
@@ -561,12 +682,7 @@ fn spec() -> AppSpec<State> {
             ("review-mate", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.data_mut()
-                    .real_result
-                    .as_mut()
-                    .expect("fixture result")
-                    .positions[0]
-                    .cp = 99_997;
+                s.data_mut().result_mut().expect("fixture result").positions[0].cp = 99_997;
             }),
             ("review-flipped", |s| {
                 *s = State::fixture();
@@ -576,21 +692,17 @@ fn spec() -> AppSpec<State> {
             ("review-preliminary", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.data_mut()
-                    .real_result
-                    .as_mut()
-                    .expect("fixture result")
-                    .positions[0]
-                    .search = Some(engineroom_backend::review::types::Search {
-                    purpose: "playback".into(),
-                    movetime_ms: 500,
-                    multipv: 1,
-                });
+                s.data_mut().result_mut().expect("fixture result").positions[0].search =
+                    Some(engineroom_backend::review::types::Search {
+                        purpose: "playback".into(),
+                        movetime_ms: 500,
+                        multipv: 1,
+                    });
             }),
             ("review-loading", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.data_mut().real_result = None;
+                s.data_mut().set_result(None);
                 s.data_mut().real_progress = Some((5, 17));
             }),
             ("review-variation-feedback", |s| {
@@ -668,7 +780,7 @@ fn spec() -> AppSpec<State> {
                 s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
                 s.go_to(8);
-                s.data_mut().review_tab = state::ReviewTab::Analysis;
+                s.data_mut().review_tab = state::ReviewTab::Moves;
             }),
             ("demo-summary", |s| {
                 *s = State::fixture();
@@ -688,32 +800,31 @@ fn spec() -> AppSpec<State> {
                 s.page = Page::Review;
                 let pgn = format!("{} *", "Nf3 Nf6 Ng1 Ng8 ".repeat(50));
                 s.data_mut().game = game::parse(&pgn).expect("long headless game is legal");
-                s.data_mut().real_result = None;
+                s.data_mut().set_result(None);
             }),
             ("demo-progress", |s| {
                 *s = State::fixture();
                 s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
-                s.data_mut().real_result = None;
+                s.data_mut().set_result(None);
                 s.data_mut().real_progress = Some((10, 17));
             }),
             ("demo-error", |s| {
                 *s = State::fixture();
                 s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
-                s.data_mut().real_result = None;
+                s.data_mut().set_result(None);
                 s.set_review_error(Some("É necessário tentar novamente.".into()));
             }),
             ("preview", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.data_mut().real_result = None;
+                s.data_mut().set_result(None);
             }),
             ("home-search-error", |s| {
-                s.import.source = ImportSource::ChessCom;
-                s.import.chess.username.replace_text("jogador");
-                s.import.chess.searched = true;
-                s.import.error = Some("Não foi possível buscar partidas.".into());
+                s.import.pgn.replace_text("");
+                s.import.chess.searched_username = "jogador".into();
+                s.import.chess.error = Some("Não foi possível buscar partidas.".into());
             }),
             ("history-loading", |s| {
                 s.page = Page::History;
@@ -721,11 +832,12 @@ fn spec() -> AppSpec<State> {
             }),
             ("history-error", |s| {
                 s.page = Page::History;
-                s.history.error = Some("Não foi possível carregar o histórico.".into());
+                s.history.error = Some("Banco de dados ocupado.".into());
             }),
             ("history-no-results", |s| {
                 s.page = Page::History;
                 s.history.filter.replace_text("sem resultados");
+                s.history.shown = Some(s.history.query());
             }),
             ("history-delete-pending", |s| {
                 s.page = Page::History;
@@ -761,6 +873,11 @@ fn spec() -> AppSpec<State> {
                 s.engine_probe = engine_probe::Status::Success(Some("Stockfish 19".into()));
             }),
             ("history", |s| s.page = Page::History),
+            ("history-list", |s| {
+                s.page = Page::History;
+                s.history.items = fixtures::saved_reviews().into();
+                s.history.total = 3;
+            }),
             ("history-search-delete", |s| {
                 s.page = Page::History;
                 s.history
@@ -819,6 +936,35 @@ fn spec() -> AppSpec<State> {
                 s.open_settings();
                 s.section = SettingsSection::Analysis;
             }),
+            ("palette", |s| {
+                fixtures::start_scene(s, fixtures::play_scene(2));
+                s.open_palette();
+            }),
+            ("palette-results", |s| {
+                fixtures::start_scene(s, fixtures::workspace_scene());
+                s.open_palette();
+                s.palette.query.replace_text("jo");
+                s.palette_edited();
+                s.palette.results = fixtures::saved_reviews();
+            }),
+            ("palette-loading", |s| {
+                s.open_palette();
+                s.palette.query.replace_text("silva");
+                s.palette_edited();
+                s.palette.loading = true;
+            }),
+            ("palette-none", |s| {
+                s.open_palette();
+                s.palette.query.replace_text("nada parecido");
+                s.palette_edited();
+            }),
+            ("palette-error", |s| {
+                s.preferences.appearance = Appearance::Light;
+                s.open_palette();
+                s.palette.query.replace_text("hist");
+                s.palette_edited();
+                s.palette.error = Some("Banco de dados ocupado.".into());
+            }),
             ("settings-storage", |s| {
                 s.open_settings();
                 s.section = SettingsSection::Storage;
@@ -854,8 +1000,35 @@ fn spec() -> AppSpec<State> {
             if s.startup.enabled() && !s.startup.loaded {
                 return changed;
             }
-            let changed = changed | s.tick(now) | s.poll_bridge() | s.updater.poll(tx);
+            let changed = changed
+                | s.connect_puzzles()
+                | s.tick(now)
+                | s.poll_bridge()
+                | s.puzzles.poll(
+                    s.page == Page::Puzzles,
+                    matches!(s.page, Page::Puzzles | Page::Start),
+                    tx,
+                )
+                | s.updater.poll(tx);
+            let training = s.page == Page::Puzzles && s.puzzles.training();
+            let motion = &mut s.puzzles.round.motion;
+            let animating = motion.tick(now, training, s.preferences.reduced_motion);
+            let changed = changed | animating;
+            if animating {
+                tx.wake_after(std::time::Duration::from_millis(16));
+            }
+            if let Some(cue) = motion.cue.take()
+                && s.preferences.sound
+                && s.bridge.is_some()
+            {
+                s.audio.play(cue, s.preferences.volume);
+            }
             let changed = changed | s.checkpoint_workspace(now, |delay| tx.wake_after(delay));
+            match s.puzzles.focus.take() {
+                Some(puzzles::Focus::Next) if training => tx.focus("puzzle-next", true),
+                Some(puzzles::Focus::Clear) if s.page == Page::Puzzles => tx.blur(),
+                _ => {}
+            }
             if s.history.focus_after_delete {
                 s.history.focus_after_delete = false;
                 tx.focus("history-search", true);
@@ -882,12 +1055,22 @@ fn spec() -> AppSpec<State> {
             if s.startup.enabled() && !s.startup.loaded {
                 return false;
             }
-            if s.page == Page::History
-                && s.history.confirm_delete.is_some()
-                && matches!(key.key, rune::Key::Escape)
-            {
-                components::history::cancel_delete(s, tx);
+            if key.is_command('k') && !key.mods.shift && !key.mods.alt {
+                if s.palette.open {
+                    s.palette.close();
+                } else if !tx.key_repeat() {
+                    s.open_palette();
+                }
                 return true;
+            }
+            if shortcuts::layer_open(s) {
+                return false;
+            }
+            if key.key == rune::Key::Escape {
+                return shortcuts::escape(s, tx);
+            }
+            if tx.text_focused() && !key.mods.ctrl && !key.mods.logo {
+                return false;
             }
             if mode_key(s, key, tx) {
                 return true;
@@ -902,7 +1085,7 @@ fn spec() -> AppSpec<State> {
                     || matches!(&key.key, rune::Key::Text(text) if text.eq_ignore_ascii_case("b"))
                     || tx.key_base() == Some('b'))
             {
-                if !s.review.settings_open
+                if !s.review.dialog_open()
                     && s.sessions.folder_editor.is_none()
                     && s.promotion_pending().is_none()
                     && !tx.key_repeat()
@@ -923,6 +1106,10 @@ fn spec() -> AppSpec<State> {
         ..AppSpec::new("EngineRoom · Rune", (1220.0, 900.0), initial_state, view)
     }
 }
+fn app() -> rune::App<State> {
+    rune::App::new(spec()).on_key_capture(shortcuts::capture)
+}
+
 fn main() {
     #[cfg(any(target_os = "linux", windows))]
     updater::verify_version_request();
@@ -938,7 +1125,7 @@ fn main() {
     // windows refuse `launch.painted`). Desktop windows only; gated on the bench flag.
     let mut drawn_frame_reported = false;
     let draw_metrics = std::env::var_os("ENGINE_ROOM_STARTUP_METRICS").is_some();
-    rune::App::new(spec())
+    app()
         .on_frame_drawn(move |_| {
             if draw_metrics && !drawn_frame_reported {
                 drawn_frame_reported = true;

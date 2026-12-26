@@ -1,7 +1,41 @@
-//! Chess.com-only HTTP adapter.
+//! HTTP adapters for public game and puzzle imports.
 use super::chess_com::*;
 use std::{sync::Mutex, time::Duration};
 use tokio::time::Instant;
+type DownloadResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+pub(crate) fn lichess_download(
+    old: &str,
+) -> DownloadResult<Option<(String, impl std::io::Read + use<>)>> {
+    let mut etag = String::new();
+    use reqwest::{
+        StatusCode,
+        blocking::Client,
+        header::{ETAG, IF_NONE_MATCH},
+    };
+    const URL: &str = "https://database.lichess.org/lichess_db_puzzle.csv.zst";
+    let mut req = Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
+        .build()?
+        .get(URL);
+    if !old.is_empty() {
+        req = req.header(IF_NONE_MATCH, old);
+    }
+    let response = req.send()?.error_for_status()?;
+    if response.status() == StatusCode::NOT_MODIFIED {
+        return Ok(None);
+    }
+    if response.status() != StatusCode::OK {
+        return Err("Resposta incompleta do Lichess".into());
+    }
+    if let Some(value) = response.headers().get(ETAG) {
+        etag = value.to_str()?.into()
+    }
+    Ok(Some((etag, response)))
+}
 
 pub struct ChessComHttp {
     client: reqwest::Client,

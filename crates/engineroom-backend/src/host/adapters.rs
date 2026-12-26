@@ -26,3 +26,5 @@ pub mod sqlite {
         import_legacy, open_file,
     };
 }
+pub(crate) use crate::imports::http::lichess_download;
+pub(crate) use engineroom_sqlite::puzzles as puzzle_store;

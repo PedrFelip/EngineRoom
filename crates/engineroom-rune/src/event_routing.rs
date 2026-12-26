@@ -7,7 +7,7 @@
 //! reads first, then file picks and export saves, then session lifecycle
 //! and finally the analysis stream.
 use super::State;
-use crate::bridge::{BackendError, BackendEvent, BridgeLifecycle, DataEvent};
+use crate::bridge::{BackendError, BackendEvent, BridgeLifecycle, DataEvent, ListScope};
 use engineroom_backend::review::types::Envelope;
 
 fn play_message(error: BackendError) -> String {
@@ -55,6 +55,8 @@ impl State {
     pub fn poll_bridge(&mut self) -> bool {
         self.sync_play();
         self.sync_live();
+        self.sync_history();
+        self.sync_saved_search();
         let mut changed = self.poll_preferences();
         changed |= self.avatars.as_mut().is_some_and(|avatars| avatars.poll());
         let events = self
@@ -109,6 +111,7 @@ impl State {
     fn apply_immediate(&mut self, event: Immediate) -> bool {
         match event {
             Immediate::Import(event) => self.apply_import_event(event),
+            Immediate::Data(DataEvent::Puzzle(event)) => self.apply_puzzle_event(event),
             Immediate::Data(event) => {
                 self.apply_data_event(event);
                 true
@@ -152,9 +155,29 @@ impl State {
             DataEvent::Deleted(id, result) => {
                 self.history.apply_deleted(id, result.map_err(message));
             }
-            DataEvent::Games(Ok(page), append) => self.history.apply_page(page, append),
-            DataEvent::Games(Err(error), append) => {
-                self.history.apply_page_error(message(error), append);
+            DataEvent::Games {
+                scope,
+                request_id,
+                append,
+                result,
+            } => {
+                let result = result.map_err(message);
+                match scope {
+                    ListScope::History => self.history.apply_listing(request_id, result, append),
+                    ListScope::Recent => {
+                        self.history.apply_recent(request_id, result);
+                        self.read_thumbs();
+                    }
+                    ListScope::Search => self.palette.apply(request_id, result),
+                }
+            }
+            DataEvent::GamePreviews(result) => {
+                self.history.apply_previews(result.unwrap_or_default());
+            }
+            DataEvent::SavedSearch(saved) => {
+                if let Some(saved) = saved {
+                    self.apply_saved_search(*saved);
+                }
             }
             DataEvent::Storage(result) => self.storage.apply_stats(result.map_err(message)),
             DataEvent::Cleared(result, history) => {
@@ -162,6 +185,9 @@ impl State {
             }
             DataEvent::Game(result, reanalyze, request_id) => {
                 self.apply_history_load(request_id, result.map_err(message), reanalyze);
+            }
+            DataEvent::Puzzle(event) => {
+                self.apply_puzzle_event(event);
             }
         }
     }

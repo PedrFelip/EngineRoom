@@ -45,9 +45,15 @@ impl EvidenceNode {
         if !covers_budget {
             return None;
         }
-        let mut raw = self.raw.clone();
-        raw.lines.truncate(demand.multipv as usize);
-        Some(raw)
+        // Lower-width requests never need to own the unused PVs or SAN strings.
+        let width = self.raw.lines.len().min(demand.multipv as usize);
+        Some(RawPosition {
+            lines: self.raw.lines[..width].to_vec(),
+            fen: self.raw.fen.clone(),
+            cp: self.raw.cp,
+            depth: self.raw.depth,
+            pv: self.raw.pv.clone(),
+        })
     }
 }
 

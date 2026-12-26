@@ -145,37 +145,39 @@ async fn pool_checkpoints_are_scoped_to_each_go_and_completion_remains_reliable(
     let mut pool = Pool::acquire(factory.as_ref(), None, 1, &cancel)
         .await
         .expect("acquire worker");
+    let (publish, mut first_checkpoint) = crate::review::engine::SearchCheckpoints::channel(1);
     let mut first = pool
-        .submit_position(0, fen.clone(), None, 100, 1)
+        .submit_position(0, fen.clone(), None, 100, 1, Some(publish))
         .await
         .expect("submit first search");
-    tokio::time::timeout(Duration::from_secs(1), first.checkpoint.changed())
+    tokio::time::timeout(Duration::from_secs(1), first_checkpoint.changed())
         .await
         .expect("checkpoint before bestmove")
         .expect("checkpoint channel");
     {
-        let latest = first.checkpoint.borrow();
+        let latest = first_checkpoint.borrow();
         let checkpoint = latest.as_ref().expect("first go checkpoint");
         assert_eq!(checkpoint.depth, 12);
         assert_eq!(checkpoint.lines.len(), 1);
     }
     assert!(matches!(
-        first.completed.try_recv(),
+        first.try_recv(),
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
     ));
     factory.activity.release_bestmove.notify_one();
-    assert_eq!(first.completed.await.unwrap().unwrap().raw.depth, 12);
+    assert_eq!(first.await.unwrap().unwrap().raw.depth, 12);
 
-    let mut second = pool
-        .submit_position(0, fen, None, 100, 2)
+    let (publish, mut second_checkpoint) = crate::review::engine::SearchCheckpoints::channel(2);
+    let second = pool
+        .submit_position(0, fen, None, 100, 2, Some(publish))
         .await
         .expect("reuse the same worker");
-    tokio::time::timeout(Duration::from_secs(1), second.checkpoint.changed())
+    tokio::time::timeout(Duration::from_secs(1), second_checkpoint.changed())
         .await
         .expect("fresh checkpoint")
         .expect("checkpoint channel");
     {
-        let latest = second.checkpoint.borrow();
+        let latest = second_checkpoint.borrow();
         let checkpoint = latest.as_ref().expect("second go checkpoint");
         assert_eq!(
             checkpoint
@@ -187,14 +189,14 @@ async fn pool_checkpoints_are_scoped_to_each_go_and_completion_remains_reliable(
         );
     }
     assert!(
-        first.checkpoint.has_changed().is_err(),
+        first_checkpoint.has_changed().is_err(),
         "the prior go's sender closed"
     );
     close.send_replace(true);
-    let result = second.completed.await.expect("cancellation reply");
+    let result = second.await.expect("cancellation reply");
     assert!(matches!(result, Err(error) if error.code == ReviewErrorCode::Cancelled));
     assert!(
-        second.checkpoint.has_changed().is_err(),
+        second_checkpoint.has_changed().is_err(),
         "the cancelled go's sender closed"
     );
     pool.close().await.expect("drain cancelled search");

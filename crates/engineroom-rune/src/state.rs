@@ -13,10 +13,24 @@ pub enum Page {
     #[default]
     Home,
     Configure,
+    Puzzles,
     Play,
     Review,
     History,
     Settings,
+    /// The start page. Older versions reject a workspace that names it, so it
+    /// is saved as [`Page::persisted`] says and never by its own name.
+    #[serde(skip)]
+    Start,
+}
+impl Page {
+    /// The page written to the workspace in place of this one.
+    pub(crate) fn persisted(self) -> Self {
+        match self {
+            Self::Start => Self::Home,
+            page => page,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Appearance {
@@ -31,6 +45,18 @@ pub enum SettingsSection {
     Analysis,
     Storage,
     About,
+    /// Not written to the workspace: versions without this tab must read it.
+    #[serde(skip)]
+    Shortcuts,
+}
+impl SettingsSection {
+    /// The section written to the workspace in place of this one.
+    pub(crate) fn persisted(self) -> Self {
+        match self {
+            Self::Shortcuts => Self::Preferences,
+            section => section,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ImportSource {
@@ -50,9 +76,12 @@ pub enum Profile {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReviewTab {
+    /// The position: verdict, alternatives, moves and graph. Sessions saved
+    /// with the former analysis tab open here.
     #[default]
+    #[serde(alias = "Analysis")]
     Moves,
-    Analysis,
+    /// The whole game: accuracy, graph, move quality and training.
     Summary,
 }
 
@@ -124,6 +153,9 @@ mod import_actions;
 
 #[path = "history_actions.rs"]
 mod history_actions;
+pub(crate) use history_actions::unix_now;
+#[path = "palette_actions.rs"]
+mod palette_actions;
 
 #[path = "settings_actions.rs"]
 mod settings_actions;
@@ -143,9 +175,14 @@ mod session_state;
 
 #[path = "event_routing.rs"]
 mod event_routing;
+#[path = "puzzle_actions.rs"]
+mod puzzle_actions;
 
 #[path = "session_transitions.rs"]
 mod session_transitions;
+
+#[path = "start.rs"]
+mod start;
 
 /// Application state, composed from per-feature states.
 ///
@@ -156,6 +193,7 @@ mod session_transitions;
 /// transitions request. Views read through the accessors below and change
 /// state only through named intents, never through field-level `&mut`.
 pub struct State {
+    pub puzzles: crate::puzzles::Training,
     pub updater: crate::updater::Updater,
     pub startup: crate::startup::Startup,
     /// Open reviews, the configure draft and the configure defaults.
@@ -169,6 +207,7 @@ pub struct State {
     /// Home import panel: PGN draft, files and Chess.com search.
     pub import: crate::features::import::ImportState,
     pub history: crate::features::history::HistoryState,
+    pub palette: crate::features::palette::PaletteState,
     pub storage: crate::features::settings::StorageState,
     pub preference_sync: crate::features::settings::PreferenceSync,
     pub engine_probe: crate::engine_probe::Status,
@@ -202,6 +241,7 @@ impl Default for State {
             review: Default::default(),
             import: Default::default(),
             history: Default::default(),
+            palette: Default::default(),
             storage: Default::default(),
             preference_sync: Default::default(),
             engine_probe: crate::engine_probe::Status::Idle,
@@ -210,6 +250,7 @@ impl Default for State {
             audio: Default::default(),
             bridge_error: None,
             export: Default::default(),
+            puzzles: Default::default(),
             training: Default::default(),
             page: Page::Home,
             previous_page: Page::Home,
@@ -238,11 +279,12 @@ impl State {
     pub fn variations(&self) -> &Variations {
         &self.data().variations
     }
+    #[cfg(test)]
     pub fn selected_candidate(&self) -> usize {
         self.data().selected_candidate
     }
     pub fn real_result(&self) -> &Option<engineroom_backend::review::types::ReviewResult> {
-        &self.data().real_result
+        self.data().result()
     }
     pub fn real_progress(&self) -> Option<(usize, usize)> {
         self.data().real_progress
@@ -299,9 +341,15 @@ impl State {
         }
     }
     pub fn flipped(&self) -> bool {
+        if self.page == Page::Puzzles {
+            return self.puzzles.round.flipped;
+        }
         self.board().flipped
     }
     pub fn selected_square(&self) -> Option<usize> {
+        if self.page == Page::Puzzles {
+            return self.puzzles.round.selected;
+        }
         self.board().selected_square
     }
     pub fn promotion_pending(&self) -> Option<(usize, usize)> {

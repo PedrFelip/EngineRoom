@@ -106,6 +106,7 @@ pub(crate) enum PreviewStatus {
 /// half-move independent of the review's ply, so walking annotations never
 /// changes the review's navigation, tab or variations.
 pub(crate) struct Preview {
+    pub flipped: bool,
     pub key: u64,
     pub policy: PolicyChoice,
     pub request_id: u64,
@@ -414,6 +415,7 @@ mod tests {
         );
 
         export.preview = Some(Preview {
+            flipped: false,
             key: 3,
             policy: PolicyChoice::Coach,
             request_id: 9,

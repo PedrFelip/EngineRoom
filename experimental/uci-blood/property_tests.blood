@@ -1,0 +1,72 @@
+namespace uci
+
+test "generated headers preserve numbers bounds and PV" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..32 {
+        let depth = t.pick(4294967296)
+        let rank = t.pick(4294967295) + 1
+        let nodes = t.draw<u64>()
+        let time = t.draw<u64>()
+        let n = t.int_span(-2147483648, 2147483647)
+        let mate = t.bool()
+        let kind = if mate { "mate" } else { "cp" }
+        let lower = t.bool()
+        let bound = if lower { "lowerbound" } else { "upperbound" }
+        let gap = if t.bool() { "\t " } else { "   " }
+        let line = "info${gap}nodes $nodes depth $depth multipv $rank score $kind $n $bound time $time pv${gap}e7e8q a1a2\r\n"
+        let .Some(h) = parse_info(line) else { assert false; return }
+        assert h.depth == depth && h.multipv == rank
+        assert h.nodes == .Some(nodes) && h.time_ms == .Some(time)
+        assert (h.bound is .Lower) == lower
+        assert (h.bound is .Upper) == !lower
+        let .Some(score) = h.score else { assert false; return }
+        match score {
+            .Cp(value) => { assert !mate && value == n }
+            .Mate(value) => { assert mate && value == n }
+        }
+        let .Some(p) = h.pv else { assert false; return }
+        assert line[p.start..p.end] == "e7e8q a1a2"
+    }
+}
+
+test "generated UTF8 tails keep spans safe and strings opaque" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..32 {
+        let tail = t.utf8(96)
+        let .Some(msg) = parse_info("info string $tail score cp 42") else { assert false; return }
+        assert msg.score.is_none() && msg.pv.is_none()
+        let line = "info $tail"
+        if parse_info(line) is .Some(h) {
+            if h.pv is .Some(p) {
+                assert !line[p.start..p.end].is_empty()
+            }
+        }
+        let reply = "bestmove $tail"
+        if parse_bestmove(reply) is .Some(m) {
+            assert !reply[m.best.start..m.best.end].is_empty()
+        }
+        let pv = "info pv a2a4 $tail ♞"
+        let .Some(i) = parse_info(pv) else { assert false; return }
+        let .Some(span) = i.pv else { assert false; return }
+        assert pv[span.start..span.end] == "a2a4 $tail ♞"
+    }
+}
+
+test "generated move spans round trip with ponder" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let files = ["a", "b", "c", "d", "e", "f", "g", "h"]
+    let promotions = ["q", "r", "b", "n"]
+    for _ in 0..32 {
+        let file = files[t.pick(8)]
+        let promo = promotions[t.pick(4)]
+        let best = "${file}7${file}8$promo"
+        let other = files[t.pick(8)]
+        let reply = "${other}7${other}5"
+        let line = "\tbestmove  $best\tponder $reply\r\n"
+        let .Some(m) = parse_bestmove(line) else { assert false; return }
+        assert line[m.best.start..m.best.end] == best
+        let .Some(p) = m.ponder else { assert false; return }
+        assert line[p.start..p.end] == reply
+        assert parse_bestmove("bestmove ${best}x").is_none()
+    }
+}

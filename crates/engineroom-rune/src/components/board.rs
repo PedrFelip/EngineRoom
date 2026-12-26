@@ -78,6 +78,81 @@ fn square_fill(rank: usize, file: usize) -> rune::Color {
     }
 }
 
+/// Either square of the last move.
+fn moved_fill() -> rune::Color {
+    oklch(0.75, 0.11, 92.0)
+}
+
+/// Outer radii of the square drawn at `rank` and `file`: only the four corners
+/// of the board are rounded. Rounding the squares instead of clipping the board
+/// keeps badges and selection borders whole.
+fn square_corners(rank: usize, file: usize, size: f32) -> [f32; 4] {
+    // A thumbnail's squares are too small for the full corner.
+    let radius = super::ui::RADIUS_CONTROL.min(size / 16.0);
+    [(0, 0), (0, 7), (7, 7), (7, 0)].map(|corner| if corner == (rank, file) { radius } else { 0.0 })
+}
+
+/// Smallest square that fits a readable coordinate beside its piece.
+const MIN_COORDINATE_SQUARE: f32 = 28.0;
+
+/// Coordinates printed inside the edge squares: ranks down the left side and
+/// files along the bottom, from the side the board is seen from.
+fn coordinates(
+    rank: usize,
+    file: usize,
+    flipped: bool,
+    square_size: f32,
+    highlighted: bool,
+) -> Vec<El> {
+    if square_size < MIN_COORDINATE_SQUARE {
+        return Vec::new();
+    }
+    let color = if highlighted || (rank + file).is_multiple_of(2) {
+        oklch(0.40, 0.055, 125.0)
+    } else {
+        oklch(0.97, 0.015, 90.0)
+    };
+    let size = (square_size * 0.2).clamp(9.0, 14.0);
+    // Smaller than `label` allows: on a small board it must clear the piece.
+    let text = |value: String| {
+        rune::text(value)
+            .font(rune::TextStyle::new(size, 600.0))
+            .color(color)
+            .inert()
+            .a11y_hidden()
+    };
+    let (number, column) = if flipped {
+        (rank + 1, 7 - file)
+    } else {
+        (8 - rank, file)
+    };
+    let mut labels = Vec::new();
+    if file == 0 {
+        labels.push(
+            text(number.to_string())
+                .key("rank-label")
+                .absolute(2.0, 0.0),
+        );
+    }
+    if rank == 7 {
+        let height = size * 1.35;
+        labels.push(
+            el().key("file-label")
+                .size(square_size - 2.0, height)
+                .absolute(0.0, square_size - height)
+                .inert()
+                .a11y_hidden()
+                .child(
+                    row()
+                        .w_full()
+                        .justify_end()
+                        .child(text(((b'a' + column as u8) as char).to_string())),
+                ),
+        );
+    }
+    labels
+}
+
 /// Pixel centre of a board index in the current orientation.
 fn square_center(index: usize, flipped: bool, square_size: f32) -> [f32; 2] {
     let display = if flipped { 63 - index } else { index };
@@ -99,22 +174,43 @@ fn glyph(body: &'static rune::Icon, lines: &'static rune::Icon, white: bool, sz:
 pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     let move_ink = move_ink();
     let square_size = size / 8.0;
+    let puzzle = s.page == crate::state::Page::Puzzles;
+    let motion = if puzzle && !s.preferences.reduced_motion {
+        s.puzzles.round.motion.frame()
+    } else {
+        None
+    };
+    let mut moving = Vec::new();
     let training = s.training_active();
     let animation = training.then_some(s.training.animation.as_ref()).flatten();
-    let pieces = if let Some(animation) = animation {
+    let pieces = if let Some(step) = motion {
+        variation::board(&step.position)
+    } else if let Some(animation) = animation {
         // The pre-move board with the squares the gliding pieces replace.
         let mut board = variation::board(&animation.base);
         for index in &animation.suppress {
             board[*index] = '.';
         }
         board
-    } else if training || s.page == crate::state::Page::Play || s.active_variation().is_some() {
+    } else if puzzle
+        || training
+        || s.page == crate::state::Page::Play
+        || s.active_variation().is_some()
+    {
         variation::board(s.board_position())
     } else {
         s.game().board(s.ply())
     };
-    // Training never highlights the game's real move.
-    let last = if training {
+    let last = if let Some(step) = motion {
+        Some(review_data::squares(step.last))
+    } else if puzzle {
+        s.puzzles
+            .round
+            .current
+            .as_ref()
+            .map(|p| review_data::squares(p.last))
+    } else if training {
+        // Training never highlights the game's real move.
         s.board_last_move()
     } else {
         frame.last_move()
@@ -132,6 +228,10 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         .role("group")
         .label("Tabuleiro de xadrez")
         .size(size, size);
+    // Piece positions already follow the playback clock. Avoid Rune fading out old squares.
+    if puzzle {
+        board = board.instant_changes();
+    }
     for rank in 0..8 {
         let mut line = row().h(square_size);
         for file in 0..8 {
@@ -161,7 +261,15 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 ))
                 .size(square_size, square_size)
                 .center()
-                .fill(square_fill(rank, file));
+                .corners(square_corners(rank, file, size))
+                .fill(square_fill(rank, file))
+                .children(coordinates(
+                    rank,
+                    file,
+                    s.flipped(),
+                    square_size,
+                    last.is_some_and(|(from, to)| from == index || to == index),
+                ));
             tile = tile
                 .role("button")
                 .focusable(true)
@@ -175,7 +283,10 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                         let to_rank = rank as i32 + (d.y / square_size).floor() as i32;
                         if (0..8).contains(&to_file) && (0..8).contains(&to_rank) {
                             let target = to_rank as usize * 8 + to_file as usize;
-                            s.click_square(index);
+                            // A second press would deselect the piece being dragged.
+                            if s.selected_square() != Some(index) {
+                                s.click_square(index);
+                            }
                             s.click_square(if s.flipped() { 63 - target } else { target });
                             crate::reveal_move(s, tx);
                         }
@@ -183,10 +294,21 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                     _ => {}
                 });
             if last.is_some_and(|(from, to)| from == index || to == index) {
-                tile = tile.fill(oklch(0.75, 0.11, 92.0));
+                tile = tile.fill(moved_fill());
             }
             if s.selected_square() == Some(index) {
                 tile = tile.border(3.0, move_ink);
+            }
+            if puzzle {
+                let t = &s.puzzles.round;
+                if t.wrong == Some(index) {
+                    tile = tile.border(4., k.c.danger.fg);
+                } else if t.hint > 0
+                    && t.hint_squares()
+                        .is_some_and(|(from, to)| index == from || (t.hint == 2 && index == to))
+                {
+                    tile = tile.border(4., k.c.success.fg);
+                }
             }
             if targets[index] && piece_icon.is_some() {
                 // A ring leaves the captured piece visible.
@@ -202,7 +324,17 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 );
             }
             if let Some((body, lines, white)) = piece_icon {
-                tile = tile.child(glyph(body, lines, white, (square_size * 0.78).round()));
+                let sz = (square_size * 0.78).round();
+                let piece = glyph(body, lines, white, sz);
+                if let Some((dx, dy)) = motion.and_then(|step| step.offset(index, s.flipped())) {
+                    let inset = (square_size - sz) * 0.5;
+                    moving.push(piece.key(format!("moving-{index}")).absolute(
+                        (file as f32 + dx) * square_size + inset,
+                        (rank as f32 + dy) * square_size + inset,
+                    ));
+                } else {
+                    tile = tile.child(piece);
+                }
             }
             if targets[index] && piece_icon.is_none() {
                 tile = tile.child(
@@ -214,8 +346,9 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                         .a11y_hidden(),
                 );
             }
-            if s.page != crate::state::Page::Play
+            if !puzzle
                 && !training
+                && s.page != crate::state::Page::Play
                 && s.preferences.feedback
                 && last.is_some_and(|(_, to)| to == index)
                 && let Some(class) = frame.classification()
@@ -229,6 +362,12 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             line = line.child(tile);
         }
         board = board.child(line);
+    }
+    board = board.children(moving);
+    if let Some(step) = motion
+        && step.entering
+    {
+        board = board.opacity(0.55 + 0.45 * step.progress);
     }
     // Pieces in flight over the pre-move board. The committed board is
     // already settled, so this overlay is the only transient visual state.
@@ -252,7 +391,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             );
         }
     }
-    if s.page != crate::state::Page::Play && !training && s.preferences.live_engine {
+    if !puzzle && !training && s.page != crate::state::Page::Play && s.preferences.live_engine {
         let opacities = [0.9, 0.7, 0.5, 0.35, 0.22];
         let arrow_color = oklch(0.72, 0.15, 155.0);
         let candidates = frame.candidate_roots(s);
@@ -316,65 +455,100 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             );
         }
     }
-    col()
-        .gap(7.0)
-        .child(board)
-        .child((0..8).fold(row().w(size), |line, file| {
-            let file = if s.flipped() { 7 - file } else { file };
-            line.child(el().w(square_size).center().child(label(
-                ((b'a' + file) as char).to_string(),
-                10.0,
-                k.c.text_muted,
-            )))
-        }))
+    board
 }
 /// Non-interactive board for the annotation preview.
 ///
 /// Shares the piece glyphs and square colours with [`view`] but has no
 /// press/drag handlers, candidate arrows, evaluation badge, last-move
-/// highlight or selection state. Its keys use a distinct `preview-square-`
+/// selection state. `last` marks the squares of the last move. Its keys use a distinct `preview-square-`
 /// prefix so it never collides with the review board's accessibility tree.
-/// `board_label` describes which real position is displayed.
-pub fn read_only(pieces: [char; 64], flipped: bool, size: f32, board_label: String, k: &Kit) -> El {
+/// `board_label` describes which real position is displayed. `id` names the
+/// board among those of the window: it is built again only when it changes.
+pub fn read_only(
+    id: &str,
+    pieces: [char; 64],
+    last: Option<(usize, usize)>,
+    flipped: bool,
+    size: f32,
+    board_label: String,
+) -> El {
+    let version = (pieces, last, flipped, size.to_bits(), board_label.clone());
+    let build = move || el().child(position(pieces, last, flipped, size, board_label));
+    el().size(size, size)
+        .child(rune::memo(format!("board-{id}"), version, build))
+}
+
+fn position(
+    pieces: [char; 64],
+    last: Option<(usize, usize)>,
+    flipped: bool,
+    size: f32,
+    board_label: String,
+) -> El {
     let square_size = size / 8.0;
-    let mut board = col()
-        .key("preview-chessboard")
-        .role("group")
-        .label(board_label)
-        .size(size, size);
+    let mut squares = Shape::new();
+    let mut tiles = Vec::new();
     for rank in 0..8 {
-        let mut line = row().h(square_size);
         for file in 0..8 {
             let index = if flipped {
                 63 - rank * 8 - file
             } else {
                 rank * 8 + file
             };
-            let square = format!("{}{}", (b'a' + (index % 8) as u8) as char, 8 - index / 8);
-            let mut tile = el()
-                .key(format!("preview-square-{square}"))
-                .size(square_size, square_size)
-                .center()
-                .fill(square_fill(rank, file))
-                .a11y_hidden();
-            if let Some((body, lines, white)) = piece_style(pieces[index]) {
-                tile = tile.child(glyph(body, lines, white, (square_size * 0.78).round()));
+            let (x, y) = (file as f32 * square_size, rank as f32 * square_size);
+            let moved = last.is_some_and(|(from, to)| from == index || to == index);
+            let corner = matches!(rank, 0 | 7) && matches!(file, 0 | 7);
+            if !corner {
+                let (right, bottom) = (x + square_size, y + square_size);
+                squares = squares.fill(
+                    [[x, y], [right, y], [right, bottom], [x, bottom]],
+                    square_fill(rank, file),
+                );
             }
-            line = line.child(tile);
+            // Several of these boards share a page, so a square gets elements
+            // only for what the shape under them does not draw.
+            let marks = coordinates(rank, file, flipped, square_size, moved);
+            if moved || corner || !marks.is_empty() {
+                let mut tile = el()
+                    .key(format!("preview-square-{index}"))
+                    .absolute(x, y)
+                    .size(square_size, square_size)
+                    .children(marks)
+                    .a11y_hidden();
+                if moved || corner {
+                    tile = tile
+                        .corners(square_corners(rank, file, size))
+                        .fill(if moved {
+                            moved_fill()
+                        } else {
+                            square_fill(rank, file)
+                        });
+                }
+                tiles.push(tile);
+            }
+            if let Some((body, lines, white)) = piece_style(pieces[index]) {
+                let glyph = (square_size * 0.78).round();
+                let inset = (square_size - glyph) / 2.0;
+                let (fill, stroke) = piece_colors(white);
+                for (part, icon, color) in [("body", body, fill), ("lines", lines, stroke)] {
+                    tiles.push(
+                        rune::icon(icon, glyph)
+                            .key(format!("preview-{part}-{index}"))
+                            .color(color)
+                            .absolute(x + inset, y + inset)
+                            .a11y_hidden(),
+                    );
+                }
+            }
         }
-        board = board.child(line);
     }
-    col()
-        .gap(7.0)
-        .child(board)
-        .child((0..8).fold(row().w(size), |line, file| {
-            let file = if flipped { 7 - file } else { file };
-            line.child(el().w(square_size).center().child(label(
-                ((b'a' + file) as char).to_string(),
-                10.0,
-                k.c.text_muted,
-            )))
-        }))
+    el().key("preview-chessboard")
+        .role("group")
+        .label(board_label)
+        .size(size, size)
+        .shape(squares.view_box(size, size))
+        .children(tiles)
 }
 
 pub fn player(
@@ -384,9 +558,24 @@ pub fn player(
     rating: &Option<String>,
     k: &Kit,
     size: f32,
-    compact: bool,
 ) -> El {
-    let avatar_size = if compact { 32.0 } else { 40.0 };
+    player_with(name, side, image, rating, None, k, size)
+}
+
+/// Height of the row naming a player beside the board.
+const PLAYER_ROW: f32 = 32.0;
+
+/// [`player`] with the accuracy of an analyzed game beside the side's name.
+pub fn player_with(
+    name: &str,
+    side: &str,
+    image: Option<&rune::Image>,
+    rating: &Option<String>,
+    accuracy: Option<f64>,
+    k: &Kit,
+    size: f32,
+) -> El {
+    let avatar_size = PLAYER_ROW;
     let fallback = name
         .chars()
         .next()
@@ -395,13 +584,13 @@ pub fn player(
         .to_string();
     let mut avatar = el()
         .size(avatar_size, avatar_size)
-        .radius(if compact { 6.0 } else { 8.0 })
-        .fill(k.c.layer_01)
+        .radius(k.radius.md)
+        .fill(k.c.layer_02)
         .center();
     if let Some(image) = image.filter(|image| image.is_ready() && image.error().is_none()) {
         avatar = avatar.pixels_fit(image.pixels(), rune::SurfaceFit::Fill);
     } else {
-        avatar = avatar.child(label(fallback, 11.0, k.c.text_base));
+        avatar = avatar.child(label(fallback, 13.0, k.c.text_muted));
     }
     row()
         .w(size)
@@ -410,9 +599,16 @@ pub fn player(
         .center_y()
         .child(avatar.a11y_hidden())
         .child(
-            label(name, 13.0, k.c.text_base)
-                .truncate()
-                .max_w((size - avatar_size - 132.0).max(40.0)),
+            label(name, 13.0, k.c.text_base).truncate().max_w(
+                (size
+                    - avatar_size
+                    - if accuracy.is_some() && size >= 420.0 {
+                        176.0
+                    } else {
+                        132.0
+                    })
+                .max(40.0),
+            ),
         )
         .child(
             rating
@@ -420,7 +616,18 @@ pub fn player(
                 .map_or_else(el, |rating| label(rating, 12.0, k.c.text_base)),
         )
         .child(el().grow(1.0))
-        .child(label(side, 10.0, k.c.text_muted))
+        // Beside a small board the accuracy matters more than a side the
+        // pieces already show.
+        .children((accuracy.is_none() || size >= 420.0).then(|| label(side, 10.0, k.c.text_muted)))
+        .children(accuracy.map(|value| {
+            super::ui::mono(format!("{value:.1}%"), 12.0, k.c.text_base)
+                .label(format!("Acurácia das {}: {value:.1}%", side.to_lowercase()))
+                .help("Acurácia")
+                .px(7.0)
+                .py(3.0)
+                .radius(k.radius.md)
+                .fill(k.c.layer_02)
+        }))
 }
 
 #[cfg(test)]
@@ -443,5 +650,24 @@ mod tests {
         }
         assert!(piece_style('.').is_none());
         assert_ne!(square_fill(0, 0), square_fill(0, 1));
+    }
+
+    #[test]
+    fn coordinates_label_the_left_and_bottom_edges() {
+        let count = |rank, file, size| coordinates(rank, file, false, size, false).len();
+        assert_eq!(count(7, 0, 50.0), 2);
+        assert_eq!((count(0, 0, 50.0), count(7, 7, 50.0)), (1, 1));
+        assert_eq!((count(0, 7, 50.0), count(3, 3, 50.0)), (0, 0));
+        assert_eq!(count(7, 0, 22.0), 0, "a thumbnail has no room for them");
+    }
+
+    #[test]
+    fn only_the_board_corners_are_rounded() {
+        let rounded = (0..64)
+            .filter(|i| square_corners(i / 8, i % 8, 400.0) != [0.0; 4])
+            .collect::<Vec<_>>();
+        assert_eq!(rounded, [0, 7, 56, 63]);
+        assert_eq!(square_corners(0, 7, 400.0), [0.0, 8.0, 0.0, 0.0]);
+        assert_eq!(square_corners(7, 0, 160.0), [0.0, 0.0, 0.0, 8.0]);
     }
 }

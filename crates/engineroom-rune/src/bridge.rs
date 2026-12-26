@@ -26,7 +26,7 @@ use engineroom_backend::{
         resources,
     },
     review::{repository::CacheMode, session::SchedulerMode},
-    runtime::Backend,
+    runtime::{Backend, BackendHandle},
 };
 use std::{path::PathBuf, sync::Arc};
 // Test modules in `bridge/` historically imported these through `super::*`.
@@ -36,8 +36,8 @@ use engineroom_backend::review::types::{LiveRequest, LiveSettings, ReviewConfig,
 use std::sync::{atomic::Ordering, mpsc};
 
 pub use engineroom_backend::runtime::{
-    BackendError, BackendEvent, Command, DataEvent, Lifecycle as BridgeLifecycle, LifecycleOrigin,
-    Query,
+    BackendError, BackendEvent, Command, DataEvent, GameList, Lifecycle as BridgeLifecycle,
+    LifecycleOrigin, ListScope, Query,
 };
 
 pub struct Bridge {
@@ -73,6 +73,12 @@ impl Bridge {
         )
         .map_err(|e| e.to_string())?;
         Ok(Self { scheduler, core })
+    }
+
+    /// Cloneable typed API, for features that keep their own link.
+    #[must_use]
+    pub fn handle(&self) -> BackendHandle {
+        self.core.handle()
     }
 
     #[must_use]
@@ -128,6 +134,24 @@ impl Bridge {
         })
     }
 
+    /// The desktop composition over a temporary data directory.
+    #[cfg(test)]
+    pub fn with_data_dir(data_dir: PathBuf) -> Self {
+        let scheduler = SchedulerMode::default();
+        let core = host::compose(
+            host::HostOptions {
+                engine: data_dir.join("missing-engine"),
+                data_dir,
+                scheduler,
+                cache: CacheMode::default(),
+                engine_slots: 1,
+            },
+            Arc::new(|| {}),
+        )
+        .expect("compose backend");
+        Self { scheduler, core }
+    }
+
     /// Runs `future` on the backend runtime (used by tests to await port
     /// operations such as seeding storage).
     #[cfg(test)]
@@ -143,10 +167,6 @@ impl Bridge {
             moves: Vec::new(),
         })
         .expect("play move");
-    }
-
-    pub fn handle(&self) -> engineroom_backend::runtime::BackendHandle {
-        self.core.handle()
     }
 
     /// Submits a command; the backend clamps live analysis settings to

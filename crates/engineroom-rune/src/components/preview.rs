@@ -18,10 +18,14 @@ use rune_kit::Kit;
 
 /// Leaves preview in a single frame so no review surface crossfades back in.
 fn exit_button(key: &str, title: &str, k: &Kit) -> El {
-    ui::button(key, title, k).on_press(|s: &mut State, tx: &mut Tx| {
-        tx.settle();
-        s.close_annotation_preview();
-    })
+    ui::escape_button(title)
+        .control_size(rune_kit::ControlSize::ExtraLarge)
+        .build(k)
+        .key(key)
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            tx.settle();
+            s.close_annotation_preview();
+        })
 }
 
 /// Policy name shown in the preview header and panel.
@@ -46,21 +50,21 @@ fn cursor(s: &State) -> usize {
 
 /// The docked trailing pane replaces the normal review inspector while a
 /// preview is open, so no move list/eval/engine surface stays mounted.
-pub fn docked_sidebar(s: &State, k: &Kit, top_inset: f32) -> El {
+pub fn docked_sidebar(s: &State, k: &Kit) -> El {
     review::docked_pane(
         s,
+        k,
         "preview-sidebar-pane",
         "preview-sidebar-grip",
         "Redimensionar painel de anotações",
         "preview-exit",
         panel(s, k, false),
-        top_inset,
     )
 }
 
 fn board_area(s: &State, k: &Kit, size: f32, compact: bool) -> El {
     let game = s.game();
-    let flipped = s.flipped();
+    let flipped = s.flipped() ^ s.preview().is_some_and(|p| p.flipped);
     let (top, bottom) = if flipped {
         ((&game.white, "Brancas"), (&game.black, "Pretas"))
     } else {
@@ -107,15 +111,15 @@ fn board_area(s: &State, k: &Kit, size: f32, compact: bool) -> El {
             s.avatar(if flipped { 0 } else { 1 }),
             &game.ratings[if flipped { 0 } else { 1 }],
             k,
-            size + 24.0,
-            compact,
+            size,
         ))
         .child(board::read_only(
+            "annotation",
             pieces,
+            None,
             flipped,
             size,
             format!("Tabuleiro da anotação · {position_label}"),
-            k,
         ))
         .child(board::player(
             bottom.0,
@@ -123,8 +127,7 @@ fn board_area(s: &State, k: &Kit, size: f32, compact: bool) -> El {
             s.avatar(if flipped { 1 } else { 0 }),
             &game.ratings[if flipped { 1 } else { 0 }],
             k,
-            size + 24.0,
-            compact,
+            size,
         ))
 }
 
@@ -398,43 +401,25 @@ fn panel(s: &State, k: &Kit, stacked: bool) -> El {
     if stacked {
         body = body.child(el().grow(1.0).min_h(0.0));
     }
-    review::inspector_surface("preview-panel", "Anotações da partida", "preview-exit", k)
-        .child(body)
+    review::inspector_surface("preview-panel", "Anotações da partida", "preview-exit").child(body)
 }
 
 pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     let docked = s.review_sidebar.is_open() && !layout.stacked_review();
-    let header = row()
-        .key("preview-header")
-        .min_h(layout.header_height())
-        .px(16.0)
-        .gap(8.0)
-        .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    ui::label(
-                        format!("{} × {}", s.game().white, s.game().black),
-                        18.0,
-                        k.c.text_base,
-                    )
-                    .truncate()
-                    .w_full(),
-                )
-                .child(
-                    ui::label(
-                        format!("Anotações · {} · visualização", policy_name(s)),
-                        12.0,
-                        k.c.text_muted,
-                    )
-                    .truncate()
-                    .w_full(),
-                ),
-        )
-        .child(exit_button("preview-exit", "Voltar ao resumo", k));
+    let header = ui::bar_with(
+        review::players_title(
+            s,
+            ui::label(
+                format!("Anotações · {} · visualização", policy_name(s)),
+                12.0,
+                k.c.text_muted,
+            ),
+            false,
+            k,
+        ),
+        Some(exit_button("preview-exit", "Voltar à revisão", k)),
+    )
+    .key("preview-header");
     let size = if s.review_sidebar.is_open() {
         layout.board_size()
     } else {
@@ -466,11 +451,10 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         .min_h(0.0)
         .w_full()
         .child(header)
-        .child(ui::rule(k))
         .child(body)
         .children(
             layout
                 .stacked_review()
-                .then(|| preview_actions(s, k).px(8.0).py(4.0).fill(k.c.bg_deep)),
+                .then(|| preview_actions(s, k).px(8.0).py(4.0).fill(k.c.page)),
         )
 }

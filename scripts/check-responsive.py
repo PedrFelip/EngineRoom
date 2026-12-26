@@ -5,9 +5,9 @@ from pathlib import Path
 ARTIFACTS = Path(__file__).resolve().parent.parent / "artifacts"
 paths = [ARTIFACTS / f"{scene}-{size}.json"
          for size in ("720x560", "900x700", "1024x768", "1440x1080")
-         for scene in ("home", "review", "settings", "settings-analysis", "manual")]
+         for scene in ("start", "start-review", "start-empty", "start-puzzles-failed", "review-export-custom", "home", "review", "puzzles", "puzzles-home", "settings", "settings-analysis", "manual")]
 paths += [ARTIFACTS / f"{name}.json" for name in (
-    "settings-light-720x560", "review-narrow-scrolled", "settings-narrow-scrolled",
+    "home-chesscom-results-720x560", "history-list-720x560", "palette-results-720x560", "settings-light-720x560", "review-narrow-scrolled", "settings-narrow-scrolled",
     "review-collapsed-720x560", "settings-sidebar-wide-720x560")]
 
 def descendants(node):
@@ -33,24 +33,38 @@ for path in paths:
         assert x >= -0.5 and x + w <= width + 0.5, (path.name, "horizontal overflow", element["path"], element["rect"])
         scrolls = any(element["path"].startswith(prefix) for prefix in scroll_paths)
         assert scrolls or (y >= -0.5 and y + h <= height + 0.5), (path.name, "unscrollable vertical overflow", element["path"], element["rect"])
-    if "chessboard" in keyed:
+    if path.stem.startswith("start-"):
+        main = "start-new-game" if path.stem.startswith("start-empty") else "start-continue"
+        x, y, w, h = keyed[main]["rect"]
+        assert w > 0 and y + h <= height, (path.name, "main action visible without scrolling")
+    # The dialog covers the board, whose geometry the review scene checks.
+    if path.stem.startswith("review-export-custom"):
+        x, y, w, h = keyed["export-run"]["rect"]
+        assert y >= 0 and y + h <= height, (path.name, "export reachable without scrolling")
+    elif path.stem.startswith("puzzles-home-"):
+        assert "chessboard" not in keyed
+        for key in ("puzzle-adaptive", "puzzle-daily", "puzzle-goal-trigger", "puzzle-library", "puzzle-history", "puzzle-records"):
+            assert key in keyed, (path.name, key)
+        x, y, w, h = keyed["puzzle-adaptive"]["rect"]
+        assert y + h <= height, (path.name, "adaptive training visible without scrolling")
+    elif path.stem.startswith("puzzles-"):
+        x, y, w, h = keyed["chessboard"]["rect"]
+        assert w == h and w % 8 == 0 and y + h <= height, path.name
+        assert "evaluation-meter" not in keyed
+        assert "puzzle-reveal" in keyed and "puzzle-home" in keyed
+        _, top, _, warning_h = keyed["puzzle-warning"]["rect"]
+        assert 0 <= top and top + warning_h <= height, (path.name, "hint penalty visible")
+        if "compact-hint" in keyed:
+            assert top + warning_h <= y, (path.name, "hint penalty above board")
+    elif "chessboard" in keyed:
         board = keyed["chessboard"]["rect"]
         meter = keyed["evaluation-meter"]["rect"]
         score = keyed["evaluation-score"]["rect"]
-        readout = keyed["evaluation-readout"]["rect"]
-        position = keyed["evaluation-position"]["rect"]
-        assert 12 <= meter[2] <= 16 and meter[2] < board[2] / 10, (path.name, "meter width", meter, board)
+        assert 24 <= meter[2] <= 32 and meter[2] < board[2] / 8, (path.name, "meter width", meter, board)
         assert abs(meter[1] - board[1]) < 0.5 and abs(meter[3] - board[3]) < 0.5, (path.name, "meter alignment", meter, board)
-        assert abs(board[0] - meter[0] - meter[2] - 10) < 0.5, (path.name, "meter gap", meter, board)
-        assert abs(position[0] - board[0]) < 0.5 and abs(position[2] - board[2]) < 0.5, (path.name, "evaluation strip alignment", position, board)
-        assert readout[3] >= 16 and readout[1] + readout[3] <= board[1] + 0.5, (path.name, "evaluation strip placement", readout, board)
-        assert score[2] >= 20 and score[3] >= 14 and score[1] + score[3] <= board[1], (path.name, "score placement", score, board)
-        assert score[0] >= board[0] and score[0] + score[2] <= board[0] + board[2], (path.name, "score horizontal alignment", score, board)
-        for element in elements:
-            if element.get("text") and element.get("key") not in ("evaluation-score", "evaluation-label", "evaluation-status"):
-                x, y, w, h = element["rect"]
-                overlap = x < score[0] + score[2] and x + w > score[0] and y < score[1] + score[3] and y + h > score[1]
-                assert not overlap, (path.name, "score overlaps text", element.get("text"), element["rect"], score)
+        assert abs(board[0] - meter[0] - meter[2] - 8) < 0.5, (path.name, "meter gap", meter, board)
+        assert score[0] >= meter[0] and score[0] + score[2] <= meter[0] + meter[2], (path.name, "score inside the meter", score, meter)
+        assert score[1] >= meter[1] and score[1] + score[3] <= meter[1] + meter[3], (path.name, "score inside the meter", score, meter)
         body = keyed["page-body"]["rect"]
         inspector = keyed.get("review-inspector", {}).get("rect")
         assert board[2] == board[3] and board[2] % 8 == 0

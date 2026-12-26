@@ -1,750 +1,680 @@
-//! Import and configure flows, composed from Rune controls.
-use super::ui;
+//! The review page: say which game, choose an analysis profile, start.
+//!
+//! [`view`] reads the study field and the games listed from Chess.com;
+//! [`configure`] is the same page after a finished match already chose the game.
+use super::{icons, position_preview, study, ui};
 use crate::{
-    game,
+    features::{
+        import::{Outcome, SPEED_CLASSES, outcome, played_white},
+        study::StudyInput,
+    },
+    game::Game,
     layout::Layout,
-    state::{ImportSource, Page, Profile, State},
+    state::{Page, State},
 };
-use rune::{El, ScrollSpec, col, el, icon, row};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, TextArea, TextInput};
+use engineroom_backend::imports::RemoteGame;
+use rune::{Color, El, ScrollSpec, col, row};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Select, TextInput};
 
-fn steps(configure: bool, k: &Kit) -> El {
-    row()
-        .gap(14.0)
-        .center_y()
-        .child(ui::label(
-            if configure {
-                "✓  Partida importada"
-            } else {
-                "●  01  Importar partida"
-            },
-            12.0,
-            if configure {
-                k.c.text_muted
-            } else {
-                k.c.text_base
-            },
-        ))
-        .child(ui::label("/", 12.0, k.c.text_faint))
-        .child(ui::label(
-            if configure {
-                "●  02  Configurar análise"
-            } else {
-                "02  Configurar análise"
-            },
-            12.0,
-            if configure {
-                k.c.text_base
-            } else {
-                k.c.text_muted
-            },
-        ))
+/// Names of [`SPEED_CLASSES`].
+const SPEEDS: [&str; 5] = ["Todos os ritmos", "Bullet", "Blitz", "Rápida", "Diária"];
+const OUTCOMES: [(&str, Option<Outcome>); 4] = [
+    ("Todos os resultados", None),
+    ("Vitórias", Some(Outcome::Won)),
+    ("Derrotas", Some(Outcome::Lost)),
+    ("Empates", Some(Outcome::Drawn)),
+];
+
+/// Content width below which the panels stack.
+const WIDE: f32 = 860.0;
+const MAX_BOARD: f32 = 440.0;
+const MIN_BOARD: f32 = 240.0;
+/// Everything in the game panel but its board: margins, player rows, caption,
+/// profiles, button and the gaps between them.
+const PANEL_CHROME: f32 = 278.0;
+/// Height the limits of the manual profile add to it.
+const LIMITS: f32 = 216.0;
+/// Height the study field takes over the game when the panels stack.
+const FIELD: f32 = 150.0;
+
+/// The loaded games the filters show, by their index.
+fn visible_games(s: &State) -> Vec<(usize, &RemoteGame)> {
+    let chess = &s.import.chess;
+    chess
+        .games
+        .iter()
+        .enumerate()
+        .filter(|(_, game)| chess.shows(game))
+        .collect()
 }
-pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
-    let mut editor_kit = k.clone();
-    editor_kit.ty.ui = k.ty.mono;
-    let editor = TextArea::new(&s.import.pgn)
-        .label("PGN da partida")
-        .placeholder("Cole o PGN da sua partida…\n\n1. e4 e5 2. Nf3 Nc6 …")
-        .rows(if layout.height < 650.0 { 6 } else { 9 })
-        .max_height(260.0)
-        .width(None)
-        .on_edit(|s: &mut State| &mut s.import.pgn)
-        .on_change(|s: &mut State, _| s.import.error = None)
-        .build(&editor_kit)
-        .key("pgn-editor");
-    let source = match s.import.source {
-        ImportSource::File => 0,
-        ImportSource::Paste => 1,
-        ImportSource::ChessCom => 2,
-    };
-    let sources = SegmentedControl::new(&["Arquivo PGN", "Colar PGN", "Chess.com"], Some(source))
-        .label("Origem da partida")
-        .width(None)
-        .on_pick(|s: &mut State, index, _| {
-            s.select_import_source(match index {
-                0 => ImportSource::File,
-                1 => ImportSource::Paste,
-                _ => ImportSource::ChessCom,
-            });
-        })
-        .build(k)
-        .key("import-source");
-    let paste_invalid = s.import.source == ImportSource::Paste
-        && !s.import.pgn.text.trim().is_empty()
-        && game::parse(&s.import.pgn.text).is_err();
-    let chess_selected_visible = (s.import.source == ImportSource::ChessCom).then(|| {
-        let speeds = ["Todos", "bullet", "blitz", "rapid", "daily"];
-        let query = s.import.chess.filter.text.trim().to_lowercase();
-        s.import
-            .chess
-            .games
-            .iter()
-            .enumerate()
-            .find_map(|(index, game)| {
-                (s.import.chess.selected == Some(index)
-                    && (s.import.chess.speed == 0
-                        || game.time_class.as_deref() == Some(speeds[s.import.chess.speed]))
-                    && (query.is_empty()
-                        || game.white.username.to_lowercase().contains(&query)
-                        || game.black.username.to_lowercase().contains(&query)))
-                .then_some(index)
-            })
-    });
-    let chess_selected_visible = chess_selected_visible.flatten();
-    let preview = if s.import.source != ImportSource::Paste || s.import.pgn.text.trim().is_empty() {
-        el()
+
+/// Largest board above the list, so its first games stay in sight.
+const STACKED_BOARD: f32 = 320.0;
+
+/// Board side of a game panel `width` wide, or `None` when the board would
+/// push the button out of a window with `height` left for the panel.
+fn board_size(s: &State, width: f32, height: f32, most: f32) -> Option<f32> {
+    let limits = if s.profile() == crate::state::Profile::Manual {
+        LIMITS
     } else {
-        match game::parse(&s.import.pgn.text) {
-            Ok(game) => col()
-                .gap(6.0)
+        0.0
+    };
+    let size = (width - ui::CARD_PADDING * 2.0)
+        .min(height - PANEL_CHROME - limits)
+        .min(most);
+    (size >= MIN_BOARD).then(|| (size / 8.0).floor() * 8.0)
+}
+
+/// The game to analyse, seen from Black's side when `flipped`.
+struct Chosen<'a> {
+    game: &'a Game,
+    flipped: bool,
+    caption: String,
+}
+
+/// The chosen game, how to analyse it and the button that does it.
+fn game_panel(
+    s: &State,
+    chosen: Option<Chosen<'_>>,
+    board: Option<f32>,
+    back: Option<El>,
+    action: El,
+    k: &Kit,
+) -> El {
+    let mut content = col().w_full().gap(16.0);
+    if let Some(back) = back {
+        content = content.child(
+            row()
                 .w_full()
+                .center_y()
+                .gap(12.0)
+                .child(
+                    ui::card_title("Partida para revisar", k)
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(back),
+        );
+    }
+    content = match (board, chosen) {
+        (Some(size), chosen) => {
+            let empty = Game::empty();
+            let Chosen {
+                game,
+                flipped,
+                caption,
+            } = chosen.unwrap_or_else(|| Chosen {
+                game: &empty,
+                flipped: false,
+                caption: "Escolha uma partida da lista ou cole um PGN.".into(),
+            });
+            content.child(
+                row().w_full().justify_center().child(
+                    position_preview::game(game, flipped, size, &caption, k)
+                        .key("position-preview")
+                        .w(size),
+                ),
+            )
+        }
+        (None, Some(Chosen { game, caption, .. })) => content.child(
+            col()
+                .key("game-summary")
+                .w_full()
+                .gap(4.0)
                 .child(
                     ui::label(
                         format!("{} × {}", game.white, game.black),
-                        14.0,
+                        16.0,
                         k.c.text_base,
                     )
                     .wrap()
                     .w_full(),
                 )
-                .child(
-                    ui::label(
-                        format!("{} · {} meios-lances", game.event, game.moves.len()),
-                        12.0,
-                        k.c.text_muted,
-                    )
-                    .wrap()
-                    .w_full(),
-                ),
-            Err(error) => ui::error_callout(s.import.error.as_deref().unwrap_or(&error), k)
-                .key("import-error")
-                .w_full(),
-        }
-    };
-    let source_content = match s.import.source {
-        ImportSource::Paste => col()
-            .gap(14.0)
-            .child(ui::label("Cole a notação da partida", 14.0, k.c.text_base))
-            .child(
-                ui::label(
-                    "Inclua os lances e, se quiser, os dados dos jogadores.",
-                    12.0,
-                    k.c.text_muted,
-                )
+                .child(ui::label(caption, 13.0, k.c.text_muted).wrap().w_full()),
+        ),
+        (None, None) => content.child(
+            ui::label("Escolha uma partida para analisar.", 14.0, k.c.text_muted)
                 .wrap()
                 .w_full(),
-            )
-            .child(editor)
-            .child(preview)
-            .key("source-paste"),
-        ImportSource::File => col()
-            .gap(12.0)
-            .child(ui::label("Importar arquivo PGN", 14.0, k.c.text_base))
-            .child(
-                col()
-                    .w_full()
-                    .padding(28.0)
-                    .gap(12.0)
-                    .radius(12.0)
-                    .border(
-                        1.0,
-                        if s.import.file.drag_over {
-                            k.c.text_base
-                        } else {
-                            k.c.border_strong
-                        },
-                    )
-                    .fill(k.c.bg_base)
-                    .child(
-                        ui::label(
-                            "Solte seu arquivo .pgn ou .txt nesta área",
-                            16.0,
-                            k.c.text_base,
-                        )
-                        .wrap()
-                        .w_full(),
-                    )
-                    .child(
-                        ui::label(
-                            "Arraste um arquivo para dentro desta caixa ou use o botão abaixo.",
-                            12.0,
-                            k.c.text_muted,
-                        )
-                        .wrap()
-                        .w_full(),
-                    )
-                    .on_drop_hover(|s: &mut State, over, _| s.import.file.drag_over = over)
-                    .on_drop_files(|s: &mut State, files, _| {
-                        s.import.file.drag_over = false;
-                        s.drop_pgn_files(files);
-                    })
-                    .child(
-                        Button::new(if s.import.file.pending_picks > 0 {
-                            "Escolhendo arquivo…"
-                        } else if s.import.file.loading {
-                            "Lendo arquivo…"
-                        } else {
-                            "Escolher arquivo…"
-                        })
-                        .control_size(ControlSize::ExtraLarge)
-                        .variant(ButtonVariant::Contrast)
-                        .disabled(s.import.file.loading || s.import.file.pending_picks > 0 || !s.file_picker_available())
-                        .on_press(State::pick_pgn_file)
-                        .build(k)
-                        .key("choose-file")
-                        .opacity(
-                            if s.import.file.loading || s.import.file.pending_picks > 0 || !s.file_picker_available() {
-                                0.45
-                            } else {
-                                1.0
-                            },
-                        ),
-                    )
-                    .key("pgn-drop-zone"),
-            )
-            .child(if !s.file_picker_available() {
-                ui::label("Seletor de arquivos indisponível. Arraste um arquivo para a área acima ou cole o PGN.", 12.0, k.c.text_muted).wrap().w_full()
-            } else { el() })
-            .child(s.import.error.as_ref().map_or_else(el, |error| {
-                ui::error_callout(error, k).w_full()
-            }))
-            .key("source-file"),
-        ImportSource::ChessCom => {
-            let mut results = col().gap(8.0);
-            let speeds = ["Todos", "bullet", "blitz", "rapid", "daily"];
-            let mut visible = 0;
-            let query = s.import.chess.filter.text.trim().to_lowercase();
-            let mut selected_visible = None;
-            for (index, game) in s.import.chess.games.iter().enumerate() {
-                if s.import.chess.speed != 0 && game.time_class.as_deref() != Some(speeds[s.import.chess.speed]) {
-                    continue;
-                }
-                if !query.is_empty()
-                    && !game.white.username.to_lowercase().contains(&query)
-                    && !game.black.username.to_lowercase().contains(&query)
-                {
-                    continue;
-                }
-                visible += 1;
-                if s.import.chess.selected == Some(index) {
-                    selected_visible = Some(index);
-                }
-                let username = s.import.chess.username.text.trim();
-                let side = if game.white.username.eq_ignore_ascii_case(username) {
-                    Some(true)
-                } else if game.black.username.eq_ignore_ascii_case(username) {
-                    Some(false)
-                } else {
-                    None
-                };
-                let opponent = match side {
-                    Some(true) => game.black.username.clone(),
-                    Some(false) => game.white.username.clone(),
-                    None => format!("{} × {}", game.white.username, game.black.username),
-                };
-                let outcome = match (side, game.result.as_str()) {
-                    (Some(true), "1-0") | (Some(false), "0-1") => "Vitória",
-                    (Some(false), "1-0") | (Some(true), "0-1") => "Derrota",
-                    (Some(_), "1/2-1/2") => "Empate",
-                    _ => &game.result,
-                };
-                let date = game
-                    .pgn
-                    .lines()
-                    .find_map(|line| {
-                        line.strip_prefix("[UTCDate \"")
-                            .or_else(|| line.strip_prefix("[Date \""))
-                    })
-                    .and_then(|line| line.strip_suffix("\"]"))
-                    .unwrap_or("Data desconhecida");
-                let selected = s.import.chess.selected == Some(index);
-                let title = if side.is_some() {
-                    format!("vs {opponent}")
-                } else {
-                    opponent
-                };
-                let color = match side {
-                    Some(true) => "Brancas · ",
-                    Some(false) => "Pretas · ",
-                    None => "",
-                };
-                let detail = format!(
-                    "{color}{} · {date} · {outcome}",
-                    game.time_class.as_deref().unwrap_or("Ritmo desconhecido"),
-                );
-                let accessible = format!(
-                    "{} · {}{}",
-                    title,
-                    detail,
-                    if selected { " · Selecionada" } else { "" }
-                );
-                let row_button = Button::new(accessible)
-                    .variant(ButtonVariant::Outline)
-                    .label_with(move |_font, ink| {
-                        let mut line = row()
-                            .w_full()
-                            .center_y()
-                            .gap(8.0)
-                            .child(
-                                col()
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .gap(4.0)
-                                    .child(ui::label(title, 14.0, ink).wrap().w_full())
-                                    .child(ui::label(detail, 12.0, ink).wrap().w_full()),
-                            );
-                        if selected {
-                            line = line.child(icon(&super::icons::CHECK, 16.0).color(ink));
-                        }
-                        line
-                    })
-                    .on_press(move |s: &mut State| s.chess_select(index))
-                    .build(k)
-                    .role("radio")
-                    .checked(selected)
-                    .h(64.0)
-                    .w_full()
-                    .key(format!("chess-game-{}", s.import.chess.offset + index));
-                let row_button = if selected {
-                    row_button.border(2.0, k.c.border_focus)
-                } else {
-                    row_button
-                };
-                results = results.child(row_button);
-            }
-            let back = if s.import.chess.loading {
-                Some(
-                    ui::ghost_button(
-                        "chess-cancel",
-                        if s.import.chess.games.is_empty() {
-                            "Cancelar busca"
-                        } else {
-                            "Cancelar carregamento"
-                        },
-                        ControlSize::Large,
-                        k,
-                    )
-                    .on_press(State::cancel_chesscom),
-                )
-            } else if !s.preferences.chess_username.is_empty() {
-                Some(
-                    ui::ghost_button(
-                        "chess-forget",
-                        "Esquecer usuário salvo",
-                        ControlSize::Large,
-                        k,
-                    )
-                    .on_press(State::forget_chesscom),
-                )
-            } else {
-                None
-            };
-            let mut search_block = col()
-                .key("chess-search-block")
-                .gap(8.0)
-                .child(
-                    ui::label(
-                        "A busca exige internet; a análise da partida acontece neste computador.",
-                        12.0,
-                        k.c.text_muted,
-                    )
-                    .wrap()
-                    .w_full(),
-                )
-                .child(
-                    TextInput::new(&s.import.chess.username)
-                        .label("Nome de usuário no Chess.com")
-                        .placeholder("Seu nome de usuário")
-                        .height(40.0)
-                        .width(None)
-                        .on_edit(|s: &mut State| &mut s.import.chess.username)
-                        .on_change(|s: &mut State, _| s.chess_username_changed())
-                        .build(k)
-                        .key("chess-username"),
-                )
-                .child(ui::page_actions(
-                    back,
-                    ui::secondary_button(
-                        "chess-search",
-                        if s.import.chess.loading {
-                            "Buscando…"
-                        } else if s.import.chess.offset > 0 {
-                            "Mais recentes"
-                        } else {
-                            "Buscar partidas"
-                        },
-                        k,
-                    )
-                    .disabled(s.import.chess.username.text.trim().is_empty() || s.import.chess.loading)
-                    .opacity(
-                        if s.import.chess.username.text.trim().is_empty() || s.import.chess.loading {
-                            0.45
-                        } else {
-                            1.0
-                        },
-                    )
-                    .on_press(State::search_chesscom),
-                ));
-            if let Some(error) = &s.import.error {
-                search_block =
-                    search_block.child(ui::error_callout(error, k).w_full().key("chess-error"));
-            } else if let Some(warning) = &s.import.chess.warning {
-                search_block =
-                    search_block.child(ui::warning_callout(warning, k).w_full().key("chess-warning"));
-            } else if s.import.chess.searched && s.import.chess.games.is_empty() && s.import.chess.cursor.is_some() && !s.import.chess.loading {
-                search_block = search_block.child(
-                    ui::label("Nenhuma partida disponível neste período. Busque nos meses anteriores.", 12.0, k.c.text_muted)
-                        .wrap().w_full().key("chess-older-hint"),
-                );
-            } else if s.import.chess.searched
-                && s.import.chess.games.is_empty()
-                && s.import.chess.cursor.is_none()
-                && !s.import.chess.loading
-            {
-                search_block = search_block.child(
-                    ui::empty_state(
-                        "Nenhuma partida encontrada",
-                        s.import.chess.skipped.is_none().then_some("Confira o nome de usuário e tente de novo."),
-                        None,
-                        None,
-                        k,
-                    )
-                    .key("chess-empty"),
-                );
-            }
-            if !s.import.chess.loading && let Some(info) = &s.import.chess.skipped {
-                search_block = search_block.child(
-                    ui::label(info, 12.0, k.c.text_muted).wrap().w_full().key("chess-skipped"),
-                );
-            }
-            let mut chess_content = col()
-                .key("source-chesscom")
-                .gap(16.0)
-                .child(search_block);
-            if !s.import.chess.games.is_empty() {
-                let mut block = col()
-                    .key("chess-results-block")
-                    .gap(12.0)
-                    .child(ui::rule(k))
-                    .child(
-                        col()
-                            .key("chess-filters")
-                            .gap(8.0)
-                            .child(
-                                SegmentedControl::new(
-                                    &["Todos", "Bullet", "Blitz", "Rapid", "Diário"],
-                                    Some(s.import.chess.speed),
-                                )
-                                .label("Filtrar por ritmo")
-                                .width(None)
-                                .on_pick(|s: &mut State, i, _| {
-                                    s.import.chess.speed = i;
-                                    let query = s.import.chess.filter.text.clone();
-                                    s.chess_sync_selection(i, &query);
-                                })
-                                .build(k)
-                                .key("chess-speed"),
-                            )
-                            .child(
-                                TextInput::new(&s.import.chess.filter)
-                                    .label("Filtrar partidas por jogador")
-                                    .placeholder("Filtrar por jogador")
-                                    .height(36.0)
-                                    .width(None)
-                                    .on_edit(|s: &mut State| &mut s.import.chess.filter)
-                                    .on_change(|s: &mut State, _| {
-                                        s.chess_sync_selection(
-                                            s.import.chess.speed,
-                                            &s.import.chess.filter.text.clone(),
-                                        )
-                                    })
-                                    .build(k)
-                                    .key("chess-filter"),
-                            ),
-                    )
-                    .child(
-                        ui::label(
-                            format!(
-                                "{}{} de {} partidas · {}{}",
-                                if s.import.chess.offset > 0 {
-                                    format!("Partidas {}–{} · ", s.import.chess.offset + 1, s.import.chess.offset + s.import.chess.games.len())
-                                } else {
-                                    String::new()
-                                },
-                                visible,
-                                s.import.chess.games.len(),
-                                if selected_visible.is_some() {
-                                    "partida selecionada"
-                                } else if visible > 0 {
-                                    "escolha uma partida"
-                                } else {
-                                    "nenhuma partida visível"
-                                },
-                                if visible > if layout.height < 1000.0 { 3 } else { 4 } {
-                                    " · role a lista para ver mais"
-                                } else {
-                                    ""
-                                }
-                            ),
-                            12.0,
-                            k.c.text_muted,
-                        )
-                        .key("chess-count")
-                        .wrap()
-                        .w_full(),
-                    );
-                if visible > 0 {
-                    block = block.child(
-                        col()
-                            .key("chess-results-scroll")
-                            .h(if layout.height < 1000.0 { 208.0 } else { 280.0 })
-                            .w_full()
-                            .scroll(ScrollSpec {
-                                stick_bottom: false,
-                            })
-                            .child(results),
-                    );
-                } else {
-                    block = block.child(
-                        ui::label(
-                            "Nenhuma partida corresponde aos filtros nos resultados carregados.",
-                            12.0,
-                            k.c.text_muted,
-                        )
-                        .key("chess-filter-empty")
-                        .wrap()
-                        .w_full(),
-                    );
-                }
-                chess_content = chess_content.child(block);
-            }
-            if s.import.chess.cursor.is_some() {
-                chess_content = chess_content.child(row().w_full().key("chess-next-row").child(
-                    ui::secondary_button("chess-next", if s.import.chess.loading {
-                        "Carregando…"
-                    } else if s.import.error.is_some() || s.import.chess.warning.is_some() {
-                        "Tentar novamente"
-                    } else {
-                        "Mais partidas"
-                    }, k)
-                        .disabled(s.import.chess.loading)
-                        .opacity(if s.import.chess.loading { 0.45 } else { 1.0 })
-                        .on_press(State::next_chesscom),
-                ));
-            }
-            chess_content
-        }
-    };
-    let content = col()
-        .w_full()
-        .gap(ui::PAGE_GAP)
-        .child(steps(false, k))
-        .child(ui::page_header(
-            "Importar partida",
-            Some("Escolha uma fonte para começar sua revisão."),
-            None,
-            k,
-        ))
-        .child(ui::section(
-            "Fonte da partida",
-            col()
-                .gap(20.0)
-                .child(sources)
-                .child(ui::rule(k))
-                .child(source_content),
-            k,
-        ));
-    let content = content.child(
-        ui::label("Análise local com Stockfish.", 12.0, k.c.text_muted)
-            .key("import-note")
-            .wrap()
-            .w_full(),
-    );
-    let content = match s.import.source {
-        ImportSource::Paste => content.child(
-            ui::page_actions(
-                None,
-                ui::primary_button("continue", "Continuar", k)
-                    .disabled(s.import.pgn.text.trim().is_empty() || paste_invalid)
-                    .opacity(if s.import.pgn.text.trim().is_empty() || paste_invalid {
-                        0.45
-                    } else {
-                        1.0
-                    })
-                    .on_press(State::prepare),
-            )
-            .key("import-actions"),
         ),
-        ImportSource::ChessCom => match chess_selected_visible {
-            Some(index) => content.child(
-                ui::page_actions(
-                    None,
-                    ui::primary_button("chess-continue", "Continuar", k)
-                        .on_press(move |s: &mut State| s.select_chesscom(index)),
-                )
-                .key("import-actions"),
-            ),
-            None => content,
-        },
-        ImportSource::File => content,
     };
-    ui::page("import-page", content, layout.padding(), 800.0)
+    ui::card(
+        content
+            .child(study::profiles(s, k))
+            .children(study::manual_limits(s, k))
+            .child(col().key("game-action").w_full().child(action.w_full())),
+        k,
+    )
 }
 
-pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
-    let selection = match s.profile() {
-        Profile::Fast => 0,
-        Profile::Deep => 1,
-        Profile::Manual => 2,
-    };
-    let profiles = SegmentedControl::new(&["Rápido", "Profundo", "Manual"], Some(selection))
-        .width(None)
-        .label("Perfil de análise")
-        .on_pick(|s: &mut State, index, _| {
-            s.set_profile(match index {
-                0 => Profile::Fast,
-                1 => Profile::Deep,
-                _ => Profile::Manual,
-            })
+/// A column that scrolls on its own, with room for the focus rings of its content.
+fn scrolling(key: &'static str, content: El, padding: f32) -> El {
+    const RING: f32 = 4.0;
+    col()
+        .key(key)
+        .h_full()
+        .mx(-RING)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
         })
-        .build(k)
-        .key("profile");
-    let description = match s.profile() {
-        Profile::Fast => "Análise automática mais rápida, com menos tempo dedicado às posições.",
-        Profile::Deep => {
-            "Análise automática mais detalhada, que dedica mais tempo às posições críticas."
-        }
-        Profile::Manual => "Escolha o limite por posição e o número de linhas candidatas.",
+        .child(col().w_full().px(RING).py(padding).child(content))
+}
+
+pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
+    let padding = layout.padding();
+    let width = (layout.width - padding * 2.0).min(ui::PANEL_WIDTH);
+    let height = layout.height - engineroom_ui::BAR_HEIGHT;
+    let wide = width >= WIDE;
+    let half = ((width - ui::PANEL_GAP) / 2.0).floor();
+    let input = s.import.study();
+    let chess = &s.import.chess;
+    let selected = chess.selected;
+    let remote = chess.shown_game();
+    // The last choice counts: typing a game unselects the listed one.
+    let game = match (&*input, selected) {
+        (_, Some(index)) => remote.as_deref().map(|game| {
+            let listed = &chess.games[index];
+            Chosen {
+                game,
+                flipped: played_white(listed, &chess.searched_username) == Some(false),
+                caption: format!("{} · {}", listed.result, study::length(game)),
+            }
+        }),
+        (StudyInput::Game(game), None) => Some(Chosen {
+            game,
+            flipped: false,
+            caption: study::summary(game),
+        }),
+        _ => None,
     };
-    let mut settings = col()
-        .gap(20.0)
-        .child(profiles)
-        .child(ui::label(
-            match s.profile() {
-                Profile::Fast => "Uma visão geral, mais rápida",
-                Profile::Deep => "Mais atenção aos momentos críticos",
-                Profile::Manual => "Ajustes para sua análise",
-            },
-            16.0,
-            k.c.text_base,
-        ))
-        .child(ui::label(description, 13.0, k.c.text_muted).wrap().w_full());
-    if s.profile() == Profile::Manual {
-        settings = settings.child(ui::rule(k)).child(
-            SegmentedControl::new(
-                &["Profundidade", "Tempo"],
-                Some(usize::from(s.manual_time())),
-            )
-            .width(None)
-            .label("Limite por posição")
-            .on_pick(|s: &mut State, index, _| s.set_manual_time(index == 1))
-            .build(k)
-            .key("manual-limit"),
-        );
-        if s.manual_time() {
-            settings = settings.child(ui::setting(
-                "Tempo por posição",
-                &format!("{} segundos", s.preferences.search_seconds),
-                ui::integer_slider::<State>(
-                    "manual-time",
-                    "Tempo por posição",
-                    s.preferences.search_seconds,
-                    (1, 30, "segundos"),
-                    |s| (s.preferences.search_seconds as f32 - 1.0) / 29.0,
-                    |s, v| s.preferences.search_seconds = (1.0 + v * 29.0).round() as usize,
-                    k,
-                ),
-                k,
-            ));
-        } else {
-            settings = settings.child(ui::setting(
-                "Profundidade",
-                &format!("{} níveis", s.depth()),
-                ui::integer_slider::<State>(
-                    "depth",
-                    "Profundidade",
-                    s.depth(),
-                    (12, 30, "níveis"),
-                    |s| (s.depth() as f32 - 12.0) / 18.0,
-                    |s, v| s.set_depth((12.0 + v * 18.0).round() as usize),
-                    k,
-                ),
-                k,
-            ));
+    let button = ui::primary_button("start-review", "Analisar partida", k);
+    let action = match (&*input, selected) {
+        (_, Some(index)) => button.on_press(move |s: &mut State| s.analyze_chesscom(index)),
+        (StudyInput::Game(_) | StudyInput::Invalid(_), None) => {
+            button.on_press(State::confirm_study)
         }
-        settings = settings.child(ui::setting(
-            "Linhas candidatas",
-            &s.preferences.lines.to_string(),
-            ui::integer_slider::<State>(
-                "manual-lines",
-                "Linhas candidatas",
-                s.preferences.lines,
-                (1, 5, "linhas"),
-                |s| (s.preferences.lines as f32 - 1.0) / 4.0,
-                |s, v| s.preferences.lines = (1.0 + v * 4.0).round() as usize,
-                k,
-            ),
-            k,
-        ));
+        _ => button.disabled(true).opacity(0.45),
+    };
+    let (panel, room, most) = if wide {
+        (half, height - padding * 2.0, MAX_BOARD)
+    } else {
+        (width, height - padding - FIELD, STACKED_BOARD)
+    };
+    let field = study::field(s, study::Place::Review, panel, k, layers);
+    let list = results(s, panel - ui::CARD_PADDING * 2.0, k, layers);
+    let panel =
+        game_panel(s, game, board_size(s, panel, room, most), None, action, k).key("game-panel");
+    let body = if wide {
+        let half = |column: El| column.w(half + 8.0);
+        let left = col().w_full().gap(ui::PANEL_GAP).child(field).child(list);
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .px(padding)
+            .justify_center()
+            .child(
+                row()
+                    .key("import-page")
+                    .h_full()
+                    .w(width)
+                    .gap(ui::PANEL_GAP)
+                    .child(half(scrolling("review-games", left, padding)))
+                    .child(half(scrolling("review-game", panel, padding))),
+            )
+    } else {
+        let content = col()
+            .w_full()
+            .gap(ui::PANEL_GAP)
+            .child(field)
+            .child(panel)
+            .child(list);
+        ui::page("import-page", content, padding, ui::PANEL_WIDTH)
+    };
+    ui::screen(ui::bar("Revisar", None, k), body)
+}
+
+/// How long ago the listing was read.
+fn ago(seconds: i64) -> String {
+    let count =
+        |n: i64, one: &str, many: &str| format!("há {n} {}", if n == 1 { one } else { many });
+    match seconds {
+        ..60 => "agora".into(),
+        60..3600 => count(seconds / 60, "minuto", "minutos"),
+        3600..86400 => count(seconds / 3600, "hora", "horas"),
+        _ => count(seconds / 86400, "dia", "dias"),
     }
-    ui::page(
-        "configure-page",
-        col()
-            .gap(ui::PAGE_GAP)
-            .child(steps(true, k))
-            .child(ui::page_header(
-                "Prepare sua revisão",
-                Some("Escolha como quer explorar esta partida."),
-                None,
-                k,
-            ))
-            .child(ui::group(
-                col()
-                    .gap(10.0)
+}
+
+/// What the list is, whose games it has and since when.
+fn results_head(s: &State, k: &Kit) -> El {
+    let chess = &s.import.chess;
+    let mut lines = col()
+        .grow(1.0)
+        .w(0.0)
+        .gap(2.0)
+        .child(ui::card_title("Partidas no Chess.com", k));
+    if !chess.listing() {
+        return row().w_full().child(lines);
+    }
+    let state = if chess.refreshing() {
+        Some("atualizando…".to_owned())
+    } else {
+        chess
+            .updated
+            .map(|at| format!("atualizado {}", ago(crate::state::unix_now() - at)))
+    };
+    let about = [Some(chess.searched_username.clone()), state]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+    lines = lines.child(
+        ui::label(about, 13.0, k.c.text_muted)
+            .key("chess-about")
+            .truncate(),
+    );
+    let refresh = (!chess.loading).then(|| {
+        ui::ghost_button("chess-refresh", "Atualizar", ControlSize::Large, k)
+            .help("Busca as partidas mais novas. Exige internet.")
+            .on_press(State::refresh_chesscom)
+    });
+    let forget = ui::icon_feedback(
+        IconButton::new(&icons::CLOSE)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Large)
+            .label("Esquecer usuário")
+            .help("Esquecer usuário e apagar esta lista")
+            .build(k),
+        k,
+    )
+    .key("chess-forget")
+    .on_press(State::forget_chesscom);
+    row()
+        .w_full()
+        .center_y()
+        .gap(4.0)
+        .child(lines)
+        .children(refresh)
+        .child(forget)
+}
+
+/// The games of the searched username, in a panel with `width` for them.
+fn results(s: &State, width: f32, k: &Kit, layers: &mut Vec<El>) -> El {
+    let chess = &s.import.chess;
+    let note = |text: &str| ui::label(text, 13.0, k.c.text_muted).wrap().w_full();
+    let mut content = col()
+        .w_full()
+        .gap(12.0)
+        .child(results_head(s, k).key("chess-head"));
+    if !chess.listing() {
+        content = content.child(note(
+            "Digite seu usuário do Chess.com no campo acima. As partidas ficam guardadas aqui para a próxima vez.",
+        ).key("chess-hint"));
+        let user = s.preferences.chess_username.clone();
+        if !user.is_empty() {
+            content = content.child(
+                row().child(
+                    ui::secondary_button(
+                        "study-suggestion",
+                        &format!("Buscar partidas de {user}"),
+                        k,
+                    )
+                    .help("Busca no Chess.com. Exige internet.")
+                    .on_press(move |s: &mut State| s.search_username(&user)),
+                ),
+            );
+        }
+        return ui::card(content, k).key("source-chesscom");
+    }
+    let games = visible_games(s);
+    if !chess.games.is_empty() {
+        content = content.child(filters(s, width, k, layers));
+    }
+    if let Some(error) = &chess.error {
+        content = content.child(ui::error_callout(error, k).w_full().key("chess-error"));
+    } else if let Some(warning) = &chess.warning {
+        content = content.child(
+            ui::warning_callout(warning, k)
+                .w_full()
+                .key("chess-warning"),
+        );
+    } else if chess.loading && chess.games.is_empty() {
+        content = content.child(
+            note("Buscando partidas no Chess.com…")
+                .role("status")
+                .key("chess-loading"),
+        );
+    } else if chess.games.is_empty() {
+        content = content.child(if chess.cursor.is_some() {
+            note("Nenhuma partida disponível neste período. Busque nos meses anteriores.")
+                .key("chess-older-hint")
+        } else {
+            note(if chess.skipped.is_none() {
+                "Nenhuma partida encontrada. Confira o nome de usuário e tente de novo."
+            } else {
+                "Nenhuma partida encontrada."
+            })
+            .key("chess-empty")
+        });
+    }
+    if !chess.loading
+        && let Some(info) = &chess.skipped
+    {
+        content = content.child(note(info).key("chess-skipped"));
+    }
+    if !chess.games.is_empty() {
+        content = content
+            .child(
+                ui::label(count(s, games.len()), 12.0, k.c.text_muted)
+                    .key("chess-count")
+                    .wrap()
+                    .w_full(),
+            )
+            .child(if games.is_empty() {
+                note("Nenhuma partida corresponde aos filtros nos resultados carregados.")
+                    .key("chess-filter-empty")
+            } else {
+                ui::rows()
+                    .key("chess-results")
+                    .role("radiogroup")
+                    .label("Partidas encontradas")
+                    .children(games.iter().map(|(index, game)| found(s, *index, game, k)))
+            });
+    }
+    let more = chess.cursor.is_some().then(|| {
+        let title = if chess.loading {
+            "Carregando…"
+        } else if chess.error.is_some() || chess.warning.is_some() {
+            "Tentar novamente"
+        } else {
+            "Mais partidas"
+        };
+        ui::secondary_button("chess-next", title, k)
+            .disabled(chess.loading)
+            .opacity(if chess.loading { 0.45 } else { 1.0 })
+            .on_press(State::next_chesscom)
+    });
+    let cancel = chess.loading.then(|| {
+        ui::ghost_button("chess-cancel", "Cancelar", ControlSize::ExtraLarge, k)
+            .on_press(State::cancel_chesscom)
+    });
+    if more.is_some() || cancel.is_some() {
+        content = content.child(
+            row()
+                .key("chess-next-row")
+                .gap(8.0)
+                .children(more)
+                .children(cancel),
+        );
+    }
+    ui::card(content, k).key("source-chesscom")
+}
+
+fn count(s: &State, visible: usize) -> String {
+    let chess = &s.import.chess;
+    let loaded = chess.games.len();
+    let range = if chess.offset > 0 {
+        format!("Partidas {}–{} · ", chess.offset + 1, chess.offset + loaded)
+    } else {
+        String::new()
+    };
+    let noun = if loaded == 1 { "partida" } else { "partidas" };
+    if visible == loaded {
+        format!("{range}{loaded} {noun}")
+    } else {
+        format!("{range}{visible} de {loaded} {noun}")
+    }
+}
+
+/// Panel width from which the filters fit in one line.
+const FILTER_LINE: f32 = 480.0;
+
+fn filters(s: &State, width: f32, k: &Kit, layers: &mut Vec<El>) -> El {
+    let chess = &s.import.chess;
+    let line = width >= FILTER_LINE;
+    let menu = if line {
+        148.0
+    } else {
+        ((width - 8.0) / 2.0).floor()
+    };
+    let speed = Select::new("chess-speed", &SPEEDS)
+        .label("Filtrar por ritmo")
+        .width(menu)
+        .current(Some(SPEEDS[chess.speed.min(4)]))
+        .open(chess.speed_open)
+        .on_toggle(|s: &mut State| s.import.chess.speed_open = !s.import.chess.speed_open)
+        .on_close(|s: &mut State| s.import.chess.speed_open = false)
+        .on_choose(|s: &mut State, name, _| {
+            let chess = &mut s.import.chess;
+            chess.speed_open = false;
+            chess.speed = SPEEDS
+                .iter()
+                .position(|speed| *speed == name)
+                .unwrap_or_default();
+            chess.sync_selection();
+        })
+        .build(k, layers);
+    let current = OUTCOMES
+        .iter()
+        .find(|(_, outcome)| *outcome == chess.outcome)
+        .map(|(name, _)| *name);
+    let ended = Select::new("chess-outcome", &OUTCOMES.map(|(name, _)| name))
+        .label("Filtrar por resultado")
+        .width(menu)
+        .current(current)
+        .open(chess.outcome_open)
+        .on_toggle(|s: &mut State| s.import.chess.outcome_open = !s.import.chess.outcome_open)
+        .on_close(|s: &mut State| s.import.chess.outcome_open = false)
+        .on_choose(|s: &mut State, name, _| {
+            let chess = &mut s.import.chess;
+            chess.outcome_open = false;
+            chess.outcome = OUTCOMES
+                .iter()
+                .find(|(shown, _)| *shown == name)
+                .and_then(|(_, outcome)| *outcome);
+            chess.sync_selection();
+        })
+        .build(k, layers);
+    let name = col().key("chess-filter-name").child(
+        TextInput::new(&chess.filter)
+            .label("Filtrar partidas por jogador")
+            .placeholder("Filtrar por jogador")
+            .height(32.0)
+            .width(None)
+            .on_edit(|s: &mut State| &mut s.import.chess.filter)
+            .on_change(|s: &mut State, _| s.import.chess.sync_selection())
+            .build(&ui::field_kit(k))
+            .key("chess-filter"),
+    );
+    row()
+        .key("chess-filters")
+        .w_full()
+        .flex_wrap()
+        .center_y()
+        .gap(8.0)
+        .child(if line {
+            name.grow(1.0).w(0.0)
+        } else {
+            name.w_full()
+        })
+        .child(speed)
+        .child(ended)
+}
+
+/// Color of a result, always beside its name.
+fn result_color(outcome: Option<Outcome>, k: &Kit) -> Color {
+    match outcome {
+        Some(Outcome::Won) => k.c.success.fg,
+        Some(Outcome::Lost) => k.c.danger.fg,
+        Some(Outcome::Drawn) | None => k.c.text_muted,
+    }
+}
+
+/// One game of the results, seen from the searched player's side.
+fn found(s: &State, index: usize, game: &RemoteGame, k: &Kit) -> El {
+    let user = &s.import.chess.searched_username;
+    let side = played_white(game, user);
+    let outcome = outcome(game, user);
+    let (title, rating) = match side {
+        Some(white) => {
+            let rival = if white { &game.black } else { &game.white };
+            (rival.username.clone(), rival.rating)
+        }
+        None => (
+            format!("{} × {}", game.white.username, game.black.username),
+            None,
+        ),
+    };
+    let ended = match outcome {
+        Some(Outcome::Won) => "Vitória",
+        Some(Outcome::Lost) => "Derrota",
+        Some(Outcome::Drawn) => "Empate",
+        None => &game.result,
+    };
+    let color = match side {
+        Some(true) => "de brancas",
+        Some(false) => "de pretas",
+        None => "",
+    };
+    let speed = SPEED_CLASSES
+        .iter()
+        .position(|class| game.time_class.as_deref() == Some(*class))
+        .map_or("Outro ritmo", |index| SPEEDS[index]);
+    let date = game
+        .pgn
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("[UTCDate \"")
+                .or_else(|| line.strip_prefix("[Date \""))
+        })
+        .and_then(|line| line.strip_suffix("\"]"))
+        .map_or_else(String::new, game_date);
+    let selected = s.import.chess.selected == Some(index);
+    let detail = [ended, color, speed, &date]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let title = match side {
+        Some(_) => format!("contra {title}"),
+        None => title,
+    };
+    let rating = rating.map(|rating| rating.to_string());
+    let cell = |text: &str, width: f32, color: Color| {
+        row()
+            .w(width)
+            .center_y()
+            .child(ui::label(text, 13.0, color).truncate())
+    };
+    let muted = k.c.text_muted;
+    ui::line(
+        row()
+            .center_y()
+            .gap(12.0)
+            .child(
+                row()
+                    .key("players")
+                    .grow(1.0)
+                    .w(0.0)
+                    .center_y()
+                    .gap(6.0)
                     .child(
                         ui::label(
-                            format!("{} × {}", s.game().white, s.game().black),
-                            18.0,
+                            title.strip_prefix("contra ").unwrap_or(&title),
+                            14.0,
                             k.c.text_base,
                         )
-                        .wrap()
-                        .w_full(),
+                        .truncate()
+                        .min_w(0.0),
                     )
-                    .child(
-                        ui::label(
-                            format!(
-                                "{}  ·  {} meios-lances",
-                                s.game().event,
-                                s.game().moves.len()
-                            ),
-                            12.0,
-                            k.c.text_muted,
-                        )
-                        .wrap()
-                        .w_full(),
-                    ),
-                k,
-            ))
-            .child(ui::section("Perfil de análise", settings, k))
-            .child(
-                ui::label(
-                    "Escolha o perfil para analisar a partida localmente com Stockfish.",
-                    12.0,
-                    k.c.text_muted,
-                )
-                .wrap()
-                .w_full(),
+                    .children(rating.map(|rating| ui::label(rating, 13.0, muted).key("rating"))),
             )
-            .child(ui::page_actions(
-                Some(
-                    ui::button_icon("import-back", "Voltar", &super::icons::LEFT, k)
-                        .on_press(|s: &mut State| s.navigate(Page::Home)),
-                ),
-                ui::primary_button("start-review", "Iniciar análise", k)
-                    .on_press(|s: &mut State| s.start_review()),
-            )),
-        layout.padding(),
-        800.0,
+            .child(cell(ended, 48.0, result_color(outcome, k)).key("outcome"))
+            .child(cell(speed, 48.0, muted).key("speed"))
+            .child(cell(&date, 72.0, muted).key("date")),
+        selected,
+        k,
     )
+    .key(format!("chess-game-{}", s.import.chess.offset + index))
+    .focusable(true)
+    .on_key(move |s: &mut State, event, _| {
+        if event.key != rune::Key::Enter {
+            return false;
+        }
+        if s.import.chess.selected == Some(index) {
+            s.analyze_chesscom(index);
+        } else {
+            s.import.chess.select(index);
+        }
+        true
+    })
+    .role("radio")
+    .checked(selected)
+    .label(format!("{title} · {detail}"))
+    .help(format!("{title} · {detail}. Clique duplo analisa."))
+    .hover_fill(k.c.layer_01)
+    .on_press(move |s: &mut State| s.press_chesscom(index))
+}
+
+/// `2026.11.08`, as PGN writes it, as `08/11/2026`.
+fn game_date(stored: &str) -> String {
+    let parts: Vec<_> = stored.split('.').collect();
+    match parts[..] {
+        [year, month, day] if !stored.contains('?') => format!("{day}/{month}/{year}"),
+        _ => String::new(),
+    }
+}
+
+/// The review page once a finished match chose the game.
+pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
+    let padding = layout.padding();
+    let width = (layout.width - padding * 2.0).min((ui::PANEL_WIDTH - ui::PANEL_GAP) / 2.0);
+    // The row naming the page's game sits over the board.
+    let room = layout.height - engineroom_ui::BAR_HEIGHT - padding * 2.0 - 48.0;
+    let back = ui::escape_button("Trocar partida")
+        .variant(rune_kit::ButtonVariant::Ghost)
+        .control_size(ControlSize::Large)
+        .build(k)
+        .key("import-back")
+        .on_press(|s: &mut State| s.navigate(Page::Home));
+    let action = ui::primary_button("start-review", "Analisar partida", k)
+        .on_press(|s: &mut State| s.start_review());
+    let panel = game_panel(
+        s,
+        Some(Chosen {
+            game: s.game(),
+            flipped: s.flipped(),
+            caption: study::summary(s.game()),
+        }),
+        board_size(s, width, room, MAX_BOARD),
+        Some(back),
+        action,
+        k,
+    );
+    ui::screen(
+        ui::bar("Revisar", None, k),
+        ui::page("configure-page", panel, padding, width),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ago, game_date};
+
+    #[test]
+    fn pgn_dates_read_in_local_order() {
+        assert_eq!(game_date("2026.11.08"), "08/11/2026");
+        assert_eq!(game_date("2026.??.??"), "");
+        assert_eq!(game_date("ontem"), "");
+    }
+
+    #[test]
+    fn the_age_of_a_listing_uses_the_largest_unit() {
+        assert_eq!(ago(-5), "agora", "a clock set back");
+        assert_eq!(ago(60), "há 1 minuto");
+        assert_eq!(ago(7300), "há 2 horas");
+        assert_eq!(ago(86_400), "há 1 dia");
+        assert_eq!(ago(864_000), "há 10 dias");
+    }
 }

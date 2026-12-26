@@ -1,0 +1,63 @@
+namespace uci
+
+priv fn sample(best: bool, lines: [str]) -> u64 {
+    let start = std.perf.now_ns()
+    for i in 0..4096 {
+        let line = lines[i % lines.len()]
+        if best {
+            let .Some(m) = parse_bestmove(line) else { return 0 }
+            m.best.start.black_box()
+            m.best.end.black_box()
+            if m.ponder is .Some(p) {
+                p.start.black_box()
+                p.end.black_box()
+            }
+            m.ponder.is_some().black_box()
+        } else {
+            let .Some(h) = parse_info(line) else { return 0 }
+            h.depth.black_box()
+            h.multipv.black_box()
+            h.pv.is_some().black_box()
+            if h.pv is .Some(p) {
+                p.start.black_box()
+                p.end.black_box()
+            }
+            (h.nodes ?? 0).black_box()
+            (h.time_ms ?? 0).black_box()
+            (h.bound is .Lower).black_box()
+            (h.bound is .Upper).black_box()
+            if h.score is .Some(score) {
+                (score is .Mate(_)).black_box()
+                match score {
+                    .Mate(n) => n.black_box()
+                    .Cp(n) => n.black_box()
+                }
+            }
+        }
+    }
+    std.perf.now_ns() - start
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 { return 1 }
+        let data = std.sys.Fs.read_text(args[0]) ?? ""
+        let moves_data = std.sys.Fs.read_text(args[1]) ?? ""
+        let headers = data.lines()
+        let moves = moves_data.lines()
+        if headers.is_empty() || moves.is_empty() { return 1 }
+        for best in [false, true] {
+            for i in 0..105 {
+                let before = std.perf.heap_allocs()
+                let ns = if best { sample(true, moves) } else { sample(false, headers) }
+                let allocations = std.perf.heap_allocs() - before
+                if ns == 0 { return 1 }
+                if i >= 5 {
+                    std.sys.Stdio.write_out("$ns $allocations\n") catch { std.sys.IoError { .. } => return 1 }
+                }
+            }
+        }
+    }
+    0
+}

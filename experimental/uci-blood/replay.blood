@@ -1,0 +1,48 @@
+namespace uci.replay
+
+priv fn render(line: str) -> str {
+    if uci.parse_bestmove(line) is .Some(m) {
+        let best = line[m.best.start..m.best.end]
+        if m.ponder is .Some(p) {
+            return "bestmove $best ponder ${line[p.start..p.end]}"
+        }
+        return "bestmove $best"
+    }
+    let .Some(h) = uci.parse_info(line) else { return "invalid" }
+    let .Some(score) = h.score else { return "unscored" }
+    if score is .Mate(distance) {
+        if distance < -100000 || distance > 100000 { return "invalid" }
+    }
+    let cp = match score {
+        .Cp(n) => n
+        .Mate(n) => if n > 0 { 100000 - n } else { -100000 - n }
+    }
+    let bound = match h.bound {
+        .Exact => "exact"
+        .Upper => "upperbound"
+        .Lower => "lowerbound"
+    }
+    let nodes = h.nodes ?? 0
+    let time = h.time_ms ?? 0
+    let result = "$bound ${h.depth} ${h.multipv} $cp $nodes $time"
+    if h.pv is .Some(p) {
+        result.push(" ")
+        result.push(line[p.start..p.end])
+    }
+    result
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 1 }
+        let data = std.sys.Fs.read_text(args[0]) ?? ""
+        if data.is_empty() { return 1 }
+        for line in data.lines() {
+            if !line.is_empty() {
+                std.sys.Stdio.write_out("${render(line)}\n") catch { std.sys.IoError { .. } => return 1 }
+            }
+        }
+    }
+    0
+}

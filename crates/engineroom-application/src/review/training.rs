@@ -112,6 +112,9 @@ const MIN_IMPROVEMENT_WIN_PCT: f64 = 5.0;
 /// an unrecognized filter selects nothing. Positions are deduplicated by board,
 /// side to move, castling rights and any en-passant square that changes the
 /// legal moves, ignoring clocks and irrelevant en-passant fields.
+/// The most lessons a review offers for one player.
+pub const MAX_LESSONS: usize = 5;
+
 #[must_use]
 pub fn select(
     result: &ReviewResult,

@@ -1,4 +1,5 @@
-//! Native playback of the same move sounds used by the web interface.
+//! Native playback of the same move sounds used by the web interface, plus
+//! short puzzle cues synthesized in code (no extra assets to ship or license).
 //!
 //! One worker thread owns the output device and the decoded clips for the
 //! whole session. The UI thread only enqueues requests with `try_send`, so a
@@ -15,12 +16,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rodio::{CpalError, CpalErrorKind, Source, buffer::SamplesBuffer};
+use std::{f64::consts::TAU, num::NonZero};
+
+use rodio::{CpalError, CpalErrorKind, Sample, Source, buffer::SamplesBuffer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sound {
     Move,
     Capture,
+    /// A puzzle move matched the solution and the line continues.
+    Correct,
+    /// A puzzle move did not match the solution.
+    Wrong,
+    /// The last move of a puzzle was found.
+    Solved,
+    /// A hint was revealed.
+    Hint,
 }
 
 /// Selects the destination mainline move when navigation advances.
@@ -168,10 +179,14 @@ fn serve<B: Backend>(
     }
 }
 
-/// Embedded clips decoded once, so each sound is a cheap buffer clone.
+/// Embedded and synthesized clips built once, so each sound is a cheap buffer clone.
 struct Clips {
     move_: SamplesBuffer,
     capture: SamplesBuffer,
+    correct: SamplesBuffer,
+    wrong: SamplesBuffer,
+    solved: SamplesBuffer,
+    hint: SamplesBuffer,
 }
 
 impl Clips {
@@ -184,13 +199,160 @@ impl Clips {
         Some(Self {
             move_: clip(include_bytes!("../../../assets/sounds/Move.mp3"))?,
             capture: clip(include_bytes!("../../../assets/sounds/Capture.mp3"))?,
+            correct: synth::render(&synth::CORRECT),
+            wrong: synth::render(&synth::WRONG),
+            solved: synth::render(&synth::SOLVED),
+            hint: synth::render(&synth::HINT),
         })
     }
     fn get(&self, sound: Sound) -> &SamplesBuffer {
         match sound {
             Sound::Move => &self.move_,
             Sound::Capture => &self.capture,
+            Sound::Correct => &self.correct,
+            Sound::Wrong => &self.wrong,
+            Sound::Solved => &self.solved,
+            Sound::Hint => &self.hint,
         }
+    }
+}
+
+/// Small additive synthesizer for the puzzle cues.
+///
+/// Each cue is a few struck tones: a sine fundamental plus a couple of
+/// partials that fade faster, so they sound like soft wood or glass rather
+/// than a beep. Every note has a short attack and ends at silence, so cues
+/// never click, and the mix is normalized to a peak a little below the
+/// recorded move clips so the board stays the loudest thing.
+mod synth {
+    use super::*;
+
+    pub(super) const RATE: u32 = 44_100;
+    /// Peak of every cue before the preference volume is applied.
+    pub(super) const PEAK: f64 = 0.42;
+    const ATTACK: f64 = 0.004;
+    const RELEASE: f64 = 0.012;
+
+    /// Partials as (frequency ratio, relative amplitude, decay multiplier).
+    type Timbre = &'static [(f64, f64, f64)];
+    /// Mellow marimba-like bar: strong fundamental, a quick fourth partial.
+    const WOOD: Timbre = &[(1.0, 1.0, 1.0), (3.98, 0.22, 3.5), (9.1, 0.05, 6.0)];
+    /// Soft glass/bell: slightly inharmonic partials that shimmer briefly.
+    const GLASS: Timbre = &[(1.0, 1.0, 1.0), (2.76, 0.28, 2.2), (5.4, 0.08, 3.5)];
+    /// Muted, felt-like tone with almost no overtones.
+    const FELT: Timbre = &[(1.0, 1.0, 1.0), (2.0, 0.12, 2.5)];
+
+    pub(super) struct Note {
+        /// Onset in seconds from the start of the cue.
+        start: f64,
+        freq: f64,
+        /// Total length in seconds, including the release.
+        len: f64,
+        /// Exponential decay rate of the fundamental, per second.
+        decay: f64,
+        amp: f64,
+        /// Pitch bend in semitones over the note (negative droops).
+        bend: f64,
+        timbre: Timbre,
+    }
+
+    const fn note(start: f64, freq: f64, len: f64, decay: f64, amp: f64, timbre: Timbre) -> Note {
+        Note {
+            start,
+            freq,
+            len,
+            decay,
+            amp,
+            bend: 0.0,
+            timbre,
+        }
+    }
+
+    // Pitches (Hz), equal temperament around A4 = 440.
+    const A4: f64 = 440.0;
+    const CS5: f64 = 554.37;
+    const E5: f64 = 659.26;
+    const A5: f64 = 880.0;
+    const E6: f64 = 1318.51;
+    const B3: f64 = 246.94;
+    const G3: f64 = 196.00;
+
+    /// Rising perfect fourth on wood: quick, affirming, never celebratory.
+    pub(super) const CORRECT: [Note; 2] = [
+        note(0.0, E5, 0.16, 18.0, 0.75, WOOD),
+        note(0.07, A5, 0.26, 12.0, 1.0, WOOD),
+    ];
+
+    /// Two low muted taps falling a major third, with a slight droop:
+    /// clearly "not that", without a buzzer's sting.
+    pub(super) const WRONG: [Note; 2] = [
+        Note {
+            bend: -0.4,
+            ..note(0.0, B3, 0.14, 20.0, 1.0, FELT)
+        },
+        Note {
+            bend: -0.8,
+            ..note(0.09, G3, 0.24, 13.0, 0.9, FELT)
+        },
+    ];
+
+    /// Rising A major arpeggio settling on a glass octave that rings out.
+    pub(super) const SOLVED: [Note; 5] = [
+        note(0.0, A4, 0.22, 10.0, 0.55, WOOD),
+        note(0.075, CS5, 0.22, 10.0, 0.6, WOOD),
+        note(0.15, E5, 0.24, 9.0, 0.7, WOOD),
+        note(0.225, A5, 0.75, 4.2, 1.0, GLASS),
+        note(0.235, E6, 0.65, 5.5, 0.32, GLASS),
+    ];
+
+    /// A single quiet glint with a soft echo a fourth below: "look here".
+    pub(super) const HINT: [Note; 2] = [
+        note(0.0, E6, 0.32, 9.0, 1.0, GLASS),
+        note(0.045, A5, 0.26, 11.0, 0.35, GLASS),
+    ];
+
+    /// Mono samples of a cue, peak-normalized to [`PEAK`].
+    pub(super) fn samples(notes: &[Note]) -> Vec<f64> {
+        let rate = f64::from(RATE);
+        let end = notes.iter().map(|n| n.start + n.len).fold(0.0, f64::max);
+        let mut out = vec![0.0; (end * rate).ceil() as usize + 1];
+        for n in notes {
+            let first = (n.start * rate).round() as usize;
+            let count = (n.len * rate).round() as usize;
+            let mut phase = vec![0.0_f64; n.timbre.len()];
+            for i in 0..count {
+                let t = i as f64 / rate;
+                let progress = t / n.len;
+                let freq = n.freq * 2f64.powf(n.bend * progress / 12.0);
+                let envelope = (t / ATTACK).min(1.0) * ((n.len - t) / RELEASE).clamp(0.0, 1.0);
+                let mut value = 0.0;
+                for (k, &(ratio, amp, decay)) in n.timbre.iter().enumerate() {
+                    let f = freq * ratio;
+                    // Partials above Nyquist would alias into harsh tones.
+                    if f < rate / 2.2 {
+                        value += amp * (-n.decay * decay * t).exp() * phase[k].sin();
+                    }
+                    phase[k] = (phase[k] + TAU * f / rate) % TAU;
+                }
+                if let Some(slot) = out.get_mut(first + i) {
+                    *slot += n.amp * envelope * value;
+                }
+            }
+        }
+        let peak = out.iter().fold(0.0_f64, |m, s| m.max(s.abs()));
+        if peak > 0.0 {
+            out.iter_mut().for_each(|s| *s *= PEAK / peak);
+        }
+        out
+    }
+
+    pub(super) fn render(notes: &[Note]) -> SamplesBuffer {
+        let data: Vec<Sample> = samples(notes).into_iter().map(|s| s as Sample).collect();
+        SamplesBuffer::new(
+            NonZero::<u16>::MIN,
+            NonZero::new(RATE).expect("non-zero rate"),
+            data,
+        )
     }
 }
 
@@ -319,11 +481,68 @@ mod tests {
     #[test]
     fn embedded_clips_decode_once_into_reusable_buffers() {
         let clips = Clips::decode().expect("embedded sounds decode");
-        for sound in [Sound::Move, Sound::Capture] {
+        for sound in [
+            Sound::Move,
+            Sound::Capture,
+            Sound::Correct,
+            Sound::Wrong,
+            Sound::Solved,
+            Sound::Hint,
+        ] {
             let clip = clips.get(sound);
             assert!(clip.clone().count() > 0, "{sound:?} has samples");
             assert_eq!(clip.clone().count(), clip.clone().count());
         }
+    }
+
+    #[test]
+    fn puzzle_cues_are_short_clickless_and_quieter_than_the_peak() {
+        let cues: [(&[synth::Note], f64); 4] = [
+            (&synth::CORRECT, 0.35),
+            (&synth::WRONG, 0.4),
+            (&synth::SOLVED, 1.1),
+            (&synth::HINT, 0.4),
+        ];
+        for (notes, max_len) in cues {
+            let samples = synth::samples(notes);
+            let len = samples.len() as f64 / f64::from(synth::RATE);
+            assert!(len > 0.1 && len <= max_len, "cue lasts {len}s");
+            let peak = samples.iter().fold(0.0_f64, |m, s| m.max(s.abs()));
+            assert!((peak - synth::PEAK).abs() < 1e-9, "normalized peak {peak}");
+            // Starts and ends at silence, so playback never clicks.
+            assert!(samples[0].abs() < 1e-3);
+            assert!(samples.last().unwrap().abs() < 1e-3);
+            // No sample-to-sample jump large enough to be heard as a click.
+            let jump = samples
+                .windows(2)
+                .fold(0.0_f64, |m, w| m.max((w[1] - w[0]).abs()));
+            assert!(jump < 0.2, "largest step {jump}");
+        }
+    }
+
+    #[test]
+    fn puzzle_cues_are_distinct_and_match_their_mood() {
+        // Energy-weighted mean of the zero-crossing rate approximates pitch.
+        fn brightness(notes: &[synth::Note]) -> f64 {
+            let s = synth::samples(notes);
+            let crossings = s
+                .windows(2)
+                .filter(|w| w[0].signum() != w[1].signum())
+                .count();
+            crossings as f64 / s.len() as f64
+        }
+        let (wrong, correct, hint) = (
+            brightness(&synth::WRONG),
+            brightness(&synth::CORRECT),
+            brightness(&synth::HINT),
+        );
+        assert!(wrong < correct, "a miss sounds lower than a hit");
+        assert!(correct < hint, "a hint is a light, high glint");
+        let len = |n: &[synth::Note]| synth::samples(n).len();
+        assert!(
+            len(&synth::SOLVED) > len(&synth::CORRECT),
+            "solving rings longer"
+        );
     }
 
     #[derive(Default)]

@@ -8,11 +8,15 @@ pub struct SessionSidebar {
     /// Folder membership lives on each session; moves and closes prune this list.
     pub order: Vec<SessionKey>,
     pub(crate) order_dirty: bool,
+    /// The session shown last, offered first on the start page.
+    pub(crate) last_visited: Option<SessionKey>,
     pub(crate) presentation_revision: u64,
     pub drag: Option<SessionDrag>,
     /// Secondary-press target for the sidebar's context menu: session key and anchor point.
     pub menu: Option<(SessionKey, PointerPress)>,
     pub folder_menu: Option<(String, PointerPress)>,
+    /// Anchor of the sidebar's own menu, opened away from any session.
+    pub list_menu: Option<PointerPress>,
     pub folder_editor: Option<FolderEditor>,
     pub folder_name: TextEdit,
 }
@@ -22,10 +26,12 @@ impl Default for SessionSidebar {
         Self {
             order: Vec::new(),
             order_dirty: false,
+            last_visited: None,
             presentation_revision: 0,
             drag: None,
             menu: None,
             folder_menu: None,
+            list_menu: None,
             folder_editor: None,
             folder_name: TextEdit::new(""),
         }
@@ -48,6 +54,7 @@ impl SessionSidebar {
         self.menu = None;
         self.folder_editor = None;
         self.folder_menu = None;
+        self.list_menu = None;
     }
     /// Ends a drag of `key`, if one is in progress.
     pub(crate) fn cancel_drag_of(&mut self, key: SessionKey) {

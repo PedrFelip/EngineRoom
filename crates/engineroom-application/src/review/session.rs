@@ -3,15 +3,17 @@ use super::{
     engine::EngineFactory,
     pipeline::Pipeline,
     repository::Repository,
-    types::{Envelope, ReviewConfig},
+    types::{Envelope, Event, ReviewConfig},
     types::{LiveRequest, LiveSettings, Result, ReviewError, ReviewErrorCode},
 };
 use std::{
     collections::HashMap,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    task::Poll,
 };
 use tokio::sync::watch;
 
@@ -120,7 +122,12 @@ impl ReviewSessions {
         let resources = self.resources;
         let scheduler = self.scheduler;
         tokio::spawn(async move {
-            task::run_session(
+            let mut sequence = 0;
+            let mut tracked = |envelope: Envelope| {
+                sequence = envelope.sequence;
+                publish(envelope)
+            };
+            let panicked = panics(task::run_session(
                 &id,
                 &config,
                 &session,
@@ -128,10 +135,27 @@ impl ReviewSessions {
                 pipeline,
                 resources,
                 scheduler,
-                &mut publish,
-            )
+                &mut tracked,
+            ))
             .await;
             remove(&sessions, &id, &session);
+            // Without a terminal event the host would show a dead session as
+            // still running. A session being closed needs no error.
+            if panicked && !*session.close.borrow() {
+                publish(Envelope {
+                    session_id: id,
+                    sequence: sequence + 1,
+                    request_id: None,
+                    event: Event::Error {
+                        error: ReviewError::new(
+                            ReviewErrorCode::Session,
+                            "session.task",
+                            "A análise foi interrompida por uma falha interna.",
+                        ),
+                        fen: None,
+                    },
+                });
+            }
         });
         Ok(())
     }
@@ -282,6 +306,19 @@ impl ReviewSessions {
             session.close().await;
         }
     }
+}
+/// Runs `future` to completion and reports whether it panicked. The future is
+/// dropped before returning, so its engine lease and channels are released.
+async fn panics(future: impl Future<Output = ()>) -> bool {
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|cx| {
+        // The session state is discarded after a panic, never reused.
+        match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+            Ok(poll) => poll.map(|()| false),
+            Err(_) => Poll::Ready(true),
+        }
+    })
+    .await
 }
 fn remove(sessions: &Arc<Mutex<HashMap<String, Arc<Session>>>>, id: &str, s: &Arc<Session>) {
     if let Ok(mut sessions) = sessions.lock()

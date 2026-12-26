@@ -1,6 +1,8 @@
 use super::SqliteRepository;
 use engineroom_application::{
-    db::history::{GameCursor, GameHistory, GamePage, StorageManagement, StorageStats},
+    db::history::{
+        GameCursor, GameFilter, GameHistory, GamePage, GamePreview, StorageManagement, StorageStats,
+    },
     review::{
         engine::Task,
         types::{Result, ReviewConfig},
@@ -8,12 +10,21 @@ use engineroom_application::{
 };
 
 impl GameHistory for SqliteRepository {
-    fn list_games(&self, limit: usize, cursor: Option<GameCursor>) -> Task<'_, Result<GamePage>> {
-        Box::pin(self.list_games(limit, cursor))
+    fn list_games(
+        &self,
+        limit: usize,
+        cursor: Option<GameCursor>,
+        filter: GameFilter,
+    ) -> Task<'_, Result<GamePage>> {
+        Box::pin(self.list_games(limit, cursor, filter))
     }
 
     fn review_config(&self, id: i64) -> Task<'_, Result<Option<ReviewConfig>>> {
         Box::pin(self.review_config(id))
+    }
+
+    fn game_previews(&self, ids: Vec<i64>) -> Task<'_, Result<Vec<GamePreview>>> {
+        Box::pin(self.game_previews(ids))
     }
 
     fn delete_game(&self, id: i64) -> Task<'_, Result<()>> {

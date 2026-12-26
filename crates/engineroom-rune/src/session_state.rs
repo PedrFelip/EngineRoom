@@ -10,6 +10,7 @@ use std::sync::mpsc;
 
 impl State {
     pub fn setup_startup(&mut self, wake: rune::Waker) {
+        self.page = Page::Start;
         self.startup.wake = Some(wake.clone());
         self.start_backend();
         match crate::desktop_paths::data_dir() {
@@ -64,9 +65,9 @@ impl State {
         Globals {
             active_review: self.workspace.active,
             active_play: self.play.active,
-            page: self.page,
-            previous_page: self.previous_page,
-            section: self.section,
+            page: self.page.persisted(),
+            previous_page: self.previous_page.persisted(),
+            section: self.section.persisted(),
             import_source: self.import.source,
             profile: self.profile(),
             depth: self.depth(),
@@ -81,21 +82,24 @@ impl State {
             },
             play_rating: self.play.rating,
             play_side: self.play.side,
+            last_session: self.sessions.last_visited,
             presentation: Some(self.preferences.sessions.clone()),
         }
     }
     pub(crate) fn restore_workspace(&mut self, restored: Restored) {
         let Restored {
-            document: d,
+            globals,
+            session_order,
+            pgn,
             reviews,
             plays,
             draft,
         } = restored;
         self.workspace.reviews = Entries::restored(reviews);
         self.play.sessions = Entries::restored(plays);
-        self.sessions.order = d.session_order;
+        self.sessions.order = session_order;
         self.normalize_session_order();
-        if let Some(presentation) = d.globals.presentation {
+        if let Some(presentation) = globals.presentation {
             self.preferences.sessions = presentation;
         }
         self.workspace.next_key = self
@@ -109,40 +113,50 @@ impl State {
         self.workspace.active = None;
         self.play.active = None;
         self.page = Page::Home;
-        if let Some(key) = d.globals.active_play {
+        if let Some(key) = globals.active_play {
             self.activate_play(key);
         }
-        if let Some(key) = d.globals.active_review {
+        if let Some(key) = globals.active_review {
             self.activate_review(key);
         }
-        self.import.pgn.replace_text(d.pgn);
+        self.import.pgn.replace_text(pgn);
         self.history
             .filter
-            .replace_text(d.globals.draft_fields.history_filter);
+            .replace_text(globals.draft_fields.history_filter);
         self.import
             .chess
             .username
-            .replace_text(d.globals.draft_fields.chess_username);
+            .replace_text(globals.draft_fields.chess_username);
         self.import
             .chess
             .filter
-            .replace_text(d.globals.draft_fields.chess_filter);
-        self.import.chess.speed = d.globals.draft_fields.chess_speed.min(4);
-        self.play.rating = d
-            .globals
+            .replace_text(globals.draft_fields.chess_filter);
+        self.import.chess.speed = globals.draft_fields.chess_speed.min(4);
+        // An earlier version left the searched username in the study field.
+        if globals.import_source == super::ImportSource::ChessCom
+            && self
+                .import
+                .pgn
+                .text
+                .trim()
+                .eq_ignore_ascii_case(self.import.chess.username.text.trim())
+        {
+            self.import.pgn.replace_text("");
+        }
+        self.play.rating = globals
             .play_rating
             .clamp(crate::play::MIN_ELO, crate::play::MAX_ELO);
-        self.play.side = d.globals.play_side;
-        self.import.source = d.globals.import_source;
-        self.workspace.default_profile = d.globals.profile;
-        self.workspace.default_depth = d.globals.depth.clamp(1, 128);
-        self.workspace.default_manual_time = d.globals.manual_time;
-        self.sidebar.set_open(d.globals.sidebar.0);
-        self.sidebar.set_width(d.globals.sidebar.1);
-        self.review_sidebar.set_open(d.globals.inspector.0);
-        self.review_sidebar.set_width(d.globals.inspector.1);
-        self.section = d.globals.section;
-        self.previous_page = d.globals.previous_page;
+        self.play.side = globals.play_side;
+        self.import.source = globals.import_source;
+        self.workspace.default_profile = globals.profile;
+        self.workspace.default_depth = globals.depth.clamp(1, 128);
+        self.workspace.default_manual_time = globals.manual_time;
+        self.sidebar.set_open(globals.sidebar.0);
+        self.sidebar.set_width(globals.sidebar.1);
+        self.review_sidebar.set_open(globals.inspector.0);
+        self.review_sidebar.set_width(globals.inspector.1);
+        self.section = globals.section;
+        self.previous_page = globals.previous_page;
         if let Some(game) = draft {
             let flipped = self.workspace.draft.board.flipped;
             self.workspace.draft = crate::state::ReviewData::draft(game, flipped);
@@ -150,10 +164,16 @@ impl State {
         if self.previous_page == Page::Review && self.workspace.active.is_none() {
             self.previous_page = Page::Home;
         }
-        self.page = match d.globals.page {
+        self.page = match globals.page {
             Page::Review if self.workspace.active.is_none() => Page::Home,
             page => page,
         };
+        // Selecting the restored sessions above counted as visits.
+        self.sessions.last_visited = globals.last_session.or(match self.page {
+            Page::Review => self.workspace.active.map(SessionKey::Review),
+            Page::Play => self.play.active.map(SessionKey::Play),
+            _ => None,
+        });
         if self.page != Page::Review && self.page != Page::Play {
             // The draft was just replaced above (or is empty); review
             // selections stay in their entries for when Review reopens.
@@ -177,9 +197,10 @@ impl State {
                     match initial {
                         Ok(restored) => {
                             if let Some(restored) = restored {
-                                let has_presentation =
-                                    restored.document.globals.presentation.is_some();
+                                let has_presentation = restored.globals.presentation.is_some();
                                 self.restore_workspace(*restored);
+                                // The app always opens on the start page.
+                                self.navigate(Page::Start);
                                 self.startup.submitted =
                                     has_presentation.then(|| self.workspace_stamp());
                                 self.sessions.order_dirty = false;
@@ -217,8 +238,10 @@ impl State {
         if self.startup.loaded && self.bridge.is_some() && !self.startup.ready_reported {
             self.startup.ready_reported = true;
             self.resume_restored_reviews();
-            if self.page == Page::History {
-                self.refresh_history();
+            match self.page {
+                Page::History => self.refresh_history(),
+                Page::Start => self.refresh_recent(),
+                _ => {}
             }
             if self.page == Page::Settings && self.section == super::SettingsSection::Storage {
                 self.refresh_storage();
@@ -296,9 +319,10 @@ impl State {
             globals: GlobalStamp {
                 active_review: self.workspace.active,
                 active_play: self.play.active,
-                page: self.page,
-                previous_page: self.previous_page,
-                section: self.section,
+                last_session: self.sessions.last_visited,
+                page: self.page.persisted(),
+                previous_page: self.previous_page.persisted(),
+                section: self.section.persisted(),
                 import_source: self.import.source,
                 review: (self.profile(), self.depth(), self.manual_time()),
                 sidebar: (self.sidebar.is_open(), self.sidebar.width().to_bits()),
@@ -373,7 +397,7 @@ impl State {
         for value in [
             self.page as u8,
             self.previous_page as u8,
-            self.section as u8,
+            self.section.persisted() as u8,
             self.import.source as u8,
             self.profile() as u8,
             self.data().review_tab as u8,
@@ -402,7 +426,7 @@ impl State {
             self.workspace.default_profile as u8,
             self.workspace.default_depth,
             self.workspace.default_manual_time,
-            self.data().real_result.is_some(),
+            self.data().result().is_some(),
             self.data().real_progress,
         )
             .hash(&mut hash);
@@ -510,7 +534,7 @@ mod revision_tests {
         let key = review.key;
         review.data.session.open("background".into());
         review.data.real_progress = None;
-        let result = state.workspace.reviews[0].data.real_result.clone().unwrap();
+        let result = state.workspace.reviews[0].data.result().clone().unwrap();
         state.capture_checkpoint(state.workspace_stamp());
         let route = |state: &mut State, sequence, event| {
             assert_eq!(
@@ -634,6 +658,62 @@ mod revision_tests {
         events.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(reopened.poll_startup());
         assert_eq!(reopened.import.pgn.text, "1. d4 *");
+    }
+
+    #[test]
+    fn the_app_opens_on_the_start_page_and_never_writes_its_name() {
+        use crate::{session_store::Store, session_style::SessionKey, state::Page};
+        use std::{
+            sync::{Arc, mpsc},
+            time::Duration,
+        };
+
+        let mut state = crate::fixtures::play_scene(2);
+        state.activate_play(1);
+        state.navigate(Page::Start);
+        state.show_settings(crate::state::SettingsSection::Shortcuts);
+        assert_eq!(state.previous_page, Page::Start);
+        let saved = |state: &State| serde_json::to_value(state.workspace_document()).unwrap();
+        assert_eq!(saved(&state)["previous_page"], "Home");
+        assert_eq!(saved(&state)["section"], "Preferences");
+        state.navigate(Page::Start);
+        let mut document = saved(&state);
+        assert_eq!(document["page"], "Home");
+
+        let open = |document: &serde_json::Value| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("workspace.json");
+            std::fs::write(&path, document.to_string()).unwrap();
+            let (wake, events) = mpsc::channel();
+            let mut state = State::default();
+            state.startup.wake = Some(Arc::new(|| {}));
+            state.startup.store = Some(Store::open(path, move || {
+                let _ = wake.send(());
+            }));
+            events.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(state.poll_startup());
+            assert_eq!(state.startup.error, None);
+            assert_eq!(state.page, Page::Start);
+            assert_eq!(state.play.sessions.len(), 2);
+            assert_eq!(state.workspace.reviews.len(), 1);
+            state.session_to_continue().unwrap()
+        };
+        assert_eq!(open(&document), SessionKey::Play(1));
+
+        // Older workspaces only know the page they were closed on.
+        document.as_object_mut().unwrap().remove("last_session");
+        let review = document["reviews"][0]["key"].as_u64().unwrap();
+        document["active_review"] = review.into();
+        for page in ["Home", "Configure", "Puzzles", "History", "Settings"] {
+            document["page"] = page.into();
+            document["pgn"] = "1. e4 *".into();
+            assert_eq!(open(&document), SessionKey::Play(1), "{page}");
+        }
+        document["page"] = "Review".into();
+        assert_eq!(open(&document), SessionKey::Review(review));
+        document["page"] = "Play".into();
+        document["active_play"] = 2.into();
+        assert_eq!(open(&document), SessionKey::Play(2));
     }
 
     #[test]

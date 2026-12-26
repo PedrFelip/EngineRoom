@@ -1,5 +1,5 @@
 {"events":[
-  {"t":0.1,"type":"tap","key":"review-tabs/segment2"},
+  {"t":0.05,"type":"tap","key":"export-annotated-pgn"},
   {"t":0.25,"type":"tap","key":"export-policy/segment2"},
   {"t":0.4,"type":"tap","key":"export-preview"}
 ]}

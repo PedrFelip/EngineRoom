@@ -6,9 +6,8 @@ use super::*;
 use crate::{
     bridge::Bridge,
     features::training::{
-        AnimationKind, MAX_CHALLENGES, Outcome, Phase, PieceMotion, alternate_count,
-        build_animation, cta_label, eligible_count, eligible_count_for, focus_identity_hint,
-        infer_chesscom_focus, suggested_focus,
+        AnimationKind, MAX_CHALLENGES, Outcome, Phase, PieceMotion, build_animation, cta_label,
+        eligible_count_for, focus_identity_hint, infer_chesscom_focus, suggested_focus,
     },
     fixtures,
 };
@@ -175,7 +174,7 @@ fn clean_moves(result: &mut engineroom_backend::review::types::ReviewResult, sid
 #[test]
 fn gates_incomplete_and_empty_reviews() {
     let mut state = active_state();
-    state.data_mut().real_result = None;
+    state.data_mut().set_result(None);
     state.start_training();
     assert_eq!(state.training.phase, Phase::Gate);
     assert!(
@@ -189,7 +188,7 @@ fn gates_incomplete_and_empty_reviews() {
 
     let mut result = fixtures::result();
     clean_moves(&mut result, None);
-    state.data_mut().real_result = Some(result);
+    state.data_mut().set_result(Some(result));
     state.start_training();
     assert_eq!(state.training.phase, Phase::Gate);
     assert!(
@@ -209,7 +208,7 @@ fn selects_up_to_five_challenges_and_never_touches_review_navigation() {
     let mut state = active_state();
     state.go_to(6);
     state.data_mut().board.flipped = true;
-    state.set_review_tab(ReviewTab::Analysis);
+    state.set_review_tab(ReviewTab::Summary);
     state.explore_candidate();
     let ply = state.ply();
     let tab = state.review_tab();
@@ -303,7 +302,7 @@ fn arbitrary_attempt_is_evaluated_by_forced_live_search() {
     assert!(state.training.feedback.is_some());
     assert!(state.training.request_fen.is_none());
     assert!(
-        !state.data().live_positions.contains_key(&fen),
+        state.data().live_results.is_empty(),
         "a training search never lands in the review's live cache"
     );
 }
@@ -430,7 +429,7 @@ fn silent_engine_times_out_and_ignores_the_late_envelope() {
     state.apply_review_envelope(late);
     assert_eq!(state.training.phase, Phase::Feedback);
     assert_eq!(request_id(&state), after_error);
-    assert!(state.data().live_positions.is_empty());
+    assert!(state.data().live_results.is_empty());
     assert_eq!(state.training.feedback.expect("feedback").message, message);
 }
 
@@ -650,7 +649,7 @@ fn leaving_review_exits_training_cancels_live_and_keeps_navigation() {
     let mut state = active_state();
     with_bridge(&mut state);
     state.go_to(6);
-    state.set_review_tab(ReviewTab::Analysis);
+    state.set_review_tab(ReviewTab::Summary);
     let key = state.workspace.active.expect("review");
     state.start_training();
     let challenge = state.training.challenge().expect("challenge").clone();
@@ -666,7 +665,7 @@ fn leaving_review_exits_training_cancels_live_and_keeps_navigation() {
 
     state.activate_review(key);
     assert_eq!(state.ply(), 6);
-    assert_eq!(state.review_tab(), ReviewTab::Analysis);
+    assert_eq!(state.review_tab(), ReviewTab::Summary);
     assert!(!state.training.is_active(), "training never resumes alone");
 }
 
@@ -737,11 +736,11 @@ fn chesscom_identity_requires_a_unique_case_insensitive_exact_match() {
 fn cta_and_eligible_count_follow_the_same_capped_selector() {
     let mut state = active_state();
     let focus = state.focus();
-    let result = state.data().real_result.clone().expect("fixture result");
+    let result = state.data().result().clone().expect("fixture result");
     assert_eq!(cta_label(&focus), "Treinar lances das brancas");
     assert_eq!(focus_identity_hint(&focus), "");
     assert_eq!(
-        eligible_count(Some(&result), &focus),
+        state.data().training_count(focus.side),
         engineroom_backend::review::training::select(&result, Some("w"), MAX_CHALLENGES).len()
     );
 
@@ -749,31 +748,42 @@ fn cta_and_eligible_count_follow_the_same_capped_selector() {
     let focus = state.focus();
     assert_eq!(cta_label(&focus), "Treinar meus lances");
     assert_eq!(
-        eligible_count(Some(&result), &focus),
+        state.data().training_count(focus.side),
         engineroom_backend::review::training::select(&result, Some("b"), MAX_CHALLENGES).len()
     );
-    assert_eq!(eligible_count(None, &focus), 0);
+    assert_eq!(eligible_count_for(None, focus.side), 0);
     assert_eq!(
         eligible_count_for(Some(&result), FocusSide::Black),
-        eligible_count(Some(&result), &focus)
+        state.data().training_count(focus.side)
     );
-    assert_eq!(alternate_count(None, &focus), 0);
+    assert_eq!(eligible_count_for(None, focus.side.opposite()), 0);
     assert_eq!(focus_identity_hint(&focus), " (jogador escolhido)");
+}
+
+#[test]
+fn training_counts_follow_the_result_and_are_independent_across_reviews() {
+    let mut state = active_state();
+    let original = state.data().result().clone();
+    let side = FocusSide::Black;
+    let count = state.data().training_count(side);
+    assert!(count > 0);
+    let snapshot = state.data().clone();
+    clean_moves(state.data_mut().result_mut().unwrap(), Some("b"));
+    assert_eq!(state.data().training_count(side), 0);
+    assert_eq!(snapshot.training_count(side), count);
+    state.data_mut().set_result(original);
+    assert_eq!(state.data().training_count(side), count);
+    state.data_mut().set_result(None);
+    assert_eq!(state.data().training_count(side), 0);
 }
 
 #[test]
 fn alternate_training_is_offered_only_when_the_other_side_has_challenges() {
     let mut state = active_state();
     state.choose_player(FocusSide::White);
-    clean_moves(
-        state.data_mut().real_result.as_mut().expect("result"),
-        Some("w"),
-    );
-    assert_eq!(
-        eligible_count(state.data().real_result.as_ref(), &state.focus()),
-        0
-    );
-    assert!(alternate_count(state.data().real_result.as_ref(), &state.focus()) > 0);
+    clean_moves(state.data_mut().result_mut().expect("result"), Some("w"));
+    assert_eq!(state.data().training_count(state.focus().side), 0);
+    assert!(state.data().training_count(state.focus().side.opposite()) > 0);
     state.start_training();
     assert_eq!(state.training.phase, Phase::Gate);
     state.start_training_opposite();
@@ -781,10 +791,10 @@ fn alternate_training_is_offered_only_when_the_other_side_has_challenges() {
     assert_eq!(state.training.phase, Phase::Concealed);
 
     state.exit_training();
-    clean_moves(state.data_mut().real_result.as_mut().expect("result"), None);
+    clean_moves(state.data_mut().result_mut().expect("result"), None);
     assert_eq!(
         0,
-        alternate_count(state.data().real_result.as_ref(), &state.focus())
+        state.data().training_count(state.focus().side.opposite())
     );
     state.start_training();
     assert_eq!(state.training.phase, Phase::Gate);
@@ -855,7 +865,7 @@ fn finishing_keeps_per_side_counts_and_opening_a_challenge_jumps_to_review() {
     let mut state = active_state();
     state.go_to(2);
     state.data_mut().board.flipped = true;
-    state.set_review_tab(ReviewTab::Analysis);
+    state.set_review_tab(ReviewTab::Summary);
     state.choose_player(FocusSide::White);
     state.start_training();
     let ply = state.training.challenge().expect("challenge").ply;
@@ -898,7 +908,7 @@ fn entry_animates_opponent_preceding_move_and_settles_on_challenge_board() {
     let animation = state.training.animation.clone().expect("entry animation");
     assert_eq!(animation.kind, AnimationKind::Intro);
     assert!(!animation.motions.is_empty(), "a real piece must glide");
-    let result = state.data().real_result.clone().expect("result");
+    let result = state.data().result().clone().expect("result");
     assert!(same_as_fen(
         &result.positions[challenge.ply - 2].fen,
         &animation.base
@@ -945,7 +955,7 @@ fn first_ply_challenge_has_no_predecessor_and_settles_immediately() {
     result.moves[0].classification = Classification::Erro;
     result.moves[0].win_pct_loss = 12.0;
     let mut state = active_state();
-    state.data_mut().real_result = Some(result);
+    state.data_mut().set_result(Some(result));
     state.start_training();
     let challenge = state.training.challenge().expect("challenge").clone();
     assert_eq!(challenge.ply, 1);
@@ -1203,7 +1213,7 @@ fn real_review(pgn: &str, depth: usize, search_seconds: usize) -> (State, mpsc::
     state.preferences.hash_mb = 16;
     state.preferences.search_seconds = search_seconds;
     state.start_review();
-    pump(&mut state, &wake, |s| s.data().real_result.is_some());
+    pump(&mut state, &wake, |s| s.data().result().is_some());
     (state, wake)
 }
 
@@ -1264,7 +1274,7 @@ fn real_stockfish_training_attempt_feedback_and_stale_rejection() {
     );
 
     // Late results for the same FEN cannot rescore a settled attempt.
-    let base = state.data().real_result.clone().expect("result").positions[0].clone();
+    let base = state.data().result().clone().expect("result").positions[0].clone();
     let active = request_id(&state);
     let mut late = envelope(
         &state,

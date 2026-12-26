@@ -1,8 +1,8 @@
 //! Shared player selector and training entry controls for the review panels.
 use super::ui;
 use crate::{
-    features::training::{alternate_count, cta_label, eligible_count, side_label},
-    state::State,
+    features::training::{cta_label, side_label},
+    state::{ReviewData, State},
 };
 use engineroom_backend::review::types::FocusSide;
 use rune::{El, col};
@@ -10,18 +10,26 @@ use rune_kit::{Kit, SegmentedControl};
 
 /// White/Black selector bound to the shared learning focus.
 ///
-/// The Lances filter, the review-summary card and the training panel all render
-/// this control, so choosing a player updates the same persisted state and the
-/// choice stays in sync across every entry point.
-pub(crate) fn selector(s: &State, k: &Kit, key: &'static str, label: &'static str) -> El {
-    let focus = s.focus();
-    let selected = match focus.side {
+/// The review-summary card and the training panel render this control, so
+/// choosing a player updates the same persisted state in both.
+pub(crate) fn selector(data: &ReviewData, k: &Kit, key: &'static str, label: &'static str) -> El {
+    let white = format!("Brancas · {}", data.game.white);
+    let black = format!("Pretas · {}", data.game.black);
+    side_control(data, k, key, label, [&white, &black])
+}
+
+fn side_control(
+    data: &ReviewData,
+    k: &Kit,
+    key: &'static str,
+    label: &'static str,
+    names: [&str; 2],
+) -> El {
+    let selected = match data.focus.side {
         FocusSide::White => 0,
         FocusSide::Black => 1,
     };
-    let white = format!("Brancas · {}", s.game().white);
-    let black = format!("Pretas · {}", s.game().black);
-    SegmentedControl::new(&[&white, &black], Some(selected))
+    SegmentedControl::new(&names, Some(selected))
         .label(label)
         .width(None)
         .on_pick(|s: &mut State, i, _| {
@@ -35,7 +43,7 @@ pub(crate) fn selector(s: &State, k: &Kit, key: &'static str, label: &'static st
                 s.retrain_side();
             }
         })
-        .build(k)
+        .build(&ui::segmented_kit(k))
         .key(key)
 }
 
@@ -44,14 +52,13 @@ pub(crate) fn selector(s: &State, k: &Kit, key: &'static str, label: &'static st
 /// A zero count never renders a misleading "train (0)" action; the opposite
 /// side is offered only when it has actual eligible challenges.
 pub(crate) fn training_entry(
-    s: &State,
+    data: &ReviewData,
     k: &Kit,
     start_key: &'static str,
     opposite_key: &'static str,
 ) -> El {
-    let result = s.data().real_result.as_ref();
-    let focus = s.focus();
-    let count = eligible_count(result, &focus);
+    let focus = data.focus;
+    let count = data.training_count(focus.side);
     let mut items = col().gap(8.0);
     if count > 0 {
         return items.child(
@@ -60,7 +67,7 @@ pub(crate) fn training_entry(
         );
     }
 
-    let alternate = alternate_count(result, &focus);
+    let alternate = data.training_count(focus.side.opposite());
     let copy = if alternate > 0 {
         format!(
             "Sem lances elegíveis nas {}. Você pode treinar as {} ({alternate}).",

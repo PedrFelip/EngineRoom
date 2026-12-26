@@ -9,8 +9,69 @@ classificações e variações no tabuleiro.
 
 O histórico e o cache de posições ficam no computador. A busca no Chess.com
 exige internet. Use **Mais partidas** para consultar partidas mais antigas.
-A lista mantém até 100 partidas por vez e os filtros se aplicam a esse
-intervalo. Use **Mais recentes** para voltar ao início. A análise da partida é local.
+A lista mantém até 100 partidas por vez, e os filtros de jogador, ritmo e
+resultado se aplicam a esse intervalo. A análise da partida é local.
+
+Em **Revisar**, a última lista de até 50 partidas fica guardada no computador e
+reaparece sem usar a internet; **Atualizar** busca as mais novas e **Esquecer
+usuário** apaga a lista. Clique em uma partida para vê-la no tabuleiro; clique duas
+vezes, ou aperte `Enter` com ela selecionada, para analisar.
+
+## Puzzles
+
+Abra **Puzzles** para treinar com 100 mil exercícios offline da
+[base aberta do Lichess](https://database.lichess.org/#puzzles) (CC0).
+Na primeira abertura, o app prepara a seleção incluída no instalador.
+Ao abrir Puzzles, verifica a versão em segundo plano uma vez por dia,
+após uma consulta bem-sucedida. Se houver mudanças, lê até 32 MiB do
+arquivo compactado para renovar os 100 mil exercícios. Uma falha mantém
+a seleção anterior. Bibliotecas importadas e a base completa só mudam
+por ação do usuário.
+
+A tela inicial mostra seu rating e a curva dos últimos 30 dias, o puzzle diário, os
+acertos da semana, o nível e os temas:
+
+- **Treino adaptativo** (tecla `1` ou `Enter`) começa ou continua de onde parou.
+- **Puzzle diário** (tecla `2`) escolhe um exercício entre 1200 e 1800 por dia
+  local, quando a biblioteca tem essa faixa. Ele fica salvo e não muda se a
+  biblioteca for trocada. Só a primeira tentativa vale rating e XP.
+- **Treinar por tema** oferece garfo, cravada, mates, finais e outros temas que a
+  biblioteca tiver. Vale XP, meta e dias seguidos, mas não muda o rating, porque
+  saber o tema já é uma dica.
+- **Esta semana** mostra os acertos de cada dia e a meta diária: 5, 10, 20 ou 30.
+- **Níveis** vêm do XP total. O primeiro exige 500 XP e cada um pede 250 a mais.
+- **Ver recordes** abre os recordes pessoais e os totais, que são calculados das tentativas já gravadas, inclusive as
+  anteriores a esta versão.
+
+Durante o treino, use `H` para dica, `S` para solução, `N` ou `Enter` para o próximo,
+`R` para rever os lances, `F` para virar o tabuleiro, `A` para o avanço
+automático e `Esc` para cancelar a promoção, limpar a seleção ou voltar ao início
+de Puzzles, um nível por vez. Na promoção, `1` a `4` escolhem dama, torre,
+bispo ou cavalo. Trocar de modalidade preserva o puzzle de cada uma.
+
+A seleção acompanha o rating de puzzles e evita os últimos 100 exercícios, inclusive entre sessões,
+quando há opções suficientes. Resolva sem errar para ganhar 100 XP e até
+50 XP de velocidade. O tempo-alvo é de 15 segundos por lance seu.
+O primeiro erro, pedido de dica ou uso de **Ver solução** registra uma única
+derrota. **Dica** mostra a peça e **Destino** indica a casa. **Tentativas**
+exibe o histórico local a partir desta versão. Ative **Avançar ao acertar**
+para continuar automaticamente após 1,5 segundo durante a sessão. O relógio pausa
+ao sair da página.
+
+- **Baixar base completa** prepara a biblioteca completa em segundo plano. Mantenha
+  o aplicativo aberto até o fim. É possível continuar treinando ou cancelar.
+- **Importar arquivo** aceita CSV com cabeçalho do Lichess, também em
+  formato Zstandard (`.csv.zst`). A importação substitui a biblioteca inteira.
+- **Verificar atualização** consulta o Lichess sob demanda. Quando o ETag
+  continua igual, o servidor dispensa o download. Se mudou, a nova versão
+  é baixada, validada e indexada antes da troca. Reserve espaço para as duas
+  versões durante a atualização.
+
+A biblioteca (`puzzles.sqlite3`) e o progresso (`puzzle-progress.sqlite3`)
+ficam separados no diretório de dados. O backend acessa os dois em uma fila
+própria e termina de salvar as tentativas pendentes ao fechar o aplicativo.
+O primeiro lance do CSV é do adversário. A sessão usa as respostas gravadas e
+aceita qualquer mate imediato.
 
 ## Executar
 
@@ -66,6 +127,18 @@ exige também o patch de `sctk-adwaita`, que fica fora do grafo com
 `wayland-csd-frame` desativada. Valide as revisões com
 `cargo test --locked -p engineroom-rune rune_pin_and_patches_stay_consistent_and_used`.
 
+## Começar um estudo e buscar
+
+**Início** retoma a última sessão, mostra a meta e o puzzle do dia e as três revisões
+mais recentes, com a posição final e os lances para treinar. Também tem o mesmo campo de **Revisar**: cole um PGN,
+solte um arquivo ou digite um usuário do Chess.com. A busca no Chess.com só
+acontece depois de confirmar.
+
+**Ctrl+K** (⌘K no macOS) abre a busca em qualquer tela: sessões abertas, revisões
+salvas e ações como nova partida, tema ou configurações. Acentos e maiúsculas
+não fazem diferença. O nome digitado no **Histórico** também é procurado em todas
+as revisões salvas. Os demais atalhos estão em **Configurações → Atalhos**.
+
 ## Treinar e exportar
 
 Em cada revisão, escolha o jogador (Brancas ou Pretas) em **Lances** ou no
@@ -78,7 +151,7 @@ antes do lance anterior do adversário, anima esse lance e esconde linhas,
 avaliações e o lance jogado. Na posição do desafio, uma única busca
 do Stockfish compara a tentativa, o melhor lance e o lance da partida.
 Lances que encerram a partida são avaliados sem busca. É possível tentar de novo, revelar a melhor
-linha (R), pular (S), avançar (N), percorrer a linha com as setas e abrir o
+linha (`S`), pular (`P`), avançar (`N`), percorrer a linha com as setas e abrir o
 momento na revisão. Ctrl+Alt+B mostra ou oculta o painel à direita. O treino
 nunca altera a navegação, as variações ou o tabuleiro da revisão.
 
@@ -103,10 +176,10 @@ A navegação usa glifos próprios e distintos: **Jogar** mostra um robô com um
 aparecem na barra lateral, na barra recolhida e nas listas de sessões, para que
 partidas e análises não se confundam. O formulário oferece quatro níveis de
 força como atalho, mantendo o slider para ajuste fino em 10 Elo. Durante a
-partida, o painel se identifica como **Partida**, com um ponto de estado (sua
-vez, motor pensando ou encerrada); consultar um lance anterior destaca um
+partida, o painel mostra um ponto de estado (sua vez, motor pensando ou
+encerrada); consultar um lance anterior destaca um
 atalho para voltar à posição atual, e o fim da partida mostra o resultado antes
-da opção de analisar.
+de **Revisar partida**.
 
 Antes de começar, é possível ativar **Barra de avaliação** e **Feedback dos lances**.
 Ambos começam desligados e ficam fixos por partida, inclusive ao reabrir a sessão.

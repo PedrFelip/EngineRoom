@@ -110,7 +110,7 @@ async fn main() {
     time("list_games(50)", 1000, |_| {
         let repo = repo.clone();
         async move {
-            repo.list_games(50, None).await.unwrap();
+            repo.list_games(50, None, Default::default()).await.unwrap();
         }
     })
     .await;

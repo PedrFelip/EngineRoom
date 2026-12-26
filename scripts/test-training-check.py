@@ -111,7 +111,7 @@ def tree(phase, wide=True):
             "elements": [
                 element("chessboard", board), *squares(board),
                 element("review-inspector", [720, 80, 320, 500]),
-                element("move-list", [720, 100, 300, 300]),
+                element("review-summary", [720, 100, 300, 300]),
             ],
             "accessibility": {"children": [ax_node("first"), ax_node("next")]},
             "warnings": [],

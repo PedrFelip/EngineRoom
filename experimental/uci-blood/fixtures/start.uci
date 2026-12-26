@@ -1,0 +1,19 @@
+info string Available processors: 0-11
+info string Using 1 thread
+info string NNUE evaluation using nn-1a298aa575a0.nnue (109MiB, (86896, 1024, 32, 32, 1))
+info string Network replica 1: Shared memory.
+info depth 1 seldepth 2 multipv 1 score cp 30 wdl 58 936 6 nodes 20 nps 20000 hashfull 0 tbhits 0 time 1 pv d2d4
+info depth 2 seldepth 3 multipv 1 score cp 29 wdl 55 939 6 nodes 148 nps 74000 hashfull 0 tbhits 0 time 2 pv e2e4
+info depth 3 seldepth 5 multipv 1 score cp 22 wdl 43 949 8 nodes 1128 nps 376000 hashfull 0 tbhits 0 time 3 pv e2e4 g8f6 b1c3
+info depth 4 seldepth 5 multipv 1 score cp 23 wdl 44 948 8 nodes 1262 nps 315500 hashfull 0 tbhits 0 time 4 pv e2e4 c7c6
+info depth 5 seldepth 7 multipv 1 score cp 19 wdl 38 953 9 nodes 1692 nps 423000 hashfull 0 tbhits 0 time 4 pv e2e4 c7c6 g1f3 d7d5 e4d5 c6d5
+info depth 6 seldepth 9 multipv 1 score cp 30 wdl 59 935 6 nodes 2282 nps 456400 hashfull 0 tbhits 0 time 5 pv e2e4 d7d5 e4d5 d8d5
+info depth 7 seldepth 10 multipv 1 score cp 25 wdl 49 944 7 nodes 2594 nps 518800 hashfull 0 tbhits 0 time 5 pv e2e4 c7c5 g1f3 b8c6 b1c3 a7a6 d2d4 c5d4
+info depth 8 seldepth 11 multipv 1 score cp 25 wdl 49 944 7 nodes 2712 nps 542400 hashfull 0 tbhits 0 time 5 pv e2e4 c7c5 g1f3 b8c6 b1c3 a7a6 d2d4 c5d4 f3d4
+info depth 9 seldepth 11 multipv 1 score cp 25 wdl 49 944 7 nodes 2871 nps 478500 hashfull 0 tbhits 0 time 6 pv e2e4 c7c5 g1f3 b8c6 b1c3 a7a6 d2d4 c5d4 f3d4
+info depth 10 seldepth 14 multipv 1 score cp 31 wdl 60 935 5 nodes 5728 nps 636444 hashfull 1 tbhits 0 time 9 pv e2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g8f6
+info depth 11 seldepth 15 multipv 1 score cp 26 wdl 51 943 6 nodes 12455 nps 691944 hashfull 3 tbhits 0 time 18 pv e2e4 c7c5 g1f3 d7d6 f1c4 b8c6 d2d4 c5d4 f3d4 g8f6
+info depth 12 seldepth 16 multipv 1 score cp 32 wdl 62 933 5 nodes 19250 nps 740384 hashfull 6 tbhits 0 time 26 pv e2e4 c7c5 g1f3 d7d6 b1c3 c8g4
+info depth 13 seldepth 22 multipv 1 score cp 27 wdl 52 942 6 nodes 40595 nps 724910 hashfull 13 tbhits 0 time 56 pv e2e4 c7c5 g1f3 b8c6 c2c3 g8f6 e4e5 f6d5 d2d4 c5d4 c3d4 e7e6 b1c3 d7d6 c3d5 e6d5 f1b5 f8e7 e1g1 e8g8
+info depth 14 seldepth 17 multipv 1 score cp 27 wdl 52 942 6 nodes 43275 nps 721250 hashfull 14 tbhits 0 time 60 pv e2e4 c7c5 g1f3 b8c6 c2c3 g8f6 e4e5 f6d5 d2d4 c5d4 c3d4 e7e6 b1c3 d7d6
+bestmove e2e4 ponder c7c5

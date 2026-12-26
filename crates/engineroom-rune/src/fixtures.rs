@@ -123,7 +123,7 @@ impl State {
     /// The review fixture with challenges for both players.
     pub fn training_fixture() -> Self {
         let mut state = Self::fixture();
-        if let Some(result) = state.data_mut().real_result.as_mut() {
+        if let Some(result) = state.data_mut().result_mut() {
             with_white_mistakes(result);
         }
         state
@@ -135,7 +135,7 @@ impl State {
     pub fn fixture_with(pgn: &str) -> Self {
         let mut state = Self::default();
         state.data_mut().game = game::parse(pgn).expect("fixture PGN");
-        state.data_mut().real_result = Some(result_for(pgn));
+        state.data_mut().set_result(Some(result_for(pgn)));
         state.register_review(engineroom_backend::review::types::ReviewConfig {
             pgn: pgn.into(),
             meta: core::extract(pgn).unwrap().meta,
@@ -213,7 +213,6 @@ pub fn candidates(position: &Chess, ply: usize) -> Vec<Candidate> {
                 moves,
                 san,
                 cp: cp(ply) - index as i32 * 36,
-                win_pct: engineroom_backend::review::scoring::win_pct(cp(ply) - index as i32 * 36),
                 depth: 22 - index * 2,
             }
         })
@@ -236,6 +235,80 @@ pub fn workspace_scene() -> State {
     state.data_mut().real_progress = Some((5, 17));
     state.activate_review(first);
     state
+}
+
+/// Three saved reviews, as the history lists them.
+pub fn saved_reviews() -> Vec<engineroom_backend::db::games::GameSummary> {
+    use engineroom_backend::db::games::GameSummary;
+    let games = [
+        ("José Silva", "Ana Costa", "1-0", "auto-deep", 91.4, 78.2),
+        (
+            "Marina Alves",
+            "José Silva",
+            "1/2-1/2",
+            "auto-fast",
+            84.0,
+            85.3,
+        ),
+        (
+            "José Silva",
+            "Rafael Nogueira de Albuquerque",
+            "0-1",
+            "manual",
+            62.7,
+            88.9,
+        ),
+    ];
+    (1..)
+        .zip(games)
+        .map(|(id, (white, black, result, analysis, w, b))| GameSummary {
+            id,
+            white: white.into(),
+            black: black.into(),
+            result: result.into(),
+            plies: 48,
+            engine_tier: "custom".into(),
+            mode: engineroom_backend::db::mode::Mode::Depth,
+            analysis_kind: analysis.into(),
+            depth: 20,
+            multipv: 2,
+            accuracy_white: w,
+            accuracy_black: b,
+            created_at: format!("2026-11-1{id} 14:32:08"),
+        })
+        .collect()
+}
+
+/// Shows `sessions` on the start page, with saved reviews and training.
+pub fn start_scene(s: &mut State, sessions: State) {
+    *s = sessions;
+    s.navigate(crate::state::Page::Start);
+    s.puzzles = crate::puzzles::Training::fixture_with_progress();
+    s.history.recent = saved_reviews();
+    s.history.apply_previews(saved_previews());
+}
+
+/// Cards of [`saved_reviews`]; the last one could not count its lessons.
+pub fn saved_previews() -> Vec<engineroom_backend::db::games::GamePreview> {
+    [
+        (
+            "1. e4 e5 2. Nf3 Nc6 3. Bc4 Nd4 4. Nxe5 Qg5 5. Nxf7 Qxg2 6. Rf1 Qxe4+ 7. Be2 Nf3# 0-1",
+            Some([2, 0]),
+        ),
+        (
+            "1. d4 d5 2. c4 e6 3. Nc3 Nf6 4. Bg5 Be7 5. e3 O-O 6. Nf3 Nbd7 7. Rc1 c6 8. Bd3 dxc4 9. Bxc4 Nd5 1/2-1/2",
+            Some([0, 0]),
+        ),
+        ("1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 a6 6. Be3 e5 7. Nb3 Be6 0-1", None),
+    ]
+    .into_iter()
+    .zip(1..)
+    .map(|((pgn, lessons), id)| engineroom_backend::db::games::GamePreview {
+        id,
+        pgn: pgn.into(),
+        lessons,
+    })
+    .collect()
 }
 
 /// Populate named folders for deterministic sidebar scenes.
@@ -389,6 +462,7 @@ pub fn preview_scene(
         }
     }
     let mut preview = Preview {
+        flipped: false,
         key,
         policy,
         request_id: 1,
@@ -426,4 +500,101 @@ pub fn preview_scene(
     }
     state.export.preview = Some(preview);
     state
+}
+
+/// Games listed from Chess.com two days ago, the first of them selected.
+pub fn chess_listing(s: &mut State) {
+    use engineroom_backend::imports::{Player, RemoteGame, SavedSearch};
+    const USER: &str = "jogador";
+    let games = [
+        (
+            "rainha_do_norte",
+            1612,
+            "1-0",
+            "rapid",
+            "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. c3 Nf6 5. d4 exd4 6. cxd4 Bb4+ 7. Nc3 Nxe4 8. O-O Bxc3 9. d5 Bf6 10. Re1 Ne7 11. Rxe4 d6 12. Bg5 Bxg5 13. Nxg5 h6 14. Qe2 hxg5 15. Re1 Be6 16. dxe6 f6 17. Re3 c6 18. Rh3 Rxh3 19. gxh3 1-0",
+        ),
+        (
+            "cavaleiro77",
+            1548,
+            "1-0",
+            "blitz",
+            "1. d4 d5 2. c4 e6 3. Nc3 Nf6 4. Bg5 Be7 5. e3 O-O 6. Nf3 Nbd7 7. Rc1 c6 8. Bd3 dxc4 9. Bxc4 Nd5 1-0",
+        ),
+        (
+            "Torre-Quieta",
+            1590,
+            "1/2-1/2",
+            "blitz",
+            "1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 a6 1/2-1/2",
+        ),
+        (
+            "um_nome_de_usuario_bem_longo",
+            1702,
+            "0-1",
+            "bullet",
+            "1. e4 e6 2. d4 d5 3. e5 c5 4. c3 Nc6 0-1",
+        ),
+        (
+            "peao_passado",
+            1475,
+            "0-1",
+            "rapid",
+            "1. e4 c6 2. d4 d5 3. Nc3 dxe4 4. Nxe4 Bf5 0-1",
+        ),
+        (
+            "gambito",
+            1533,
+            "1-0",
+            "daily",
+            "1. c4 e5 2. Nc3 Nf6 3. Nf3 Nc6 4. g3 d5 1-0",
+        ),
+    ];
+    let games = (0..20usize)
+        .map(|index| {
+            let (rival, rating, result, class, moves) = games[index % games.len()];
+            let user = Player {
+                username: USER.into(),
+                rating: Some(1580 - index as u32),
+            };
+            let rival = Player {
+                username: rival.into(),
+                rating: Some(rating),
+            };
+            let (white, black) = if index % 2 == 0 {
+                (user, rival)
+            } else {
+                (rival, user)
+            };
+            RemoteGame {
+                url: format!("https://example.invalid/{index}"),
+                end_time: 0,
+                time_class: Some(class.into()),
+                pgn: format!(
+                    "[White \"{}\"]\n[Black \"{}\"]\n[Result \"{result}\"]\n[UTCDate \"2026.12.{:02}\"]\n[WhiteElo \"{}\"]\n[BlackElo \"{}\"]\n\n{moves}",
+                    white.username,
+                    black.username,
+                    21 - index,
+                    white.rating.unwrap_or_default(),
+                    black.rating.unwrap_or_default(),
+                ),
+                white,
+                black,
+                result: result.into(),
+            }
+        })
+        .collect();
+    s.import.pgn.replace_text("");
+    s.preferences.chess_username = USER.into();
+    s.apply_saved_search(SavedSearch {
+        username: USER.into(),
+        fetched_at: crate::state::unix_now() - 2 * 86_400,
+        games,
+        cursor: Some(engineroom_backend::imports::Cursor {
+            username: USER.into(),
+            year: 2026,
+            month: 12,
+            before: None,
+        }),
+    });
 }

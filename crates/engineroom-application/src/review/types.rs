@@ -118,6 +118,8 @@ pub enum Classification {
     Excelente,
     Bom,
     Imprecisao,
+    // Older reviews stored missed opportunities as a separate classification.
+    #[serde(alias = "miss")]
     Erro,
     Blunder,
 }
@@ -265,11 +267,30 @@ pub enum EvidenceScope {
     FenOnly,
 }
 
+/// Historical search units. Nodes are readable but not a supported engine command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EvidenceMode {
+    Depth,
+    Time,
+    Nodes,
+}
+
+impl From<crate::db::mode::Mode> for EvidenceMode {
+    fn from(mode: crate::db::mode::Mode) -> Self {
+        use crate::db::mode::Mode;
+        match mode {
+            Mode::Depth => Self::Depth,
+            Mode::Time => Self::Time,
+        }
+    }
+}
+
 /// Requested search parameters, independent of the returned depth and lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceBudget {
-    pub mode: crate::db::mode::Mode,
+    pub mode: EvidenceMode,
     pub value: u32,
     pub multipv: u32,
 }
@@ -499,7 +520,7 @@ pub struct LiveRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub search_moves: Vec<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSettings {
     pub search_seconds: u32,
@@ -573,6 +594,22 @@ pub struct Envelope {
     pub request_id: Option<u64>,
     #[serde(flatten)]
     pub event: Event,
+}
+
+#[test]
+fn legacy_miss_reads_as_erro_and_writes_the_canonical_name() {
+    let class: Classification = serde_json::from_str(r#""miss""#).unwrap();
+    assert_eq!(class, Classification::Erro);
+    assert_eq!(serde_json::to_string(&class).unwrap(), r#""erro""#);
+    assert!(serde_json::from_str::<Classification>(r#""unknown""#).is_err());
+}
+
+#[test]
+fn nodes_roundtrips_only_as_historical_evidence() {
+    let json = r#"{"mode":"nodes","value":150000,"multipv":3}"#;
+    let budget: EvidenceBudget = serde_json::from_str(json).unwrap();
+    assert_eq!(serde_json::to_string(&budget).unwrap(), json);
+    assert!(serde_json::from_str::<crate::db::mode::Mode>(r#""nodes""#).is_err());
 }
 
 #[cfg(test)]

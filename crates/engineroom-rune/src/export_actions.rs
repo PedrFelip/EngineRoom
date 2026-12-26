@@ -130,7 +130,7 @@ impl State {
         let (Some(key), Some(policy), Some(review)) = (
             self.workspace.active,
             self.export_policy(),
-            self.data().real_result.clone(),
+            self.data().result().clone(),
         ) else {
             return;
         };
@@ -143,9 +143,11 @@ impl State {
         else {
             return;
         };
+        self.review.export_open = false;
         let request_id = self.export.next_job();
         let choice = self.export_choice().policy;
         self.export.preview = Some(Preview {
+            flipped: false,
             key,
             policy: choice,
             request_id,

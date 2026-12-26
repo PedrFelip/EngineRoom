@@ -23,7 +23,7 @@ pub(crate) struct Transition {
     pub to: Page,
     /// Stop the training aids of the visible match.
     pub park_play: bool,
-    /// Deselect the active review: Play and Home never show one.
+    /// Deselect the active review: Play, Home and Start never show one.
     pub deselect_review: bool,
     /// Drop the import file context, which belongs to the page it came from.
     pub drop_file_context: bool,
@@ -31,6 +31,8 @@ pub(crate) struct Transition {
     pub clear_match_selection: bool,
     /// Reload the history list.
     pub refresh_history: bool,
+    /// Reload the newest saved reviews.
+    pub refresh_recent: bool,
     /// Drop focus once, so a sidebar grip cannot swallow review shortcuts.
     pub blur_review_focus: bool,
 }
@@ -42,10 +44,11 @@ impl Transition {
             from,
             to,
             park_play: from == Page::Play && (to != Page::Play || cause == Cause::SelectSession),
-            deselect_review: to == Page::Play || enters(Page::Home),
+            deselect_review: to == Page::Play || enters(Page::Home) || enters(Page::Start),
             drop_file_context: from != to,
             clear_match_selection: cause == Cause::Navigate && enters(Page::Play),
             refresh_history: enters(Page::History),
+            refresh_recent: enters(Page::Start),
             blur_review_focus: cause == Cause::Navigate && enters(Page::Review),
         }
     }
@@ -55,13 +58,15 @@ impl Transition {
 mod tests {
     use super::*;
 
-    const PAGES: [Page; 6] = [
+    const PAGES: [Page; 8] = [
+        Page::Puzzles,
         Page::Home,
         Page::Configure,
         Page::Play,
         Page::Review,
         Page::History,
         Page::Settings,
+        Page::Start,
     ];
 
     #[test]
@@ -102,6 +107,10 @@ mod tests {
             let review = Transition::plan(from, Page::Review, Cause::Navigate);
             assert_eq!(review.blur_review_focus, from != Page::Review);
             assert!(!Transition::plan(from, Page::Review, Cause::SelectSession).blur_review_focus);
+            let start = Transition::plan(from, Page::Start, Cause::Navigate);
+            assert!(!start.refresh_history);
+            assert_eq!(start.refresh_recent, from != Page::Start);
+            assert_eq!(start.deselect_review, from != Page::Start);
             let home = Transition::plan(from, Page::Home, Cause::Navigate);
             assert_eq!(home.deselect_review, from != Page::Home);
             assert!(!Transition::plan(from, Page::Review, Cause::Navigate).deselect_review);

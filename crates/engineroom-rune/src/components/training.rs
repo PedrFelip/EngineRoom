@@ -2,7 +2,7 @@
 
 use super::{board, player, review, ui};
 use crate::{
-    features::training::{Outcome, Phase, eligible_count_for, focus_identity_hint, side_label},
+    features::training::{Outcome, Phase, focus_identity_hint, side_label},
     layout::Layout,
     state::{FrameAnalysis, State},
 };
@@ -65,15 +65,15 @@ fn panel_toggle(s: &State, k: &Kit) -> El {
 ///
 /// Uses the same width and resize grip as Analysis, with training-prefixed keys,
 /// so both modes share one resizable right slot and its open state.
-pub fn docked_sidebar(s: &State, k: &Kit, top_inset: f32) -> El {
+pub fn docked_sidebar(s: &State, k: &Kit) -> El {
     review::docked_pane(
         s,
+        k,
         "training-sidebar-pane",
         "training-sidebar-grip",
         "Redimensionar painel de treino",
         "training-focus-board",
         docked_inspector(s, k),
-        top_inset,
     )
 }
 
@@ -116,18 +116,15 @@ fn labelled_size(key: &str, title: &str, k: &Kit, size: ControlSize) -> El {
         .min_h(36.0)
 }
 
-fn labelled_variant(key: &str, title: &str, k: &Kit, size: ControlSize, primary: bool) -> El {
-    Button::new(title)
-        .variant(if primary {
-            ButtonVariant::Submit
-        } else {
-            ButtonVariant::Ghost
-        })
+fn exit_button(title: &str, size: ControlSize, variant: ButtonVariant, k: &Kit) -> El {
+    ui::escape_button(title)
+        .variant(variant)
         .control_size(size)
         .build(k)
-        .key(key)
+        .key("training-exit")
         .label(title)
-        .min_h(36.0)
+        .min_h(36.)
+        .on_press(State::exit_training)
 }
 
 fn labelled(key: &str, title: &str, k: &Kit) -> El {
@@ -137,22 +134,21 @@ fn labelled(key: &str, title: &str, k: &Kit) -> El {
 /// Explicit White/Black selector showing the actual player names. A flip never
 /// changes the player once identity is inferred or explicitly chosen.
 fn side_filter(s: &State, k: &Kit) -> El {
-    player::selector(s, k, "training-side-filter", "Escolher jogador")
+    player::selector(s.data(), k, "training-side-filter", "Escolher jogador")
 }
 
 fn gate(s: &State, k: &Kit) -> El {
     let focus = s.focus();
     let selected = side_label(focus.side);
-    let alternate = eligible_count_for(s.data().real_result.as_ref(), focus.side.opposite());
+    let alternate = s.data().training_count(focus.side.opposite());
     let mut body = col()
         .key("training-gate")
         .role("alert")
         .gap(12.0)
         .padding(20.0)
         .max_w(640.0)
-        .radius(k.radius.md)
+        .radius(k.radius.lg)
         .fill(k.c.layer_01)
-        .border(1.0, k.c.border_muted)
         .child(ui::label("Treino indisponível", 18.0, k.c.text_base))
         .child(
             ui::label(
@@ -205,10 +201,12 @@ fn gate(s: &State, k: &Kit) -> El {
                 ),
             );
     }
-    body.child(
-        row()
-            .child(labelled("training-exit", "Voltar à revisão", k).on_press(State::exit_training)),
-    )
+    body.child(row().child(exit_button(
+        "Voltar à revisão",
+        ControlSize::Large,
+        ButtonVariant::Neutral,
+        k,
+    )))
 }
 
 /// Side to move in a challenge, from its FEN letter.
@@ -244,8 +242,7 @@ fn board_area(s: &State, k: &Kit, size: f32, compact: bool, frame: &FrameAnalysi
             s.avatar(if flipped { 0 } else { 1 }),
             &game.ratings[if flipped { 0 } else { 1 }],
             k,
-            size + 24.0,
-            compact,
+            size,
         ))
         .child(board::view(s, k, size, frame))
         .child(board::player(
@@ -254,8 +251,7 @@ fn board_area(s: &State, k: &Kit, size: f32, compact: bool, frame: &FrameAnalysi
             s.avatar(if flipped { 1 } else { 0 }),
             &game.ratings[if flipped { 1 } else { 0 }],
             k,
-            size + 24.0,
-            compact,
+            size,
         ))
         .child(
             row()
@@ -402,9 +398,8 @@ fn attempt_view(s: &State, k: &Kit, stacked: bool) -> El {
                         .key("training-mistake")
                         .gap(4.0)
                         .padding(10.0)
-                        .radius(k.radius.md)
+                        .radius(k.radius.lg)
                         .fill(k.c.layer_01)
-                        .border(1.0, k.c.border_muted)
                         .child(ui::label("Na partida", 12.0, k.c.text_muted))
                         .child(
                             ui::label(
@@ -577,8 +572,7 @@ fn line_navigation(s: &State, k: &Kit) -> El {
         .padding(1.0)
         .center_y()
         .radius(k.radius.md)
-        .border(1.0, k.c.border_base)
-        .fill(k.c.bg_deep)
+        .fill(ui::well(k))
         .child(nav(
             "training-pv-reset",
             "Início da linha",
@@ -710,23 +704,29 @@ fn actions(s: &State) -> Vec<Action> {
 }
 
 fn action_button(action: &Action, k: &Kit, stacked: bool) -> El {
-    Button::new(if stacked { action.short } else { action.long })
-        .variant(match action.weight {
-            Weight::Primary => ButtonVariant::Submit,
-            Weight::Secondary => ButtonVariant::Neutral,
-            Weight::Quiet => ButtonVariant::Ghost,
-        })
-        .control_size(if stacked {
-            ControlSize::Large
-        } else {
-            ControlSize::ExtraLarge
-        })
-        .build(k)
-        .key(action.key)
-        .label(action.long)
-        .help(action.long)
-        .min_h(36.0)
-        .on_press(action.press)
+    let button = Button::new(if stacked { action.short } else { action.long });
+    match action.key {
+        "training-next" => button.shortcut(crate::shortcuts::NEXT),
+        "training-reveal" => button.shortcut(crate::shortcuts::SOLUTION),
+        "training-skip" => button.shortcut(crate::shortcuts::SKIP),
+        _ => button,
+    }
+    .variant(match action.weight {
+        Weight::Primary => ButtonVariant::Submit,
+        Weight::Secondary => ButtonVariant::Neutral,
+        Weight::Quiet => ButtonVariant::Ghost,
+    })
+    .control_size(if stacked {
+        ControlSize::Large
+    } else {
+        ControlSize::ExtraLarge
+    })
+    .build(k)
+    .key(action.key)
+    .label(action.long)
+    .help(action.long)
+    .min_h(36.0)
+    .on_press(action.press)
 }
 
 fn controls(s: &State, k: &Kit, stacked: bool) -> El {
@@ -743,7 +743,7 @@ fn controls(s: &State, k: &Kit, stacked: bool) -> El {
                     .gap(8.0)
                     .flex_wrap()
                     .sticky_bottom(0.0)
-                    .fill(k.c.bg_deep)
+                    .fill(k.c.page)
                     .px(8.0)
                     .py(4.0),
                 |row_, action| row_.child(action_button(action, k, true)),
@@ -799,7 +799,6 @@ fn panel(s: &State, k: &Kit, stacked: bool) -> El {
         "training-panel",
         "Desafio de treino",
         "training-focus-board",
-        k,
     )
     .child(panel_body(s, k, stacked))
     .child(el().grow(1.0).min_h(0.0))
@@ -812,7 +811,6 @@ fn docked_inspector(s: &State, k: &Kit) -> El {
         "training-panel",
         "Desafio de treino",
         "training-focus-board",
-        k,
     )
     .child(
         row()
@@ -842,7 +840,10 @@ fn outcome_badge(outcome: Outcome, k: &Kit) -> El {
         Outcome::Revealed => ("Revelado", BadgeVariant::Warning),
         Outcome::Solved => ("Resolvido", BadgeVariant::Success),
     };
-    Badge::new(label).variant(variant).build(k)
+    Badge::new(label)
+        .variant(variant)
+        .build(k)
+        .radius(ui::RADIUS_DETAIL)
 }
 
 fn stat(label: &str, value: usize, color: rune::Color, k: &Kit) -> El {
@@ -851,9 +852,8 @@ fn stat(label: &str, value: usize, color: rune::Color, k: &Kit) -> El {
         .grow(1.0)
         .min_w(0.0)
         .padding(12.0)
-        .radius(k.radius.md)
+        .radius(k.radius.lg)
         .fill(k.c.layer_01)
-        .border(1.0, k.c.border_muted)
         .child(ui::label(value.to_string(), 22.0, color))
         .child(ui::label(label, 12.0, k.c.text_muted))
 }
@@ -882,17 +882,17 @@ fn summary(s: &State, k: &Kit, stacked: bool) -> El {
                 k,
             )
         });
-    let mut list = col().gap(0.0).w_full();
+    let mut list = ui::list(k);
     for (index, challenge) in s.training.challenges.iter().enumerate() {
         let outcome = s.training.outcome(index).unwrap_or_default();
         let side = side_label(challenge_side(&challenge.side));
         list = list.child(
-            row()
+            ui::list_row(row(), false, k)
                 .key(format!("training-summary-row-{index}"))
                 .gap(12.0)
                 .center_y()
+                .px(12.0)
                 .py(8.0)
-                .w_full()
                 .child(
                     col()
                         .gap(2.0)
@@ -929,23 +929,15 @@ fn summary(s: &State, k: &Kit, stacked: bool) -> El {
     }
     let mut controls_row = row().key("training-controls").gap(8.0).flex_wrap();
     if stacked {
-        controls_row = controls_row
-            .sticky_bottom(0.0)
-            .fill(k.c.bg_deep)
-            .px(8.0)
-            .py(4.0);
+        controls_row = controls_row.sticky_bottom(0.0).fill(k.c.page).py(4.0);
     }
     controls_row = controls_row
-        .child(
-            labelled_variant(
-                "training-exit",
-                "Concluir treino",
-                k,
-                ControlSize::ExtraLarge,
-                true,
-            )
-            .on_press(State::exit_training),
-        )
+        .child(exit_button(
+            "Concluir treino",
+            ControlSize::ExtraLarge,
+            ButtonVariant::Submit,
+            k,
+        ))
         .child(
             labelled_size(
                 "training-restart",
@@ -978,7 +970,6 @@ fn summary(s: &State, k: &Kit, stacked: bool) -> El {
                 .child(stat("Revelados", sum(2), k.c.warning.fg, k))
                 .child(stat("Pulados", sum(1) + sum(0), k.c.text_base, k)),
         )
-        .child(ui::rule(k))
         .child(list)
         .child(controls_row);
     col().w_full().items_center().child(card)
@@ -995,57 +986,44 @@ pub fn view(
     // Wide and open means the panel is docked in the shell's trailing slot;
     // the page header then needs no toggle because the pane carries its own.
     let docked = s.review_sidebar.is_open() && !layout.stacked_review();
-    let header = row()
-        .key("training-header")
-        .min_h(layout.header_height())
-        .px(16.0)
+    let actions = row()
+        .key("header-actions")
         .gap(8.0)
         .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    ui::label(
-                        format!("{} × {}", s.game().white, s.game().black),
-                        18.0,
-                        k.c.text_base,
-                    )
-                    .truncate()
-                    .w_full(),
-                )
-                .child(
-                    ui::label(header_status(s, docked), 13.0, k.c.text_base)
-                        .key("training-header-status")
-                        .role("status")
-                        .truncate()
-                        .w_full(),
-                ),
-        )
         .children((!docked && !s.training.is_full_page()).then(|| panel_toggle(s, k)))
-        .child(labelled("training-exit", "Sair do treino", k).on_press(State::exit_training));
+        .child(exit_button(
+            "Sair do treino",
+            ControlSize::Large,
+            ButtonVariant::Neutral,
+            k,
+        ));
+    let header = ui::bar_with(
+        review::players_title(
+            s,
+            ui::label(header_status(s, docked), 12.0, k.c.text_muted)
+                .key("training-header-status")
+                .role("status"),
+            true,
+            k,
+        ),
+        Some(actions),
+    )
+    .key("training-header");
     if s.training.is_full_page() {
         let body = if s.training.phase == Phase::Gate {
             col().padding(16.0).child(gate(s, k))
         } else {
             summary(s, k, layout.stacked_review())
         };
-        return col()
-            .grow(1.0)
-            .min_h(0.0)
-            .w_full()
-            .child(header)
-            .child(ui::rule(k))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    })
-                    .child(body),
-            );
+        return col().grow(1.0).min_h(0.0).w_full().child(header).child(
+            col()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(body),
+        );
     }
     // Kept identical across hide/reopen so the board and its animation overlay
     // never change geometry, and square input keeps mapping to the same cells.
@@ -1078,6 +1056,5 @@ pub fn view(
         .min_h(0.0)
         .w_full()
         .child(header)
-        .child(ui::rule(k))
         .child(body)
 }
