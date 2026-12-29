@@ -14,6 +14,9 @@ use std::{path::Path, sync::Arc};
 /// implemented by the SQLite adapter.
 pub use engineroom_application::db::history::Library;
 
+/// Puzzle library and progress port, implemented by the host.
+pub use engineroom_application::puzzles::PuzzleStore;
+
 /// Callback invoked after events are queued, so hosts can poll their
 /// drain methods (for example, a UI waker).
 pub type Wake = Arc<dyn Fn() + Send + Sync>;

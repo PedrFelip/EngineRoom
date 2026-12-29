@@ -88,7 +88,7 @@ pub struct Player {
     pub username: String,
     pub rating: Option<u32>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteGame {
     pub url: String,

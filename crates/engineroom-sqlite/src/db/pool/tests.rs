@@ -37,7 +37,11 @@ fn failed_operations_drop_the_connection_and_recheck_the_schema() {
         .with(|e| e, |c| c.execute_batch("SELECT * FROM missing_table"))
         .unwrap_err();
     assert!(error.to_string().contains("missing_table"));
-    assert_eq!(pool.lock().len(), 0, "failed connection must not be reused");
+    assert_eq!(
+        lock(&pool.idle).len(),
+        0,
+        "failed connection must not be reused"
+    );
     let tables = pool.with(|e| e, count_tables).unwrap();
     assert_eq!(tables, 1, "new database is migrated again after a failure");
 }
@@ -47,7 +51,7 @@ fn open_transactions_are_never_returned_to_the_pool() {
     let dir = tempfile::tempdir().unwrap();
     let pool = ConnectionPool::new(dir.path().join("pool.db"));
     pool.with(|e| e, |c| c.execute_batch("BEGIN")).unwrap();
-    assert_eq!(pool.lock().len(), 0);
+    assert_eq!(lock(&pool.idle).len(), 0);
 }
 
 #[test]
@@ -61,7 +65,11 @@ fn idle_connections_are_bounded() {
             let barrier = barrier.clone();
             std::thread::spawn(move || {
                 pool.with(
-                    |e| e,
+                    // A failed open must also arrive, or the others wait forever.
+                    |e| {
+                        barrier.wait();
+                        e
+                    },
                     |_| {
                         barrier.wait();
                         Ok(())
@@ -74,7 +82,25 @@ fn idle_connections_are_bounded() {
     for worker in workers {
         worker.join().unwrap();
     }
-    assert_eq!(pool.lock().len(), MAX_IDLE);
+    assert_eq!(lock(&pool.idle).len(), MAX_IDLE);
+}
+
+#[test]
+fn concurrent_first_opens_create_the_database_once() {
+    for round in 0..40 {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = ConnectionPool::new(dir.path().join("pool.db"));
+        let barrier = std::sync::Barrier::new(MAX_IDLE + 2);
+        std::thread::scope(|scope| {
+            for _ in 0..MAX_IDLE + 2 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    let tables = pool.with(|e| e, count_tables);
+                    assert_eq!(tables, Ok(1), "round {round}");
+                });
+            }
+        });
+    }
 }
 
 #[test]

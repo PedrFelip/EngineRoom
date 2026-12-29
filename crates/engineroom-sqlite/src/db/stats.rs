@@ -15,22 +15,23 @@ impl<'a> Stats<'a> {
         Self { conn }
     }
 
-    /// Soma os comprimentos das colunas de texto de cada tabela. Não preenche
+    /// Soma os bytes das colunas de texto de cada tabela. `OCTET_LENGTH` usa só
+    /// o cabeçalho da linha, sem ler os JSONs das revisões. Não preenche
     /// `db_bytes` (resolvido pelo comando a partir do arquivo em disco).
     pub fn compute(&self) -> rusqlite::Result<StorageStats> {
         let cache_bytes: u64 = self.conn.query_row(
             "SELECT
-                (SELECT COALESCE(SUM(LENGTH(fen) + LENGTH(source_mode) + LENGTH(lines_json)), 0)
+                (SELECT COALESCE(SUM(OCTET_LENGTH(fen) + OCTET_LENGTH(source_mode) + OCTET_LENGTH(lines_json)), 0)
                     FROM position_cache)
-              + (SELECT COALESCE(SUM(LENGTH(context_key) + LENGTH(source_mode)
-                    + LENGTH(lines_json) + LENGTH(payload_json)), 0) FROM evidence_cache)",
+              + (SELECT COALESCE(SUM(OCTET_LENGTH(context_key) + OCTET_LENGTH(source_mode)
+                    + OCTET_LENGTH(lines_json) + OCTET_LENGTH(payload_json)), 0) FROM evidence_cache)",
             [],
             |row| row.get(0),
         )?;
         let games_bytes: u64 = self.conn.query_row(
             "SELECT COALESCE(
-                    SUM(LENGTH(pgn) + LENGTH(white) + LENGTH(black) + LENGTH(result)
-                        + LENGTH(engine_tier) + LENGTH(mode) + LENGTH(review_json)),
+                    SUM(OCTET_LENGTH(pgn) + OCTET_LENGTH(white) + OCTET_LENGTH(black) + OCTET_LENGTH(result)
+                        + OCTET_LENGTH(engine_tier) + OCTET_LENGTH(mode) + OCTET_LENGTH(review_json)),
                     0
                  )
                  FROM games",

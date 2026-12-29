@@ -1,7 +1,7 @@
 use super::*;
 use rune::{Env, Runtime};
-fn runtime() -> Runtime<State> {
-    let mut rt = rune::App::new(spec()).headless_runtime(
+pub(crate) fn runtime() -> Runtime<State> {
+    let mut rt = app().headless_runtime(
         (1220.0, 900.0),
         Env {
             system_dark: true,
@@ -26,20 +26,29 @@ fn tap(rt: &mut Runtime<State>, key: &str) {
         rt.frame(1.0 / 60.0);
     }
 }
+fn leave_settings(rt: &mut Runtime<State>) {
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: Default::default(),
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
 #[test]
 fn imports_configures_reviews_and_returns_to_the_draft() {
     let mut rt = runtime();
-    tap(&mut rt, "continue");
-    assert_eq!(rt.state.page, Page::Home);
+    tap(&mut rt, "start-review");
+    assert_eq!(rt.state.page, Page::Home, "nothing to analyze yet");
     rt.state.load_fixture();
     rt.invalidate();
     rt.frame(0.0);
-    tap(&mut rt, "continue");
-    assert_eq!(rt.state.page, Page::Configure);
-    tap(&mut rt, "profile/segment2");
+    tap(&mut rt, "profile-manual");
     assert_eq!(rt.state.profile(), state::Profile::Manual);
+    assert_eq!(rt.state.page, Page::Home, "source and profile share a page");
     tap(&mut rt, "start-review");
-    rt.state.data_mut().real_result = Some(fixtures::result());
+    assert_eq!(rt.state.profile(), state::Profile::Manual);
+    rt.state.data_mut().set_result(Some(fixtures::result()));
     rt.state.bridge_error = None;
     rt.invalidate();
     rt.frame(0.0);
@@ -50,7 +59,7 @@ fn imports_configures_reviews_and_returns_to_the_draft() {
     assert_eq!(rt.state.ply(), 16);
     tap(&mut rt, "flip");
     assert!(rt.state.flipped());
-    tap(&mut rt, "review-tabs/segment2");
+    tap(&mut rt, "review-tabs/segment1");
     assert_eq!(rt.state.review_tab(), state::ReviewTab::Summary);
     tap(&mut rt, "home-nav");
     assert_eq!(rt.state.import.pgn.text, game::DEMO_PGN);
@@ -77,7 +86,7 @@ fn settings_change_theme_and_remember_preferences_across_navigation() {
     tap(&mut rt, "lines-trigger");
     tap(&mut rt, "option4");
     assert_eq!(rt.state.preferences.lines, 5);
-    tap(&mut rt, "settings-close");
+    leave_settings(&mut rt);
     assert_eq!(rt.state.page, Page::Home);
     tap(&mut rt, "settings-nav");
     assert!(!rt.state.preferences.sound);
@@ -95,18 +104,18 @@ fn invalid_import_stays_on_the_form() {
         mods: Default::default(),
     });
     rt.frame(1.0 / 60.0);
-    tap(&mut rt, "continue");
+    tap(&mut rt, "start-review");
     assert_eq!(rt.state.page, Page::Home);
     assert!(
         rt.find("import-error").is_some(),
-        "the parse error is presented before the disabled continue action"
+        "the parse error is presented before the disabled start action"
     );
 }
 
 #[test]
 fn chesscom_empty_first_page_with_cursor_still_offers_more_games() {
     let mut rt = runtime();
-    rt.state.import.source = ImportSource::ChessCom;
+    rt.state.import.chess.searched_username = "jogador".into();
     rt.state.import.chess.searched = true;
     rt.state.import.chess.skipped = Some("Uma partida inválida.".into());
     rt.state.import.chess.cursor = Some(engineroom_backend::imports::Cursor {
@@ -209,10 +218,6 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
             .iter()
             .find_map(|child| find(child, key))
     }
-    fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
-        a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]
-    }
-
     let mut rt = runtime();
     tap(&mut rt, "session-1");
     let original_positions = rt
@@ -251,18 +256,12 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
         rt.set_viewport(size, 1.0);
         for flipped in [false, true] {
             let mut first_board = None;
-            let mut first_score_y = None;
             for case in cases {
                 rt.state.board_mut().flipped = flipped;
                 rt.state.data_mut().real_progress = None;
                 rt.state.data_mut().live_running = false;
                 {
-                    let result = rt
-                        .state
-                        .data_mut()
-                        .real_result
-                        .as_mut()
-                        .expect("fixture result");
+                    let result = rt.state.data_mut().result_mut().expect("fixture result");
                     match case {
                         Case::Scored { cp, preliminary } => {
                             let mut position = original.clone();
@@ -295,51 +294,31 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
                 }
                 let meter = rect("evaluation-meter");
                 let score = rect("evaluation-score");
-                let readout = rect("evaluation-readout");
-                let position = rect("evaluation-position");
-                assert!((12.0..=16.0).contains(&meter[2]), "meter width {size:?}");
+                assert!(
+                    (meter[2] - crate::components::review_graph::METER_WIDTH).abs() < 0.5,
+                    "meter width {size:?}"
+                );
                 assert!(
                     (meter[1] - board[1]).abs() < 0.5 && (meter[3] - board[3]).abs() < 0.5,
                     "meter edges {size:?}"
                 );
                 assert!(
-                    (board[0] - meter[0] - meter[2] - 10.0).abs() < 0.5,
+                    (board[0] - meter[0] - meter[2] - crate::components::review_graph::METER_GAP)
+                        .abs()
+                        < 0.5,
                     "meter gap {size:?}"
                 );
                 assert!(
-                    (position[0] - board[0]).abs() < 0.5 && (position[2] - board[2]).abs() < 0.5,
-                    "evaluation strip aligns with board at {size:?}: {position:?} {board:?}"
+                    score[0] >= meter[0]
+                        && score[0] + score[2] <= meter[0] + meter[2]
+                        && score[1] >= meter[1]
+                        && score[1] + score[3] <= meter[1] + meter[3],
+                    "score stays inside the meter {size:?}: {score:?} {meter:?}"
                 );
-                assert!(
-                    readout[3] >= 17.0 && readout[1] + readout[3] <= board[1] + 0.5,
-                    "readout sits above board at {size:?}: {readout:?} {board:?}"
-                );
-                assert!(
-                    (score[2] - 60.0).abs() < 0.5
-                        && score[3] >= 14.0
-                        && score[1] + score[3] <= board[1],
-                    "score bounds {size:?}: {score:?}"
-                );
-                assert!(
-                    score[0] >= board[0] && score[0] + score[2] <= board[0] + board[2],
-                    "score fits inside board width {size:?}"
-                );
-                let first_y = *first_score_y.get_or_insert(score[1]);
-                assert!(
-                    (score[1] - first_y).abs() < 0.5,
-                    "score baseline moves between states at {size:?}"
-                );
-                let label = rect("evaluation-label");
-                let status = rect("evaluation-status");
-                assert!(!overlaps(score, label), "label overlaps score at {size:?}");
-                assert!(
-                    !overlaps(score, status),
-                    "status overlaps score at {size:?}"
-                );
-                assert!(
-                    status[0] + status[2] <= board[0] + board[2] + 0.5,
-                    "status stays inside board width {size:?}"
-                );
+                if let Case::Scored { cp, .. } = case {
+                    let above = score[1] < board[1] + board[3] / 2.0;
+                    assert_eq!(above, (cp < 0) != flipped, "score sits on the leading side");
+                }
                 let tree = rt.accessibility_json();
                 let expected = match case {
                     Case::Scored { cp, preliminary } => {
@@ -373,22 +352,9 @@ fn evaluation_layout_stays_aligned_for_scores_and_orientation() {
                     meter_label, "Barra de avaliação",
                     "the meter must not repeat the score label at {size:?} {flipped}"
                 );
-                let visible_status = find(&tree, "evaluation-status").expect("status")["name"]
-                    .as_str()
-                    .expect("status label");
-                match case {
-                    Case::Scored { cp, preliminary } => {
-                        let side = if cp > 0 { "Brancas" } else { "Pretas" };
-                        assert!(visible_status.starts_with(side), "{visible_status}");
-                        assert_eq!(preliminary, visible_status.contains("preliminar"));
-                    }
-                    Case::Loading => assert_eq!(visible_status, "em andamento"),
-                    Case::Unavailable => assert_eq!(visible_status, "indisponível"),
-                }
                 rt.state
                     .data_mut()
-                    .real_result
-                    .as_mut()
+                    .result_mut()
                     .expect("fixture result")
                     .positions = original_positions.clone();
                 rt.state.data_mut().real_progress = None;
@@ -428,7 +394,14 @@ fn board_lines_follow_toggle_and_variation_feedback_is_visible() {
         rt.find("candidate-arrow-0").is_some(),
         "lines must be visible on the board outside the analysis tab"
     );
-    tap(&mut rt, "review-engine-toggle");
+    tap(&mut rt, "review-menu-trigger");
+    tap(&mut rt, "review-menu-settings");
+    tap(&mut rt, "dialog-live-engine");
+    rt.state.review.settings_open = false;
+    rt.invalidate();
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
     assert!(!rt.state.preferences.live_engine);
     assert!(
         rt.find("candidate-arrow-0").is_none(),
@@ -461,7 +434,7 @@ fn analyzed_feedback_graph_and_critical_navigation_are_interactive() {
     tap(&mut rt, "session-1");
     tap(&mut rt, "move-11");
     assert!(rt.presented("move-feedback").is_some());
-    tap(&mut rt, "review-tabs/segment2");
+    tap(&mut rt, "review-tabs/segment1");
     tap(&mut rt, "evaluation-graph");
     assert_eq!(
         rt.state.ply(),
@@ -483,7 +456,7 @@ fn analyzed_feedback_graph_and_critical_navigation_are_interactive() {
         11,
         "Shift+Right finds the next critical analyzed move"
     );
-    rt.state.data_mut().real_result = None;
+    rt.state.data_mut().set_result(None);
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.presented("move-feedback").is_none());
@@ -494,10 +467,8 @@ fn candidates_play_legal_variations_without_changing_the_mainline() {
     tap(&mut rt, "session-1");
     tap(&mut rt, "move-8");
     let original = rt.state.game().board(8);
-    tap(&mut rt, "review-tabs/segment1");
+    tap(&mut rt, "review-tabs/segment0");
     tap(&mut rt, "candidate-1");
-    assert_eq!(rt.state.selected_candidate(), 1);
-    tap(&mut rt, "explore-line");
     assert!(rt.state.active_variation().is_some());
     for _ in 0..240 {
         rt.frame(1.0 / 60.0);
@@ -539,8 +510,8 @@ fn variation_moves_navigate_directly_and_restore_their_origin() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
     tap(&mut rt, "move-8");
-    tap(&mut rt, "review-tabs/segment1");
-    tap(&mut rt, "explore-line");
+    tap(&mut rt, "review-tabs/segment0");
+    tap(&mut rt, "candidate-0");
     let index = rt.state.active_variation().expect("candidate variation");
     assert!(rt.state.variations()[index].len() > 0);
     tap(&mut rt, "review-tabs/segment0");
@@ -696,16 +667,49 @@ fn promotion_dialog_applies_selected_piece() {
     assert_eq!(rt.state.promotion_pending(), None);
 }
 #[test]
+fn promotion_keyboard_cancels_then_underpromotes_and_exits_the_variation() {
+    let mut rt = runtime();
+    tap(&mut rt, "session-1");
+    rt.state.data_mut().game =
+        game::parse("[SetUp \"1\"]\n[FEN \"7k/P7/8/8/8/8/4K3/8 w - - 0 1\"]\n\n1. a8=Q+ *")
+            .unwrap();
+    rt.state.go_to(0);
+    rt.state.data_mut().variations.clear();
+    rt.state.click_square(8);
+    rt.state.click_square(0);
+    rt.invalidate();
+    rt.frame(0.0);
+    let key = |key| rune::KeyEvent {
+        key,
+        mods: Default::default(),
+    };
+    rt.key(key(rune::Key::Escape));
+    rt.frame(0.);
+    assert_eq!(rt.state.promotion_pending(), None);
+    assert!(rt.state.variations().is_empty());
+    rt.state.click_square(8);
+    rt.state.click_square(0);
+    rt.invalidate();
+    rt.frame(0.);
+    rt.key(key(rune::Key::Text("4".into())));
+    rt.frame(0.);
+    assert_eq!(rt.state.variations().san(0), ["a8=N"]);
+    rt.key(key(rune::Key::Escape));
+    rt.frame(0.);
+    assert!(rt.state.active_variation().is_none());
+}
+#[test]
 fn review_settings_and_analysis_states_work() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
-    tap(&mut rt, "review-settings");
+    tap(&mut rt, "review-menu-trigger");
+    tap(&mut rt, "review-menu-settings");
     tap(&mut rt, "dialog-feedback");
     assert!(!rt.state.preferences.feedback);
     tap(&mut rt, "dialog-lines/segment2");
     assert_eq!(rt.state.preferences.lines, 3);
     tap(&mut rt, "close");
-    rt.state.data_mut().real_result = None;
+    rt.state.data_mut().set_result(None);
     rt.state.data_mut().real_progress = Some((2, 17));
     rt.invalidate();
     rt.frame(0.0);
@@ -717,6 +721,34 @@ fn review_settings_and_analysis_states_work() {
     rt.frame(0.0);
     assert!(rt.presented("analysis-error").is_some());
     assert!(rt.presented("retry-analysis").is_some());
+}
+
+#[test]
+fn the_export_dialog_chooses_a_policy_and_owns_the_keyboard() {
+    use crate::features::export::PolicyChoice;
+    let mut rt = runtime();
+    tap(&mut rt, "session-1");
+    assert!(rt.presented("export-run").is_none());
+    tap(&mut rt, "export-annotated-pgn");
+    assert!(rt.presented("export-run").is_some());
+    let ply = rt.state.ply();
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Right,
+        mods: Default::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.ply(), ply);
+    // Without a script there is nothing to export yet, but the dialog stays reachable.
+    tap(&mut rt, "export-policy/segment3");
+    assert_eq!(rt.state.export_choice().policy, PolicyChoice::Custom);
+    assert!(!rt.state.can_export_pgn());
+    tap(&mut rt, "close");
+    assert!(!rt.state.review.export_open);
+    tap(&mut rt, "export-annotated-pgn");
+    tap(&mut rt, "export-policy/segment1");
+    tap(&mut rt, "export-preview");
+    assert!(rt.state.preview_open());
+    assert!(!rt.state.review.export_open);
 }
 
 #[test]
@@ -740,15 +772,16 @@ fn sidebar_navigation_preserves_draft_and_settings_return_target() {
     rt.state.load_fixture();
     rt.invalidate();
     rt.frame(0.0);
-    tap(&mut rt, "continue");
-    assert_eq!(rt.state.page, Page::Configure);
-    tap(&mut rt, "home-nav");
-    assert_eq!(rt.state.page, Page::Home);
+    rt.state.prepare();
+    rt.invalidate();
+    tap(&mut rt, "import-back");
+    assert_eq!(rt.state.page, Page::Home, "the chosen game can be swapped");
     assert_eq!(rt.state.import.pgn.text, game::DEMO_PGN);
-    tap(&mut rt, "continue");
+    rt.state.prepare();
+    rt.invalidate();
     tap(&mut rt, "settings-nav");
     tap(&mut rt, "settings-nav");
-    tap(&mut rt, "settings-close");
+    leave_settings(&mut rt);
     assert_eq!(rt.state.page, Page::Configure);
     tap(&mut rt, "history-nav");
     tap(&mut rt, "home-nav");
@@ -810,7 +843,7 @@ fn right_sidebar_shortcut_is_scoped_and_independent() {
     );
     tap(&mut rt, "session-1");
     tap(&mut rt, "move-11");
-    tap(&mut rt, "review-tabs/segment1");
+    tap(&mut rt, "review-tabs/segment0");
     let orientation = rt.state.flipped();
     for opened in [false, true, false, true] {
         rt.key(toggle_review_key());
@@ -821,7 +854,7 @@ fn right_sidebar_shortcut_is_scoped_and_independent() {
             "right shortcut must leave left sidebar open"
         );
         assert_eq!(rt.state.ply(), 11);
-        assert_eq!(rt.state.review_tab(), state::ReviewTab::Analysis);
+        assert_eq!(rt.state.review_tab(), state::ReviewTab::Moves);
         assert_eq!(rt.state.flipped(), orientation);
     }
     let mut shifted = toggle_review_key();
@@ -832,7 +865,8 @@ fn right_sidebar_shortcut_is_scoped_and_independent() {
         rt.state.review_sidebar.is_open(),
         "extra Shift must not toggle right sidebar"
     );
-    tap(&mut rt, "review-settings");
+    tap(&mut rt, "review-menu-trigger");
+    tap(&mut rt, "review-menu-settings");
     rt.key(toggle_review_key());
     rt.frame(1.0);
     assert!(
@@ -882,7 +916,7 @@ fn toggling_review_panels_keeps_the_active_variation() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
     tap(&mut rt, "move-8");
-    tap(&mut rt, "review-tabs/segment1");
+    tap(&mut rt, "review-tabs/segment0");
     rt.state.explore_candidate();
     rt.state.review.playing = false;
     let active = rt
@@ -897,7 +931,7 @@ fn toggling_review_panels_keeps_the_active_variation() {
         assert_eq!(rt.state.active_variation(), Some(active));
         assert_eq!(rt.state.variations()[active].cursor, cursor);
         assert_eq!(rt.state.variations().san(active), moves);
-        assert_eq!(rt.state.review_tab(), state::ReviewTab::Analysis);
+        assert_eq!(rt.state.review_tab(), state::ReviewTab::Moves);
     }
 }
 
@@ -922,7 +956,7 @@ fn summary(id: i64) -> engineroom_backend::db::games::GameSummary {
 #[test]
 fn history_actions_remain_available_at_desktop_and_small_sizes() {
     for size in [(1920.0, 1080.0), (1024.0, 768.0), (720.0, 560.0)] {
-        let mut rt = rune::App::new(spec()).headless_runtime(
+        let mut rt = app().headless_runtime(
             size,
             Env {
                 system_dark: true,
@@ -934,7 +968,12 @@ fn history_actions_remain_available_at_desktop_and_small_sizes() {
         rt.state.history.total = 1;
         rt.invalidate();
         rt.frame(0.0);
-        for key in ["open-1", "reanalyze-1", "delete-1"] {
+        for key in [
+            "open-1",
+            "more-1",
+            "history-search",
+            "history-period-trigger",
+        ] {
             let at = rt
                 .find(key)
                 .unwrap_or_else(|| panic!("{key} missing at {size:?}"));
@@ -989,14 +1028,13 @@ fn history_pages_append_without_duplicates_and_track_total() {
 #[test]
 fn file_drop_zone_works_at_desktop_and_small_sizes() {
     for size in [(1920.0, 1080.0), (1024.0, 768.0), (720.0, 560.0)] {
-        let mut rt = rune::App::new(spec()).headless_runtime(
+        let mut rt = app().headless_runtime(
             size,
             Env {
                 system_dark: true,
                 scale: 1.0,
             },
         );
-        rt.state.import.source = state::ImportSource::File;
         rt.invalidate();
         rt.frame(0.0);
         let at = rt
@@ -1029,7 +1067,6 @@ fn file_drop_zone_works_at_desktop_and_small_sizes() {
 #[test]
 fn file_drop_without_pointer_position_reaches_import_screen() {
     let mut rt = runtime();
-    rt.state.import.source = state::ImportSource::File;
     rt.invalidate();
     rt.frame(0.0);
     rt.drop_files(vec!["game.txt".into()], None);
@@ -1233,7 +1270,7 @@ fn compact_review_keeps_board_navigation_and_tools_inside_the_viewport() {
     assert!(board[2] >= 280.0);
     let playback = rt.presented("playback").unwrap().0;
     assert!(playback[1] + playback[3] <= 560.0);
-    tap(&mut rt, "compact-review-tabs/segment2");
+    tap(&mut rt, "compact-review-tabs/segment1");
     assert!(rt.presented("chessboard").is_none());
     let panel = rt.presented("review-inspector").unwrap().0;
     assert!(panel[3] >= 200.0 && panel[1] + panel[3] <= 560.0);
@@ -1244,7 +1281,7 @@ fn compact_review_keeps_board_navigation_and_tools_inside_the_viewport() {
     assert!(rt.presented("chessboard").is_some());
     rt.key(toggle_review_key());
     rt.frame(1.0);
-    assert_eq!(rt.state.review_tab(), state::ReviewTab::Analysis);
+    assert_eq!(rt.state.review_tab(), state::ReviewTab::Moves);
     assert!(rt.presented("review-inspector").is_some());
     tap(&mut rt, "compact-review-tabs/segment0");
     assert!(rt.presented("chessboard").is_some());
@@ -1255,7 +1292,7 @@ fn compact_review_keeps_board_navigation_and_tools_inside_the_viewport() {
 fn review_shortcuts_work_from_inspector_and_respect_dialogs() {
     let mut rt = runtime();
     tap(&mut rt, "session-1");
-    tap(&mut rt, "review-tabs/segment2");
+    tap(&mut rt, "review-tabs/segment1");
     let key = |key| rune::KeyEvent {
         key,
         mods: Default::default(),
@@ -1281,7 +1318,8 @@ fn review_shortcuts_work_from_inspector_and_respect_dialogs() {
     rt.key(key(rune::Key::End));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.ply(), rt.state.game().moves.len());
-    tap(&mut rt, "review-settings");
+    tap(&mut rt, "review-menu-trigger");
+    tap(&mut rt, "review-menu-settings");
     assert!(rt.state.review.settings_open);
     let ply = rt.state.ply();
     rt.key(key(rune::Key::Left));
@@ -1293,21 +1331,17 @@ fn review_shortcuts_work_from_inspector_and_respect_dialogs() {
 }
 
 #[test]
-fn history_filter_and_delete_confirmation_handle_errors_and_escape() {
+fn history_menu_and_delete_confirmation_handle_errors_and_escape() {
     let mut rt = runtime();
     rt.state.page = Page::History;
     let mut game = summary(1);
     game.white = "José".into();
     rt.state.history.items.push(game);
     rt.state.history.total = 1;
-    rt.state.history.filter.replace_text("JOSE");
     rt.invalidate();
     rt.frame(0.0);
-    assert!(
-        rt.find("delete-1").is_some(),
-        "accent-insensitive filter finds the player"
-    );
-    tap(&mut rt, "delete-1");
+    tap(&mut rt, "more-1");
+    tap(&mut rt, "history-menu-delete");
     assert_eq!(rt.state.history.confirm_delete, Some(1));
     tap(&mut rt, "history-delete-confirm");
     assert!(rt.state.history.delete_error.is_some());
@@ -1334,7 +1368,7 @@ fn history_filter_and_delete_confirmation_handle_errors_and_escape() {
 
 #[test]
 fn history_delete_confirmation_and_error_are_visible_at_minimum_size() {
-    let mut rt = rune::App::new(spec()).headless_runtime(
+    let mut rt = app().headless_runtime(
         (720.0, 560.0),
         Env {
             system_dark: true,
@@ -1383,7 +1417,7 @@ fn text_file_drop_accepts_extension_and_rejects_other_formats() {
 fn analysis_glare_only_animates_while_running_and_motion_is_enabled() {
     let mut rt = runtime();
     rt.state.page = Page::Review;
-    rt.state.data_mut().real_result = None;
+    rt.state.data_mut().set_result(None);
     rt.state.data_mut().real_progress = Some((3, 17));
     rt.invalidate();
     rt.frame(0.0);
@@ -1431,7 +1465,7 @@ fn board_candidate_roots_match_playable_lines() {
 
 #[test]
 fn plays_stockfish_and_opens_the_completed_game_for_review_at_minimum_size() {
-    let mut rt = rune::App::new(spec()).headless_runtime(
+    let mut rt = app().headless_runtime(
         (720.0, 560.0),
         Env {
             system_dark: true,
@@ -1467,7 +1501,7 @@ fn plays_stockfish_and_opens_the_completed_game_for_review_at_minimum_size() {
 #[test]
 fn play_move_list_navigates_without_overwriting_the_match_in_small_and_large_windows() {
     for size in [(720.0, 560.0), (1440.0, 1080.0)] {
-        let mut rt = rune::App::new(spec()).headless_runtime(
+        let mut rt = app().headless_runtime(
             size,
             Env {
                 system_dark: true,
@@ -1747,7 +1781,7 @@ fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
     let mut state = State::fixture();
     state.go_to(0);
     state.preferences.lines = 2;
-    let lines = &mut state.data_mut().real_result.as_mut().unwrap().positions[0].lines;
+    let lines = &mut state.data_mut().result_mut().unwrap().positions[0].lines;
     lines[0].pv = ["e2e4", "e7e5", "g1f3"]
         .map(|s| s.parse().unwrap())
         .to_vec();
@@ -1758,12 +1792,8 @@ fn candidate_preview_follows_selection_and_stops_at_first_illegal_move() {
         state.data_mut().selected_candidate = selected;
         let preview = state.candidate_previews();
         assert_eq!(preview.len(), 2);
-        assert_eq!(preview[1 - selected].moves.len(), 1);
-        if selected == 0 {
-            assert_eq!(preview[0].san, ["e4", "e5", "Nf3"]);
-        } else {
-            assert_eq!(preview[1].san, ["d4", "d5"]);
-        }
+        assert_eq!(preview[0].san, ["e4", "e5", "Nf3"]);
+        assert_eq!(preview[1].san, ["d4", "d5"]);
     }
     state.explore_candidate();
     assert_eq!(state.variations().san(0), ["d4", "d5"]);
@@ -1790,7 +1820,11 @@ fn pages_and_switchable_panels_have_stable_identities() {
     rt.state.load_fixture();
     rt.invalidate();
     rt.frame(0.0);
-    tap(&mut rt, "continue");
+    rt.state.prepare();
+    rt.invalidate();
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
     present(&rt, "configure-page");
     assert!(rt.presented("import-page").is_none());
     tap(&mut rt, "history-nav");
@@ -1801,8 +1835,9 @@ fn pages_and_switchable_panels_have_stable_identities() {
     present(&rt, "settings-preferences");
     for (tab, key) in [
         ("settings-tabs/segment1", "settings-analysis"),
-        ("settings-tabs/segment2", "settings-storage"),
-        ("settings-tabs/segment3", "settings-about"),
+        ("settings-tabs/segment2", "settings-shortcuts"),
+        ("settings-tabs/segment3", "settings-storage"),
+        ("settings-tabs/segment4", "settings-about"),
     ] {
         tap(&mut rt, tab);
         present(&rt, key);
@@ -1824,12 +1859,10 @@ fn pages_and_switchable_panels_have_stable_identities() {
     present(&rt, "review-inspector-header");
     present(&rt, "review-moves");
     tap(&mut rt, "review-tabs/segment1");
-    present(&rt, "review-analysis");
-    assert!(rt.presented("review-moves").is_none());
-    tap(&mut rt, "review-tabs/segment2");
     present(&rt, "review-summary");
+    assert!(rt.presented("review-moves").is_none());
     // The empty summary shares the same keyed root.
-    rt.state.data_mut().real_result = None;
+    rt.state.data_mut().set_result(None);
     rt.invalidate();
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
@@ -2081,6 +2114,21 @@ fn long_move_list_builds_a_window_and_reveals_the_current_move() {
 }
 
 #[test]
+fn move_index_reuses_navigation_and_invalidates_on_branch() {
+    use crate::components::review::{move_index, move_row_key};
+    let mut state = State::fixture();
+    let initial = move_index(&state);
+    state.go_to(3);
+    assert!(std::rc::Rc::ptr_eq(&initial, &move_index(&state)));
+    assert_eq!(move_row_key(&state, 4).as_deref(), Some("move-row-3"));
+    state.explore_candidate();
+    assert!(!std::rc::Rc::ptr_eq(&initial, &move_index(&state)));
+    assert_eq!(move_row_key(&state, 4).as_deref(), Some("move-row-4"));
+    assert_eq!(move_row_key(&state, 0), None);
+    assert_eq!(move_row_key(&state, usize::MAX), None);
+}
+
+#[test]
 fn move_rows_cover_every_ply_once_around_branches() {
     let end = State::fixture().game().moves.len();
     // A branch at the start, after a white move (splitting its row), after a
@@ -2091,9 +2139,14 @@ fn move_rows_cover_every_ply_once_around_branches() {
             state.go_to(root);
             state.explore_candidate();
         }
-        let rows = crate::components::review::move_rows(&state);
+        let index = crate::components::review::move_index(&state);
+        let rows = index.rows();
+        assert!(std::rc::Rc::ptr_eq(
+            &index,
+            &crate::components::review::move_index(&state)
+        ));
         let mut covered = Vec::new();
-        for row in &rows {
+        for row in rows {
             if let crate::components::review::MoveRow::Line { start, len, .. } = *row {
                 covered.extend(start + 1..=start + len);
             }
@@ -2110,7 +2163,15 @@ fn move_rows_cover_every_ply_once_around_branches() {
         }
         for ply in 1..=end {
             let key = crate::components::review::move_row_key(&state, ply).expect("row");
-            assert!(key.starts_with("move-row-"));
+            let expected = rows
+                .iter()
+                .find(|row| {
+                    matches!(**row,
+                crate::components::review::MoveRow::Line { start, len, .. }
+                    if start < ply && ply <= start + len)
+                })
+                .unwrap();
+            assert_eq!(key, expected.key());
         }
     }
 }
@@ -2150,4 +2211,179 @@ fn entering_a_variation_late_in_a_long_game_reveals_its_move() {
         cell[1] >= viewport[1] - 1.0 && cell[1] + cell[3] <= viewport[1] + viewport[3] + 1.0,
         "{key} {cell:?} lies within the move list {viewport:?}"
     );
+}
+
+#[test]
+fn puzzle_shortcuts_survive_the_pressed_button_leaving() {
+    let mut rt = runtime();
+    rt.state.page = Page::Puzzles;
+    rt.state.puzzles = crate::puzzles::Training::fixture();
+    rt.frame(1.0 / 60.0);
+    let key = |text: &str| rune::KeyEvent {
+        key: rune::Key::Text(text.into()),
+        mods: Default::default(),
+    };
+    tap(&mut rt, "puzzle-adaptive");
+    rt.key(key("h"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.puzzles.round.hint, 1, "focus left with the button");
+    tap(&mut rt, "puzzle-reveal");
+    assert!(rt.state.puzzles.round.done());
+    rt.key(key("f"));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.puzzles.round.flipped);
+    // Enter brings the next puzzle, and then must not reach another control.
+    let press = |rt: &mut Runtime<State>, key| {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    press(&mut rt, rune::Key::Enter);
+    assert!(
+        !rt.state.puzzles.round.done(),
+        "Enter brings the next puzzle"
+    );
+    let tries = rt.state.puzzles.score.tries;
+    press(&mut rt, rune::Key::Enter);
+    assert_eq!(rt.state.puzzles.score.tries, tries);
+    assert!(!rt.state.puzzles.auto_next);
+    rt.state.puzzles.round.flipped = false;
+    // Commands stay with their page and leave modified keys alone.
+    let mut ctrl = key("f");
+    ctrl.mods.ctrl = true;
+    rt.key(ctrl);
+    assert!(!rt.state.puzzles.round.flipped);
+    rt.state.page = Page::Settings;
+    rt.frame(1.0 / 60.0);
+    rt.key(key("f"));
+    assert!(!rt.state.puzzles.round.flipped);
+}
+
+#[test]
+fn the_better_move_is_shown_once_and_returns_to_the_mistake() {
+    let mut rt = runtime();
+    tap(&mut rt, "session-1");
+    tap(&mut rt, "move-8");
+    let (best, san) = rt
+        .state
+        .better_move(8)
+        .expect("a mistake has a better move");
+    tap(&mut rt, "show-better");
+    let line = rt.state.active_variation().expect("better line");
+    assert_eq!(rt.state.ply(), 7, "the line starts before the mistake");
+    assert_eq!(rt.state.variations().node(line, 1).played, Some(best));
+    assert_eq!(rt.state.variations().san(line)[0], san);
+    assert_eq!(rt.state.variations()[line].cursor, 1);
+    assert!(!rt.state.review.playing);
+    tap(&mut rt, "card-return");
+    assert_eq!(rt.state.ply(), 8, "back on the mistake, not before it");
+    assert!(rt.state.active_variation().is_none());
+    tap(&mut rt, "show-better");
+    assert_eq!(rt.state.variations().len(), 1, "the line is reused");
+    tap(&mut rt, "return-mainline");
+    assert_eq!(rt.state.ply(), 8);
+}
+
+#[test]
+fn mistakes_and_quality_counts_lead_to_their_moves() {
+    use engineroom_backend::review::types::FocusSide;
+    let mut rt = runtime();
+    tap(&mut rt, "session-1");
+    rt.state.choose_player(FocusSide::Black);
+    rt.invalidate();
+    rt.frame(0.0);
+    for ply in [8, 16, 8] {
+        tap(&mut rt, "next-mistake");
+        assert_eq!(rt.state.ply(), ply, "mistakes start over at the end");
+    }
+    tap(&mut rt, "review-tabs/segment1");
+    // Blunders are the last category; only White has one.
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("quality-6-b") && !e.focusable)
+    );
+    tap(&mut rt, "quality-6-w");
+    assert_eq!(rt.state.ply(), 11);
+    assert_eq!(rt.state.review_tab(), state::ReviewTab::Moves);
+}
+
+#[test]
+fn a_finished_analysis_opens_its_summary_unless_a_position_is_open() {
+    use engineroom_backend::review::types::{Envelope, Event};
+    for (ply, tab) in [(0, state::ReviewTab::Summary), (3, state::ReviewTab::Moves)] {
+        let mut state = State::fixture();
+        let result = state.real_result().clone().expect("fixture result");
+        let data = state.data_mut();
+        data.set_result(None);
+        data.ply = ply;
+        data.session.open("done".into());
+        let key = state.workspace.active.expect("review");
+        let entry = state.review_mut_by_key(key).expect("entry");
+        entry.apply_envelope(Envelope {
+            session_id: "done".into(),
+            sequence: 1,
+            request_id: None,
+            event: Event::Completed { result },
+        });
+        assert_eq!(state.review_tab(), tab, "from ply {ply}");
+    }
+}
+
+#[test]
+fn sessions_saved_on_the_former_analysis_tab_open_on_moves() {
+    let tab: state::ReviewTab = serde_json::from_str("\"Analysis\"").expect("known tab");
+    assert_eq!(tab, state::ReviewTab::Moves);
+    assert_eq!(serde_json::to_string(&tab).expect("tab"), "\"Moves\"");
+}
+
+#[test]
+fn the_puzzle_hub_opens_records_and_a_theme() {
+    let mut rt = runtime();
+    rt.state.puzzles = puzzles::Training::fixture_with_progress();
+    rt.state.page = Page::Puzzles;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.find("puzzle-curve").is_some() && rt.find("puzzle-records-list").is_none());
+    tap(&mut rt, "puzzle-records");
+    assert!(rt.find("puzzle-records-list").is_some());
+    tap(&mut rt, "puzzle-records");
+    tap(&mut rt, "topic-pin");
+    assert_eq!(rt.state.puzzles.mode, puzzles::Mode::Topic);
+    assert_eq!(rt.state.puzzles.topic, Some("pin"));
+}
+
+#[test]
+fn return_analyses_the_selected_game_and_only_selects_another() {
+    let mut rt = runtime();
+    fixtures::chess_listing(&mut rt.state);
+    rt.invalidate();
+    rt.frame(0.0);
+    let enter = |rt: &mut Runtime<State>| {
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: Default::default(),
+        });
+        rt.frame(1.0 / 60.0);
+    };
+    tap(&mut rt, "chess-game-2");
+    assert_eq!(rt.state.import.chess.selected, Some(2));
+    assert_eq!(rt.state.page, Page::Home);
+    rt.state.import.chess.select(0);
+    rt.invalidate();
+    rt.frame(0.0);
+    enter(&mut rt);
+    assert_eq!(
+        rt.state.page,
+        Page::Home,
+        "the focused row was not selected"
+    );
+    assert_eq!(rt.state.import.chess.selected, Some(2));
+    enter(&mut rt);
+    assert_eq!(rt.state.page, Page::Review);
+    assert_eq!(rt.state.game().black, "Torre-Quieta");
 }

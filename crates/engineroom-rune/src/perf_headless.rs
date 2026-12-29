@@ -44,12 +44,10 @@ fn key(rt: &mut Runtime<State>, key: Key) {
 fn open_real_game(rt: &mut Runtime<State>) {
     tap(rt, "pgn-editor/scroll/input");
     key(rt, Key::Text(GAME.into()));
-    tap(rt, "continue");
-    assert_eq!(rt.state.page, Page::Configure);
-    assert_eq!(rt.state.game().moves.len(), 45);
-    assert_eq!(rt.state.game().white, "Adolf Anderssen");
     tap(rt, "start-review");
     assert_eq!(rt.state.page, Page::Review);
+    assert_eq!(rt.state.game().moves.len(), 45);
+    assert_eq!(rt.state.game().white, "Adolf Anderssen");
 }
 
 #[test]

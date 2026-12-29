@@ -67,7 +67,7 @@ impl TaskDone {
 pub(crate) enum TaskState {
     /// A tarefa ainda está em execução (inclui a reserva pré-spawn).
     Running,
-    /// A tarefa já concluiu e publicou seu desfecho.
+    /// O trabalho terminou e a chave já pode ser reutilizada.
     Finished,
 }
 
@@ -140,17 +140,6 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
         }
     }
 
-    /// Marca a tarefa como concluída e acorda quem aguarda o sinal.
-    ///
-    /// The entry is marked before `done` fires, so whoever wakes on `done`
-    /// already observes [`TaskState::Finished`]. A finished entry cannot be
-    /// pruned or replaced before this mark, so the key still names this
-    /// supervisor's own task.
-    fn finish(&self, key: &K, generation: u64, done: &watch::Sender<bool>) {
-        self.mark_finished(key, generation);
-        done.send_replace(true);
-    }
-
     /// Marks `key` finished if it still names the spawn `generation`.
     fn mark_finished(&self, key: &K, generation: u64) {
         if let Some(tasks) = lock(&self.state).as_mut()
@@ -164,12 +153,13 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
     /// Registra `key` antes do spawn e dispara `make` sob um supervisor.
     ///
     /// `make` recebe o token de cancelamento e constrói o futuro da tarefa,
-    /// que publica o próprio desfecho (exceto quando cancelada, conforme a
-    /// semântica de cada chamador). Se o futuro entrar em panic sem ter
+    /// que devolve a ação de publicação. A chave é liberada antes de publicar,
+    /// para que a interface possa repetir a operação ao receber o resultado.
+    /// Se o futuro entrar em panic sem ter
     /// sido cancelado, o supervisor publica `on_failure` com
     /// [`BackendError::TaskFailed`]; cancelamentos do `JoinHandle` pelo
     /// runtime não são tratados como falha da tarefa.
-    pub(crate) fn spawn_tracked<F, Fut>(
+    pub(crate) fn spawn_tracked<F, Fut, Publish>(
         self: &Arc<Self>,
         runtime: &tokio::runtime::Handle,
         key: K,
@@ -179,7 +169,8 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
     ) -> (Spawned, Option<TaskDone>)
     where
         F: FnOnce(Cancellation) -> Fut + Send + 'static,
-        Fut: Future<Output = ()> + Send + 'static,
+        Fut: Future<Output = Publish> + Send + 'static,
+        Publish: FnOnce() + Send + 'static,
     {
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (done_tx, done_rx) = watch::channel(false);
@@ -193,17 +184,6 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
             closed: cancel_rx.clone(),
             revision: None,
         });
-        // A job is finished as soon as it returns (it already published its
-        // outcome), so a host that re-submits right after draining that
-        // outcome is never deduplicated against it.
-        let job = {
-            let registry = self.clone();
-            let key = key.clone();
-            async move {
-                job.await;
-                registry.mark_finished(&key, generation);
-            }
-        };
         // The registry stays locked until the supervisor handle is stored:
         // a concurrent `begin_shutdown` must never take an entry whose
         // supervisor it could not await. Spawning does not block, and the
@@ -220,13 +200,18 @@ impl<K: Clone + Eq + Hash + Send + 'static> TaskRegistry<K> {
         let registry = self.clone();
         let running_key = key.clone();
         let supervisor = runtime.spawn(async move {
-            if let Err(error) = inner.await
-                && error.is_panic()
-                && !*cancel_rx.borrow()
-            {
-                on_failure(BackendError::TaskFailed(kind));
+            let outcome = inner.await;
+            // An event can wake a host that immediately reuses this key.
+            // Do not hold the registry mutex while invoking host callbacks.
+            registry.mark_finished(&running_key, generation);
+            match outcome {
+                Ok(publish) => publish(),
+                Err(error) if error.is_panic() && !*cancel_rx.borrow() => {
+                    on_failure(BackendError::TaskFailed(kind));
+                }
+                Err(_) => {}
             }
-            registry.finish(&running_key, generation, &done_tx);
+            done_tx.send_replace(true);
         });
         tasks.insert(
             key,

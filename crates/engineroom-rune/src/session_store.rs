@@ -6,13 +6,16 @@ use crate::{
     state::{ImportSource, Page, Profile, ReviewTab, SettingsSection, WorkspaceReview},
     variation::Variations,
 };
-use engineroom_backend::review::types::{Classification, ReviewConfig};
+use engineroom_backend::review::{
+    core,
+    types::{Classification, ReviewConfig},
+};
 use serde::{Deserialize, Serialize};
 use shakmaty::{CastlingMode, Chess, Color, Position, fen::Fen, uci::UciMove};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Mutex, mpsc},
     thread,
     time::Duration,
 };
@@ -40,6 +43,10 @@ pub(crate) struct ReviewView {
     pub profile: Profile,
     pub depth: usize,
     pub manual_time: bool,
+    /// Player whose moves the critical list and training use. Sessions
+    /// saved before it existed restore the board-bottom suggestion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<engineroom_backend::review::types::LearningFocus>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SavedReview {
@@ -73,7 +80,7 @@ impl SavedVariation {
         Self {
             root_ply: v.root_ply,
             branch_from: v.branch_from,
-            fen: lines.node(i, 0).fen.clone(),
+            fen: core::fen(&lines.node(i, 0).position),
             moves,
             cursor: v.cursor,
             classifications,
@@ -101,7 +108,7 @@ impl SavedVariation {
             .map_err(|e| e.to_string())?;
         let (i, start) = if let Some((parent, split)) = self.branch_from {
             if self.root_ply != previous[parent].root_ply
-                || self.fen != previous.node(parent, 0).fen
+                || self.fen != core::fen(&previous.node(parent, 0).position)
                 || split > self.moves.len()
                 || self.moves[..split]
                     .iter()
@@ -282,12 +289,17 @@ pub(crate) struct Globals {
     pub play_rating: u32,
     #[serde(default)]
     pub play_side: crate::play::Side,
+    /// The session visited last. Absent in older workspaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_session: Option<SessionKey>,
     /// Absent in legacy workspaces, where preferences supplied folder definitions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<crate::session_style::SessionPresentation>,
 }
 pub(crate) struct Restored {
-    pub document: Document,
+    pub globals: Globals,
+    pub session_order: Vec<SessionKey>,
+    pub pgn: String,
     pub reviews: Vec<WorkspaceReview>,
     pub plays: Vec<PlaySession>,
     pub draft: Option<Game>,
@@ -304,20 +316,20 @@ impl Document {
         {
             return Err("Workspace fora dos limites.".into());
         }
-        let mut reviews = Vec::new();
-        for saved in &self.reviews {
-            if saved.key == 0 || reviews.iter().any(|v: &WorkspaceReview| v.key == saved.key) {
-                return Err("Identificador de revisão duplicado ou inválido.".into());
-            }
-            reviews.push(WorkspaceReview::restore(saved.clone())?);
+        let mut keys = std::collections::BTreeSet::new();
+        if self
+            .reviews
+            .iter()
+            .any(|saved| saved.key == 0 || !keys.insert(saved.key))
+        {
+            return Err("Identificador de revisão duplicado ou inválido.".into());
         }
-        let mut plays = Vec::new();
-        for saved in &self.plays {
-            if plays.iter().any(|v: &PlaySession| v.key == saved.key) {
-                return Err("Identificador de partida duplicado.".into());
-            }
-            plays.push(saved.clone().restore()?);
+        keys.clear();
+        if self.plays.iter().any(|saved| !keys.insert(saved.key)) {
+            return Err("Identificador de partida duplicado.".into());
         }
+        let reviews = map_sessions(self.reviews, WorkspaceReview::restore)?;
+        let plays = map_sessions(self.plays, SavedPlay::restore)?;
         let draft = if self.globals.page == Page::Configure
             || (self.globals.page == Page::Settings
                 && self.globals.previous_page == Page::Configure)
@@ -326,10 +338,9 @@ impl Document {
         } else {
             None
         };
-        let mut document = self;
-        let existing = std::mem::take(&mut document.session_order);
+        let mut session_order = Vec::with_capacity(reviews.len() + plays.len());
         let mut seen = std::collections::BTreeSet::new();
-        for key in existing {
+        for key in self.session_order {
             let exists = match key {
                 crate::session_style::SessionKey::Review(key) => {
                     reviews.iter().any(|entry| entry.key == key)
@@ -339,28 +350,72 @@ impl Document {
                 }
             };
             if exists && seen.insert(key) {
-                document.session_order.push(key);
+                session_order.push(key);
             }
         }
         for review in &reviews {
             let key = crate::session_style::SessionKey::Review(review.key);
             if seen.insert(key) {
-                document.session_order.push(key);
+                session_order.push(key);
             }
         }
         for play in &plays {
             let key = crate::session_style::SessionKey::Play(play.key);
             if seen.insert(key) {
-                document.session_order.push(key);
+                session_order.push(key);
             }
         }
         Ok(Restored {
-            document,
+            globals: self.globals,
+            session_order,
+            pgn: self.pgn,
             reviews,
             plays,
             draft,
         })
     }
+}
+
+/// Threads used to decode and replay sessions. The engine and the backend start
+/// at the same time, so restoration leaves them some of the CPU.
+const RESTORE_THREADS: usize = 4;
+
+/// Applies `restore` to every session on a few threads, keeping their order.
+/// Reports the first failure in session order, as a sequential pass would.
+fn map_sessions<T: Send, R: Send>(
+    items: Vec<T>,
+    restore: impl Fn(T) -> Result<R, String> + Sync,
+) -> Result<Vec<R>, String> {
+    // Checked first: on Linux, asking for the parallelism reads cgroup files,
+    // which costs a good part of a small workspace's restore.
+    if items.len() < 2 {
+        return items.into_iter().map(restore).collect();
+    }
+    let threads = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(RESTORE_THREADS)
+        .min(items.len());
+    let mut slots: Vec<_> = items.iter().map(|_| None).collect();
+    // Sessions differ widely in size, so each thread takes the next free one.
+    let queue = Mutex::new(items.into_iter().zip(&mut slots));
+    let work = || {
+        loop {
+            let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+            let Some((item, slot)) = next else { break };
+            *slot = Some(restore(item));
+        }
+    };
+    thread::scope(|scope| {
+        for _ in 1..threads {
+            scope.spawn(work);
+        }
+        work();
+    });
+    drop(queue);
+    slots
+        .into_iter()
+        .map(|slot| slot.expect("every session was restored"))
+        .collect()
 }
 
 /// A checkpoint contains replacement records and tombstones for the touched
@@ -462,17 +517,9 @@ impl Store {
         let worker = thread::spawn(move || {
             let sqlite_path = path.with_extension("sqlite3");
             let loaded = Database::load(&sqlite_path, &path);
-            let mut seed = Delta::default();
-            let (mut database, initial) = match loaded {
-                Ok((db, mut restored)) => {
-                    if db.generation == 0
-                        && let Some(restored) = &mut restored
-                    {
-                        seed = Delta::from_document(restored.document.clone());
-                    }
-                    (Some(db), Ok(restored))
-                }
-                Err(error) => (None, Err(error)),
+            let (mut database, mut seed, initial) = match loaded {
+                Ok((db, restored, seed)) => (Some(db), seed, Ok(restored)),
+                Err(error) => (None, Delta::default(), Err(error)),
             };
             let _ = tx.send(Event::Loaded(initial));
             wake();
@@ -595,7 +642,8 @@ pub(crate) fn benchmark_writer(path: PathBuf, initial: Document) -> impl FnMut(&
     }
 }
 
-fn read(path: &Path) -> Result<Option<Box<Restored>>, String> {
+/// Reads the legacy JSON workspace, plus the records that seed its database.
+fn read(path: &Path) -> Result<Option<(Box<Restored>, Delta)>, String> {
     match fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("Ler sessões: {e}")),
@@ -605,7 +653,10 @@ fn read(path: &Path) -> Result<Option<Box<Restored>>, String> {
     let bytes = fs::read(path).map_err(|e| format!("Ler sessões: {e}"))?;
     let doc: Document =
         serde_json::from_slice(&bytes).map_err(|e| format!("Sessões inválidas: {e}"))?;
-    doc.hydrate().map(|r| Some(Box::new(r)))
+    let mut original = doc.clone();
+    let restored = doc.hydrate()?;
+    original.session_order.clone_from(&restored.session_order);
+    Ok(Some((Box::new(restored), Delta::from_document(original))))
 }
 #[cfg(test)]
 mod tests {
@@ -756,7 +807,7 @@ mod tests {
         assert_eq!(restored.plays.len(), 2);
         assert!(restored.plays.iter().all(|play| play.folder_id.is_none()));
         assert_eq!(
-            restored.document.session_order.len(),
+            restored.session_order.len(),
             restored.reviews.len() + restored.plays.len()
         );
     }
@@ -796,7 +847,7 @@ mod tests {
         let variation = s
             .variations()
             .san(s.active_variation().expect("candidate variation"));
-        s.data_mut().review_tab = ReviewTab::Analysis;
+        s.data_mut().review_tab = ReviewTab::Summary;
         for i in 0..15 {
             s.open_play_setup();
             s.play.rating = 1400 + i * 50;
@@ -831,7 +882,7 @@ mod tests {
         restored.activate_play(2);
         assert_eq!(restored.play.cursor(), 1);
         restored.activate_review(key);
-        assert_eq!(restored.review_tab(), ReviewTab::Analysis);
+        assert_eq!(restored.review_tab(), ReviewTab::Summary);
         assert_eq!(
             restored
                 .variations()
@@ -884,24 +935,18 @@ mod tests {
     fn restores_incomplete_analysis_as_resumable_not_completed() {
         let mut s = State::fixture();
         s.activate_review(s.workspace.active.expect("review"));
-        s.data_mut().real_result = None;
+        s.data_mut().set_result(None);
         s.data_mut().real_progress = Some((4, 17));
         s.bridge_error = None;
         let restored = roundtrip(&mut s);
         assert!(restored.real_result().is_none());
         assert_eq!(restored.real_progress(), Some((0, 17)));
-        // After restore the entry packs its own resumed progress into
-        // the sidebar status.
-        let packed = restored
-            .session_groups()
-            .into_iter()
-            .flat_map(|group| group.entries)
-            .find_map(|entry| match entry {
-                crate::session_style::SessionEntry::Review(slot) => Some(slot),
-                crate::session_style::SessionEntry::Play(_) => None,
-            })
-            .expect("restored review is grouped");
-        assert_eq!(packed.status().label(), "Em andamento");
+        let groups = restored.session_groups();
+        assert_eq!(
+            groups[0].state,
+            Some(crate::session_style::SessionState::Running)
+        );
+        assert_eq!(restored.workspace.reviews[0].short_status(), "0 de 17");
     }
     #[test]
     fn closing_a_session_keeps_it_closed_after_reopening() {
@@ -1025,7 +1070,7 @@ mod tests {
             })
             .unwrap();
         let restored = load_db(&path);
-        assert_eq!(restored.document.session_order, order);
+        assert_eq!(restored.session_order, order);
         assert_eq!(
             restored
                 .plays
@@ -1071,7 +1116,7 @@ mod tests {
             .unwrap();
         let restored = load_db(&path);
         assert!(restored.plays[0].board.flipped);
-        assert_eq!(restored.document.pgn, "1. e4 *");
+        assert_eq!(restored.pgn, "1. e4 *");
         // The move record is already staged when PGN validation fails.
         assert!(
             store
@@ -1136,7 +1181,7 @@ mod tests {
         );
 
         let restored = load_db(&path);
-        assert_eq!(restored.document.pgn, "1. e4 *");
+        assert_eq!(restored.pgn, "1. e4 *");
         assert_eq!(restored.plays.len(), 2);
     }
 
@@ -1187,7 +1232,7 @@ mod tests {
             ..Delta::default()
         });
         assert!(rejected.unwrap_err().contains("outra instância"));
-        assert_eq!(load_db(&path).document.pgn, "1. e4 *");
+        assert_eq!(load_db(&path).pgn, "1. e4 *");
     }
 
     #[test]
@@ -1223,7 +1268,7 @@ mod tests {
             store.events.recv_timeout(Duration::from_secs(5)).unwrap(),
             Event::Saved { result: Ok(()), .. }
         ));
-        assert_eq!(load_db(&path).document.pgn, "1. e4 *");
+        assert_eq!(load_db(&path).pgn, "1. e4 *");
     }
 
     #[test]
@@ -1236,6 +1281,70 @@ mod tests {
         let mut doc = s.workspace_document();
         doc.plays.push(doc.plays[0].clone());
         assert!(doc.hydrate().is_err());
+    }
+
+    #[test]
+    fn parallel_restore_keeps_order_and_reports_the_first_failure() {
+        // Early items are the slowest, so completion order differs from input.
+        let slow = |i: u64| {
+            thread::sleep(Duration::from_micros((40 - i) * 50));
+            Ok(i)
+        };
+        let all: Vec<u64> = (0..40).collect();
+        assert_eq!(map_sessions(all.clone(), slow).unwrap(), all);
+        let failing = |i: u64| {
+            slow(i).and_then(|i| {
+                if i % 10 == 7 {
+                    Err(format!("falha {i}"))
+                } else {
+                    Ok(i)
+                }
+            })
+        };
+        assert_eq!(map_sessions(all, failing).unwrap_err(), "falha 7");
+        assert!(map_sessions(Vec::<u64>::new(), slow).unwrap().is_empty());
+    }
+
+    #[test]
+    fn many_reviews_reopen_from_the_database_with_results_and_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.sqlite3");
+        let legacy = dir.path().join("workspace.json");
+        let mut document = State::fixture().workspace_document();
+        let template = document.reviews[0].clone();
+        document.reviews = (1..=12)
+            .rev()
+            .map(|key| SavedReview {
+                key,
+                ..template.clone()
+            })
+            .collect();
+        document.session_order.clear();
+        drop(benchmark_writer(path.clone(), document));
+        let (_, restored, seed) = Database::load(&path, &legacy).unwrap();
+        let restored = restored.unwrap();
+        assert!(seed.is_empty(), "an existing database is not rewritten");
+        let keys: Vec<_> = restored.reviews.iter().map(|r| r.key).collect();
+        assert_eq!(keys, (1..=12).rev().collect::<Vec<_>>());
+        assert!(
+            restored
+                .reviews
+                .iter()
+                .all(|r| r.persisted().config.initial_result.is_some())
+        );
+
+        // One corrupt review still refuses the whole workspace.
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute(
+            "UPDATE records SET payload = x'7B' WHERE kind = 3 AND key = '5'",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        let error = Database::load(&path, &legacy)
+            .err()
+            .expect("corrupt review");
+        assert!(error.contains("Sessões inválidas"), "{error}");
     }
 }
 
@@ -1261,7 +1370,7 @@ mod perf_fixture {
         let mut state = crate::state::State::fixture();
         let pgn = format!("{} *", "Nf3 Nf6 Ng1 Ng8 ".repeat(50));
         state.data_mut().game = crate::game::parse(&pgn).expect("long headless game is legal");
-        state.data_mut().real_result = None;
+        state.data_mut().set_result(None);
         state.data_mut().real_progress = None;
         state.import.pgn.replace_text(pgn);
         state.prepare();
@@ -1270,5 +1379,57 @@ mod perf_fixture {
         let doc = state.workspace_document();
         std::fs::write(path, serde_json::to_vec(&doc).expect("fixture JSON"))
             .expect("write fixture");
+    }
+
+    /// Startup cost of a saved workspace: `load` runs on the storage thread
+    /// (SQLite, JSON, replay and validation), `apply` on the UI thread.
+    #[test]
+    #[ignore = "opt-in restore metrics"]
+    fn restore_metrics_workspace() {
+        use super::{Database, SavedReview, benchmark_writer};
+        use crate::state::State;
+        use engineroom_metrics::{Kind, Report, Samples, alloc};
+        use std::time::Instant;
+        const ROUNDS: usize = 12;
+        let report = Report::from_env("restore");
+        let template = State::fixture_with(&crate::fixtures::long_pgn(80)).workspace_document();
+        for count in [1, 8, 32, 100] {
+            let dir = tempfile::tempdir().unwrap();
+            let legacy = dir.path().join("workspace.json");
+            let path = legacy.with_extension("sqlite3");
+            let mut document = template.clone();
+            document.session_order.clear();
+            document.reviews = (1..=count)
+                .map(|key| SavedReview {
+                    key,
+                    ..template.reviews[0].clone()
+                })
+                .collect();
+            document.globals.active_review = Some(1);
+            drop(benchmark_writer(path.clone(), document));
+            let [mut load, mut apply, mut peak] = [(); 3].map(|()| Samples::default());
+            for round in 0..ROUNDS {
+                alloc::reset_peak();
+                let live = alloc::live_bytes();
+                let start = Instant::now();
+                let (_, restored, _) = Database::load(&path, &legacy).unwrap();
+                let loaded = start.elapsed();
+                let grown = alloc::peak_bytes().saturating_sub(live);
+                let mut state = State::default();
+                let start = Instant::now();
+                state.restore_workspace(*restored.expect("saved workspace"));
+                let applied = start.elapsed();
+                assert_eq!(state.workspace.reviews.len(), count as usize);
+                if round >= 2 {
+                    load.push(loaded.as_micros() as u64);
+                    apply.push(applied.as_micros() as u64);
+                    peak.push(grown as u64);
+                }
+            }
+            let case = format!("workspace-{count}");
+            report.summary(&case, "load", "us", Kind::Timing, &load.summary());
+            report.summary(&case, "apply_ui", "us", Kind::Timing, &apply.summary());
+            report.summary(&case, "peak_live", "bytes", Kind::Memory, &peak.summary());
+        }
     }
 }

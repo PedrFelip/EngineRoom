@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use engineroom_application::db::history::{
-    GameCursor, GameHistory, GamePage, StorageManagement, StorageStats,
+    GameCursor, GameFilter, GameHistory, GamePage, GamePreview, StorageManagement, StorageStats,
 };
 use std::{
     sync::{
@@ -90,7 +90,12 @@ struct GatedLibrary {
     entered: mpsc::Sender<()>,
 }
 impl GameHistory for GatedLibrary {
-    fn list_games(&self, _limit: usize, _cursor: Option<GameCursor>) -> Task<'_, Result<GamePage>> {
+    fn list_games(
+        &self,
+        _limit: usize,
+        _cursor: Option<GameCursor>,
+        _filter: GameFilter,
+    ) -> Task<'_, Result<GamePage>> {
         let _ = self.entered.send(());
         let release = self.release.clone();
         Box::pin(async move {
@@ -104,6 +109,9 @@ impl GameHistory for GatedLibrary {
     }
     fn review_config(&self, _id: i64) -> Task<'_, Result<Option<ReviewConfig>>> {
         Box::pin(async { Ok(None) })
+    }
+    fn game_previews(&self, _ids: Vec<i64>) -> Task<'_, Result<Vec<GamePreview>>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
     fn delete_game(&self, _id: i64) -> Task<'_, Result<()>> {
         Box::pin(async { Ok(()) })
@@ -252,6 +260,7 @@ fn live(fen: &str) -> (LiveRequest, LiveSettings) {
             variation_node_id: None,
             source_fen: None,
             source_analysis: None,
+            search_moves: Vec::new(),
         },
         LiveSettings {
             search_seconds: 1,
@@ -351,7 +360,7 @@ fn missing_history_port_reports_unavailable_without_touching_sessions() {
     let mut seen = Seen::default();
     backend.send(open("session")).expect("open");
     backend
-        .query(Query::ListGames { cursor: None })
+        .query(Query::ListGames(GameList::default()))
         .expect("enqueue listing");
     backend.query(Query::StorageStats).expect("enqueue stats");
     wait_for(
@@ -363,7 +372,11 @@ fn missing_history_port_reports_unavailable_without_touching_sessions() {
     );
     for event in &seen.data {
         match event {
-            DataEvent::Games(Err(error), false) => {
+            DataEvent::Games {
+                result: Err(error),
+                append: false,
+                ..
+            } => {
                 assert!(matches!(error, BackendError::Unavailable(Service::History)));
                 assert_eq!(error.to_string(), "Histórico indisponível");
             }
@@ -396,7 +409,7 @@ fn blocked_history_listing_does_not_delay_session_open() {
     let (backend, wake) = make_backend(Arc::new(NoEngine), Some(history));
     let mut seen = Seen::default();
     backend
-        .query(Query::ListGames { cursor: None })
+        .query(Query::ListGames(GameList::default()))
         .expect("enqueue listing");
     entered_rx
         .recv_timeout(Duration::from_secs(5))
@@ -419,9 +432,16 @@ fn blocked_history_listing_does_not_delay_session_open() {
         &backend,
         &mut seen,
         |s| {
-            s.data
-                .iter()
-                .any(|e| matches!(e, DataEvent::Games(Ok(_), false)))
+            s.data.iter().any(|e| {
+                matches!(
+                    e,
+                    DataEvent::Games {
+                        result: Ok(_),
+                        append: false,
+                        ..
+                    }
+                )
+            })
         },
         "history result after release",
     );
@@ -440,7 +460,7 @@ fn saturated_history_queue_rejects_without_blocking_and_delivers_admitted_work()
     let (backend, wake) = make_backend(Arc::new(NoEngine), Some(history));
     let mut seen = Seen::default();
     backend
-        .query(Query::ListGames { cursor: None })
+        .query(Query::ListGames(GameList::default()))
         .expect("enqueue listing");
     entered_rx
         .recv_timeout(Duration::from_secs(5))
@@ -1201,6 +1221,7 @@ fn export_command(id: u64, path: std::path::PathBuf) -> Command {
         path,
         pgn: "1. e4 e5 *".into(),
         review: sample_review(),
+        policy: Default::default(),
     }
 }
 
@@ -1361,6 +1382,7 @@ fn export_review_mismatch_publishes_structured_error() {
             path: path.clone(),
             pgn: "1. d4 d5 *".into(),
             review: sample_review(),
+            policy: Default::default(),
         })
         .expect("export");
     wait_for(
@@ -1378,6 +1400,109 @@ fn export_review_mismatch_publishes_structured_error() {
         "incompatibilidade publicada",
     );
     assert!(!path.exists());
+}
+
+fn worksheet_policy() -> crate::export::ExportPolicy {
+    crate::export::ExportPolicy {
+        annotations: crate::export::Annotations::Luau(crate::export::LuauPolicy::Custom {
+            source: "return { annotations = { { ply = 2, commentBefore = 'Qual o lance?' } } }"
+                .into(),
+            engine_lines: false,
+        }),
+        focus_side: crate::review::types::FocusSide::Black,
+    }
+}
+
+#[test]
+fn luau_export_and_preview_run_on_the_export_queue_and_agree() {
+    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let mut seen = Seen::default();
+    let path = temp_pgn_path("luau");
+    backend
+        .send(Command::PreviewAnnotations {
+            request_id: 9,
+            pgn: "1. e4 e5 *".into(),
+            review: sample_review(),
+            policy: worksheet_policy(),
+        })
+        .expect("preview");
+    backend
+        .send(Command::ExportPgn {
+            request_id: 4,
+            path: path.clone(),
+            pgn: "1. e4 e5 *".into(),
+            review: sample_review(),
+            policy: worksheet_policy(),
+        })
+        .expect("export");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| {
+            matches!(export_event(s, 4), Some(Ok(_)))
+                && s.data
+                    .iter()
+                    .any(|event| matches!(event, DataEvent::AnnotationPreview { .. }))
+        },
+        "prévia e exportação Luau concluídas",
+    );
+    let preview = seen
+        .data
+        .iter()
+        .find_map(|event| match event {
+            DataEvent::AnnotationPreview {
+                request_id: 9,
+                result: Ok(annotated),
+            } => Some(annotated),
+            _ => None,
+        })
+        .expect("preview answered under its request ID");
+    let written = std::fs::read_to_string(&path).expect("exported file");
+    assert_eq!(written, preview.pgn, "file is the previewed PGN");
+    assert!(written.contains("{Qual o lance?} e5"), "{written}");
+    assert_eq!(
+        preview.plies[1].comment_before.as_deref(),
+        Some("Qual o lance?")
+    );
+    std::fs::remove_file(&path).expect("cleanup");
+}
+
+#[test]
+fn failing_luau_preview_reports_a_structured_script_error() {
+    let (backend, wake) = make_backend(Arc::new(NoEngine), None);
+    let mut seen = Seen::default();
+    backend
+        .send(Command::PreviewAnnotations {
+            request_id: 1,
+            pgn: "1. e4 e5 *".into(),
+            review: sample_review(),
+            policy: crate::export::ExportPolicy {
+                annotations: crate::export::Annotations::Luau(crate::export::LuauPolicy::Custom {
+                    source: "while true do end".into(),
+                    engine_lines: false,
+                }),
+                focus_side: Default::default(),
+            },
+        })
+        .expect("preview");
+    wait_for(
+        &wake,
+        &backend,
+        &mut seen,
+        |s| {
+            s.data.iter().any(|event| {
+                matches!(
+                    event,
+                    DataEvent::AnnotationPreview {
+                        request_id: 1,
+                        result: Err(BackendError::Export(crate::export::ExportError::Limit(_))),
+                    }
+                )
+            })
+        },
+        "limite da prévia publicado",
+    );
 }
 
 fn gated_export_backend(ignore_cancel: bool) -> (Backend, mpsc::Receiver<()>, Arc<ExportGate>) {
@@ -1492,6 +1617,7 @@ fn export_mailbox_cancel_replaces_the_queued_start() {
             path: temp_pgn_path("merge"),
             pgn: "1. e4 e5 *".into(),
             review: sample_review(),
+            policy: Default::default(),
         })
         .expect("start");
     mailbox
@@ -1577,7 +1703,7 @@ fn drop_under_load_finishes_bounded_and_shuts_down_every_port() {
                 id: id.into(),
                 request_id: 1,
                 request: request.clone(),
-                settings: settings.clone(),
+                settings,
             })
             .expect("analyze");
     }
@@ -1698,4 +1824,90 @@ fn export_panic_publishes_a_single_task_failed() {
         );
     }
     assert!(!path.exists());
+}
+
+mod puzzles;
+
+#[test]
+fn shutdown_cancels_other_searches_before_waiting_on_a_stuck_close() {
+    let (entered, started) = mpsc::channel();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let repo = Arc::new(GatedRepo {
+        gated: AtomicBool::new(true),
+        entered: Mutex::new(entered),
+        release: gate.clone(),
+    });
+    let factory = Arc::new(TrackingFactory::default());
+    let (backend, wake) = backend_with_repo(factory.clone(), repo, None);
+    let mut seen = Seen::default();
+    for id in ["a", "b"] {
+        backend.send(open(id)).unwrap();
+        wait_for(&wake, &backend, &mut seen, |s| s.opened(id) == 1, "opened");
+    }
+    let (request, settings) = live("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    backend
+        .send(Command::AnalyzePosition {
+            id: "b".into(),
+            request_id: 1,
+            request,
+            settings,
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while factory.searches.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    backend.send(close("a")).unwrap();
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let dropping = std::thread::spawn(move || drop(backend));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while factory.shutdowns.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let stopped = factory.shutdowns.load(Ordering::SeqCst);
+    gate.notify_one();
+    dropping.join().unwrap();
+    assert_eq!(stopped, 1, "B should stop while A is still draining");
+}
+
+#[test]
+fn history_shutdown_skips_waiting_queries_but_preserves_writes() {
+    let (entered, started) = mpsc::channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let library = Arc::new(GatedLibrary {
+        entered,
+        release: release.clone(),
+    });
+    let (backend, _wake) = make_backend(Arc::new(NoEngine), Some(library));
+    backend
+        .query(Query::ListGames(GameList::default()))
+        .unwrap();
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    backend
+        .query(Query::LoadGame {
+            id: 1,
+            reanalyze: false,
+            request_id: 1,
+        })
+        .unwrap();
+    backend.query(Query::StorageStats).unwrap();
+    backend.send(Command::DeleteGame(1)).unwrap();
+    let handle = backend.handle();
+    handle.inner.history.close();
+    release.notify_one();
+    drop(backend);
+    let mut seen = Seen::default();
+    seen.pull(&handle);
+    assert!(matches!(
+        seen.data.as_slice(),
+        [
+            DataEvent::Games {
+                result: Ok(_),
+                append: false,
+                ..
+            },
+            DataEvent::Deleted(1, Ok(()))
+        ]
+    ));
 }

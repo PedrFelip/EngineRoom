@@ -1,0 +1,4 @@
+info depth 15 score cp -29 upperbound nodes 400 time 3 pv a2a4
+info depth 15 score mate 3 lowerbound nodes 900 time 5 pv e2e4
+info depth 15 score cp 10 nodes 1234 time 8 pv e2e4 e7e5
+bestmove e2e4 ponder e7e5

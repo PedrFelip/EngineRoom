@@ -228,7 +228,12 @@ async fn save_and_reopen(config: &ReviewConfig) -> ReviewConfig {
         .collect();
     let review = core::build(&game, &raw).unwrap();
     repo.save(config, &review).await.unwrap();
-    let id = repo.list_games(10, None).await.unwrap().games[0].id;
+    let id = repo
+        .list_games(10, None, Default::default())
+        .await
+        .unwrap()
+        .games[0]
+        .id;
     repo.review_config(id).await.unwrap().unwrap()
 }
 
@@ -322,7 +327,7 @@ async fn contextual_cache_roundtrip_preserves_evidence_and_validates_key() {
         engine: Some("Stockfish 19".into()),
         engine_build: Some("stockfish-19".into()),
         requested: Some(EvidenceBudget {
-            mode: Mode::Time,
+            mode: Mode::Time.into(),
             value: 1000,
             multipv: 3,
         }),
@@ -450,7 +455,10 @@ async fn library_port_reports_file_size_and_propagates_open_failures() {
     let path = dir.path().join("library.db");
     let repo = SqliteRepository::new(path.clone());
     let library: &dyn Library = &repo;
-    let page = library.list_games(10, None).await.unwrap();
+    let page = library
+        .list_games(10, None, Default::default())
+        .await
+        .unwrap();
     assert_eq!(page.total, 0);
     assert!(library.review_config(1).await.unwrap().is_none());
     let stats = library.storage_stats().await.unwrap();
@@ -465,6 +473,52 @@ async fn library_port_reports_file_size_and_propagates_open_failures() {
 
     let invalid = SqliteRepository::new(dir.path().to_owned());
     let library: &dyn Library = &invalid;
-    assert!(library.list_games(10, None).await.is_err());
+    assert!(
+        library
+            .list_games(10, None, Default::default())
+            .await
+            .is_err()
+    );
     assert!(library.storage_stats().await.is_err());
+}
+
+#[tokio::test]
+async fn previews_count_lessons_and_survive_an_unreadable_review() {
+    use engineroom_application::review::training::{MAX_LESSONS, select};
+    let path = temp_path();
+    let repo = SqliteRepository::new(path.clone());
+    let config = manual_time_config("[White \"Alice\"]\n1. f3 e5 2. g4 Qh4#".into(), None);
+    let game = core::extract(&config.pgn).unwrap();
+    let raw: Vec<_> = game
+        .fens
+        .iter()
+        .map(|fen| core::terminal_raw(fen, 0))
+        .collect();
+    let review = core::build(&game, &raw).unwrap();
+    repo.save(&config, &review).await.unwrap();
+    let other = manual_time_config(config.pgn.replace("Alice", "Bia"), None);
+    repo.save(&other, &review).await.unwrap();
+    let ids: Vec<i64> = repo
+        .list_games(10, None, Default::default())
+        .await
+        .unwrap()
+        .games
+        .iter()
+        .map(|game| game.id)
+        .collect();
+    let broken = ids[0];
+    repo.db("test", ReviewErrorCode::Persistence, move |c| {
+        c.execute("UPDATE games SET review_json='{' WHERE id=?1", [broken])
+    })
+    .await
+    .unwrap();
+    let previews = repo
+        .game_previews(vec![broken, 9_999, ids[1]])
+        .await
+        .unwrap();
+    assert_eq!(previews.len(), 2, "a deleted game is left out");
+    assert_eq!((previews[0].id, previews[0].lessons), (broken, None));
+    let expected = ["w", "b"].map(|side| select(&review, Some(side), MAX_LESSONS).len());
+    assert_eq!(previews[1].lessons, Some(expected));
+    assert_eq!(previews[1].pgn, config.pgn);
 }

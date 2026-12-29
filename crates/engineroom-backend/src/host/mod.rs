@@ -2,6 +2,7 @@
 
 pub mod adapters;
 pub mod options;
+mod puzzles;
 pub mod resources;
 
 use std::{fmt, path::PathBuf, sync::Arc};
@@ -13,7 +14,9 @@ use crate::{
     },
     runtime::{Backend, Config, Library, Wake},
 };
-use adapters::{ChessComHttp, NativeEngineFactory, SqliteRepository};
+use adapters::{
+    ChessComHttp, NativeEngineFactory, SqliteRepository, lichess_download, puzzle_store,
+};
 
 /// Configuration for the native host.
 #[derive(Debug, Clone)]
@@ -72,6 +75,10 @@ pub fn compose(options: HostOptions, wake: Wake) -> Result<Backend, HostError> {
     config.scheduler = options.scheduler;
     config.resources = resources::detect_resources();
     config.history = Some(history);
+    config.searches = Some(Arc::new(crate::imports::SearchFile(
+        options.data_dir.join("chesscom-search.json"),
+    )));
+    config.puzzles = Some(Arc::new(puzzles::PuzzleFiles::new(options.data_dir)));
     config.engine_slots = options.engine_slots;
     Backend::new(config).map_err(HostError::Runtime)
 }

@@ -1,5 +1,5 @@
 //! Append-only review arena. IDs stay private, never cross reviews and are never recycled.
-use engineroom_backend::review::{core, types::Classification};
+use engineroom_backend::review::types::Classification;
 use shakmaty::{Chess, Move, Position, san::SanPlus};
 use std::{
     ops::{Deref, DerefMut},
@@ -13,7 +13,6 @@ struct NodeId(u32);
 pub struct Node {
     parent: Option<NodeId>,
     pub position: Chess,
-    pub fen: String,
     pub played: Option<Move>,
     pub san: String,
     pub class: Option<Classification>,
@@ -87,7 +86,6 @@ impl Variations {
         self.changed();
         Arc::make_mut(&mut self.nodes).push(Node {
             parent,
-            fen: core::fen(&position),
             position,
             played,
             san,
@@ -113,6 +111,13 @@ impl Variations {
             }
             line = v.branch_from.expect("prefix belongs to parent").0;
         }
+    }
+    /// Where a line's position lives in the arena; never reused or moved.
+    pub(crate) fn node_index(&self, line: usize, ply: usize) -> usize {
+        self.id(line, ply).0 as usize
+    }
+    pub(crate) fn position(&self, node: usize) -> Option<&Chess> {
+        self.nodes.get(node).map(|node| &node.position)
     }
     pub fn node(&self, line: usize, ply: usize) -> &Node {
         &self.nodes[self.id(line, ply).0 as usize]
@@ -171,6 +176,7 @@ pub fn board(position: &Chess) -> [char; 64] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engineroom_backend::review::core;
 
     #[test]
     fn nested_splits_share_nodes_and_snapshots_isolate_edits() {
@@ -253,18 +259,21 @@ mod tests {
             let expected = position.clone().play(alternate).unwrap();
             arena.append(branch, alternate);
             assert_eq!(
-                arena.current(branch).fen,
+                core::fen(&arena.current(branch).position),
                 core::fen(&expected),
                 "split {split}"
             );
             assert_eq!(arena[branch].len(), split + 1);
             for (ply, fen) in game.fens[..=split].iter().enumerate() {
-                assert_eq!(&arena.node(branch, ply).fen, fen);
+                assert_eq!(&core::fen(&arena.node(branch, ply).position), fen);
                 assert_eq!(arena.id(root, ply), arena.id(branch, ply));
             }
             parent = branch;
         }
         assert_eq!(arena.nodes.len(), 1 + 2 * game.moves.len());
-        assert_eq!(arena.current(root).fen, *game.fens.last().unwrap());
+        assert_eq!(
+            core::fen(&arena.current(root).position),
+            *game.fens.last().unwrap()
+        );
     }
 }

@@ -1,12 +1,15 @@
 //! Review session intents: start, cancel, retry export, and the live
 //! engine search that follows the visible position.
 use super::*;
-use crate::bridge::{BackendError, Bridge, Command};
+use crate::{
+    bridge::{BackendError, Bridge, Command},
+    positions::LiveKey,
+};
 
 impl State {
     pub(crate) fn live_ready(&self) -> bool {
         let data = self.data();
-        data.real_result.is_some() || (data.real_progress.is_some() && data.live_during_review)
+        data.result().is_some() || (data.real_progress.is_some() && data.live_during_review)
     }
     pub(crate) fn allows_live_during_review(
         bridge: &crate::bridge::Bridge,
@@ -80,6 +83,8 @@ impl State {
         self.navigate(Page::Review);
     }
     pub fn cancel_review(&mut self) {
+        self.exit_training();
+        self.close_annotation_preview();
         if let Some(id) = self.data_mut().session.close()
             && let Some(bridge) = &self.bridge
         {
@@ -87,14 +92,16 @@ impl State {
         }
         let data = self.data_mut();
         data.real_progress = None;
-        data.live_positions.clear();
+        data.live_results.clear();
         data.live_running = false;
         data.live_error = None;
         data.live_during_review = false;
         data.live_key = None;
     }
     pub fn can_export_pgn(&self) -> bool {
-        self.data().real_result.is_some() && self.workspace.active.is_some()
+        self.data().result().is_some()
+            && self.workspace.active.is_some()
+            && self.export_policy().is_some()
     }
     pub fn export_busy(&self) -> bool {
         self.export.busy()
@@ -111,7 +118,7 @@ impl State {
         if self.export_busy() || self.bridge.is_none() {
             return;
         }
-        let Some(review) = self.data().real_result.clone() else {
+        let Some(review) = self.data().result().clone() else {
             return;
         };
         let Some(entry) = self
@@ -123,9 +130,14 @@ impl State {
             return;
         };
         let key = entry.key;
+        let pgn = entry.config.pgn.clone();
+        let Some(policy) = self.export_policy() else {
+            return;
+        };
         let snapshot = crate::features::export::Snapshot {
-            pgn: entry.config.pgn.clone(),
+            pgn,
             review: Box::new(review),
+            policy,
         };
         if self.export.dialog.is_none()
             && let Some(wake) = &self.startup.wake
@@ -173,6 +185,7 @@ impl State {
                 path,
                 pgn: snapshot.pgn,
                 review: snapshot.review,
+                policy: snapshot.policy,
             }),
             None => Err(BackendError::Closed),
         };
@@ -194,56 +207,50 @@ impl State {
     }
 
     fn sync_live_with(&mut self, send: impl FnOnce(&Bridge, Command) -> Result<(), BackendError>) {
-        use engineroom_backend::review::types::{LiveRequest, LiveSettings};
+        use engineroom_backend::review::types::LiveSettings;
         if self.page != Page::Review || self.workspace.active.is_none() {
             return;
         }
-        let data = self.data();
-        let Some(id) = data.session.id().map(str::to_owned) else {
+        if self.training.is_active() {
+            // Challenge searches are driven by `training_attempt`, never by
+            // review navigation.
             return;
-        };
+        }
+        let data = self.data();
+        if data.session.id().is_none() {
+            return;
+        }
         if matches!(
             data.session.phase,
             crate::review_session::Phase::Closing | crate::review_session::Phase::Closed
         ) {
             return;
         }
-        let fen = self.current_fen().to_owned();
-        let node_id = self.variation_node_id();
-        let data = self.data();
-        let source_fen = data.active_variation.and_then(|i| {
-            let v = &data.variations[i];
-            v.cursor
-                .checked_sub(1)
-                .map(|j| data.variations.node(i, j).fen.clone())
-        });
-        let source_analysis = source_fen
-            .as_deref()
-            .and_then(|fen| self.analysis_for_fen(fen))
-            .cloned();
-        let settings = LiveSettings {
-            search_seconds: self.preferences.search_seconds as u32,
-            lines: self.preferences.lines as u32,
-            threads_auto: self.preferences.threads_auto,
-            threads: self.preferences.threads as u32,
-            memory_mb: self.preferences.hash_mb as u32,
-            move_feedback_enabled: self.preferences.feedback,
-            fast_pass: self.review.playing,
+        // Runs on every bridge poll: nothing here allocates until the key says
+        // the visible position or its settings changed.
+        let key = LiveKey {
+            position: data.position_id(),
+            variation: data
+                .active_variation
+                .map(|line| (line, data.variations[line].cursor))
+                .filter(|&(_, cursor)| cursor > 0),
+            enabled: self.preferences.live_engine,
+            settings: LiveSettings {
+                search_seconds: self.preferences.search_seconds as u32,
+                lines: self.preferences.lines as u32,
+                threads_auto: self.preferences.threads_auto,
+                threads: self.preferences.threads as u32,
+                memory_mb: self.preferences.hash_mb as u32,
+                move_feedback_enabled: self.preferences.feedback,
+                fast_pass: self.review.playing,
+            },
         };
-        let key = format!(
-            "{fen}:{node_id:?}:{}:{}:{}:{}:{}:{}:{}:{}",
-            self.preferences.live_engine,
-            self.preferences.search_seconds,
-            self.preferences.lines,
-            self.preferences.threads_auto,
-            self.preferences.threads,
-            self.preferences.hash_mb,
-            self.preferences.feedback,
-            self.review.playing
-        );
-        if self.data().live_key.as_ref() == Some(&key) {
+        if data.live_key == Some(key) {
             return;
         }
+        let Some(id) = data.session.id().map(str::to_owned) else {
+            return;
+        };
         let ready = self.live_ready();
         let live_engine = self.preferences.live_engine;
         let mut request_id = 0;
@@ -255,19 +262,14 @@ impl State {
         });
         if let Some(bridge) = &self.bridge {
             if live_engine && ready {
-                let request = LiveRequest {
-                    fen,
-                    variation_node_id: node_id,
-                    source_fen,
-                    source_analysis,
-                };
+                let request = self.live_request(key);
                 match send(
                     bridge,
                     Command::AnalyzePosition {
                         id,
                         request_id,
                         request,
-                        settings,
+                        settings: key.settings,
                     },
                 ) {
                     Ok(()) => {}
@@ -278,7 +280,7 @@ impl State {
                     }
                     Err(error) => self.stop_live_with_error(error.to_string()),
                 }
-            } else if self.data().real_result.is_some() {
+            } else if self.data().result().is_some() {
                 // A live search is only ever submitted once the initial review
                 // completed. Cancelling while it is still running would park the
                 // bridge actor behind that review's `finished` acknowledgement
@@ -287,6 +289,25 @@ impl State {
                 // no live work to stop, so no cancel intent is enqueued.
                 let _ = bridge.send(crate::bridge::Command::CancelLive { id, request_id });
             }
+        }
+    }
+    /// The search for the visible position, with the move that led to it when
+    /// it needs a classification.
+    fn live_request(&self, key: LiveKey) -> engineroom_backend::review::types::LiveRequest {
+        use engineroom_backend::review::core::fen;
+        let data = self.data();
+        let source = key.variation.map(|(line, cursor)| (line, cursor - 1));
+        engineroom_backend::review::types::LiveRequest {
+            fen: fen(self.position()),
+            variation_node_id: data.variation_node_id(),
+            source_fen: source
+                .map(|(line, cursor)| fen(&data.variations.node(line, cursor).position)),
+            source_analysis: source
+                .and_then(|(line, cursor)| {
+                    self.analysis_at(data.variation_position_id(line, cursor))
+                })
+                .cloned(),
+            search_moves: Vec::new(),
         }
     }
     pub(super) fn stop_live_with_error(&mut self, error: String) {

@@ -2,10 +2,11 @@
 use super::ui;
 use crate::{
     review_data,
-    state::{Appearance, FrameAnalysis, State},
+    state::{Appearance, FrameAnalysis, ReviewTab, State},
 };
 use rune::{Color, El, LineCap, Phase, Shape, col, el, oklch, row};
 use rune_kit::Kit;
+use shakmaty::{Color as Side, Position};
 /// Smoothstep samples between two evaluations; the curve passes through each one.
 const SMOOTH_STEPS: usize = 8;
 
@@ -125,11 +126,6 @@ fn phases(mut shape: Shape, count: usize, width: f32, height: f32, color: Color)
     shape
 }
 
-/// Height of the position-level evaluation strip above the board.
-const EVALUATION_STRIP_HEIGHT: f32 = 17.0;
-/// Reserved value width keeps the baseline and the neighbouring status stable.
-const EVALUATION_VALUE_WIDTH: f32 = 60.0;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Advantage {
     White,
@@ -148,8 +144,8 @@ impl Advantage {
 
     fn visible(self) -> &'static str {
         match self {
-            Self::White => "Brancas",
-            Self::Black => "Pretas",
+            Self::White => "Brancas melhor",
+            Self::Black => "Pretas melhor",
             Self::Equal => "Equilíbrio",
         }
     }
@@ -225,12 +221,8 @@ impl Evaluation {
 }
 
 /// Normalize a side-to-move engine score to White's perspective.
-fn white_cp(fen: &str, cp: i32) -> i32 {
-    if fen.split_whitespace().nth(1) == Some("b") {
-        cp.saturating_neg()
-    } else {
-        cp
-    }
+pub fn white_cp(turn: Side, cp: i32) -> i32 {
+    turn.fold_wb(cp, cp.saturating_neg())
 }
 
 /// Evaluation from the frame's already-resolved analysis (no new lookup).
@@ -268,47 +260,9 @@ fn evaluation_from(
             .as_ref()
             .is_some_and(|search| search.purpose == "playback");
     Evaluation::Scored {
-        white_cp: white_cp(&analysis.fen, analysis.cp),
+        white_cp: white_cp(s.position().turn(), analysis.cp),
         preliminary,
     }
-}
-
-/// Compact, position-level score strip that sits directly above the board.
-pub fn readout(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
-    let evaluation = evaluation_with(s, frame);
-    let status = evaluation.visible_status();
-    row()
-        .key("evaluation-readout")
-        .w(size + 24.0)
-        .h(EVALUATION_STRIP_HEIGHT)
-        .center_y()
-        .child(el().w(24.0))
-        .child(
-            row()
-                .key("evaluation-position")
-                .w(size)
-                .h(EVALUATION_STRIP_HEIGHT)
-                .center_y()
-                .gap(8.0)
-                .child(
-                    ui::label("Avaliação", 12.0, k.c.text_muted)
-                        .key("evaluation-label")
-                        .w(56.0),
-                )
-                .child(
-                    ui::mono(evaluation.value(), 13.0, k.c.text_base)
-                        .key("evaluation-score")
-                        .role("status")
-                        .label(evaluation.accessible_label())
-                        .w(EVALUATION_VALUE_WIDTH),
-                )
-                .child(el().grow(1.0))
-                .child(
-                    ui::label(status, 12.0, k.c.text_muted)
-                        .key("evaluation-status")
-                        .truncate(),
-                ),
-        )
 }
 
 pub fn score(cp: i32) -> String {
@@ -320,6 +274,26 @@ pub fn score(cp: i32) -> String {
         )
     } else {
         review_data::eval(cp)
+    }
+}
+
+/// Width of the evaluation meter, wide enough for its score.
+pub const METER_WIDTH: f32 = 28.0;
+/// Space between the meter and the board.
+pub const METER_GAP: f32 = 8.0;
+
+/// The score as the meter shows it: unsigned, since the side it is written on
+/// already says who is better.
+fn meter_score(evaluation: Evaluation) -> String {
+    match evaluation {
+        Evaluation::Scored { white_cp, .. } if white_cp.unsigned_abs() >= 90_000 => {
+            format!("M{}", 100_000_u32.saturating_sub(white_cp.unsigned_abs()))
+        }
+        Evaluation::Scored { white_cp, .. } => {
+            format!("{:.1}", white_cp.unsigned_abs() as f32 / 100.0)
+        }
+        Evaluation::Loading => "…".into(),
+        Evaluation::Unavailable => "—".into(),
     }
 }
 
@@ -336,7 +310,7 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         frame.position().map_or(50.0, |p| p.win_pct as f32)
     };
     const PAD: f32 = 1.0;
-    const W: f32 = 14.0;
+    const W: f32 = METER_WIDTH;
     let track_w = W - PAD * 2.0;
     let track_h = size - PAD * 2.0;
     let white_h = track_h * value.clamp(0.0, 100.0) / 100.0;
@@ -365,7 +339,7 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 (1.0, rune::color::hex("#29292e").unwrap()),
             ],
         )
-        .clip_rounded(3.0)
+        .clip_rounded(ui::RADIUS_CONTROL - 1.0)
         .child(
             el().size(6.0, 1.0)
                 .absolute((track_w - 6.0) / 2.0, track_h / 2.0 - 0.5)
@@ -407,9 +381,47 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                     .a11y_hidden(),
             );
     }
+    // Written on the side that is ahead, whose half always holds the text.
+    let black_ahead = matches!(evaluation, Evaluation::Scored { white_cp, .. } if white_cp < 0);
+    let scored = matches!(evaluation, Evaluation::Scored { .. });
+    const SCORE_HEIGHT: f32 = 20.0;
+    let at_top = black_ahead != s.flipped();
+    let track = track.child(
+        el().key("evaluation-score")
+            .role("status")
+            .label(evaluation.accessible_label())
+            .size(track_w, SCORE_HEIGHT)
+            .absolute(
+                0.0,
+                if at_top {
+                    2.0
+                } else {
+                    track_h - SCORE_HEIGHT - 2.0
+                },
+            )
+            .center()
+            .child(
+                rune::text(meter_score(evaluation))
+                    .font(rune::TextStyle::new(11.0, 600.0))
+                    .color(
+                        rune::color::hex(if scored && !black_ahead {
+                            "#27272a"
+                        } else {
+                            "#f4f4f5"
+                        })
+                        .unwrap(),
+                    )
+                    .a11y_hidden(),
+            ),
+    );
     meter
+        .help(format!(
+            "{} · {}",
+            evaluation.value(),
+            evaluation.visible_status()
+        ))
         .size(W, size)
-        .radius(4.0)
+        .radius(ui::RADIUS_CONTROL)
         .gradient(
             rune::color::hex(shell_top).unwrap(),
             rune::color::hex(shell_bottom).unwrap(),
@@ -418,27 +430,76 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         .child(track)
 }
 
-pub fn chart(s: &State, k: &Kit) -> El {
-    const W: f32 = 320.0;
-    const H: f32 = 124.0;
-    let count = s.game().moves.len();
-    // Resolved once per build; every sample and the marker read this slice.
-    let positions = s
-        .real_result()
-        .as_ref()
-        .map_or(&[][..], |result| result.positions.as_slice());
+pub(super) struct Chart<'a> {
+    pub positions: &'a [engineroom_backend::review::types::PositionAnalysis],
+    pub count: usize,
+    pub ply: usize,
+    pub turn: Side,
+    pub dark: bool,
+    /// Drawn size: the shape stretches to its box, so round marks need both.
+    pub width: f32,
+    pub height: f32,
+    /// Show who is above and below the midline, and the current score.
+    pub legend: bool,
+    /// Moves worth finding, drawn as dots on the curve.
+    pub marks: Vec<(usize, Color)>,
+}
+
+/// The chart of an analyzed review, marking both players' mistakes.
+pub(super) fn timeline(s: &State, [width, height]: [f32; 2], legend: bool, k: &Kit) -> Option<El> {
+    let data = s.data();
+    let result = data.result().as_ref()?;
+    let marks = result
+        .moves
+        .iter()
+        .map(|m| {
+            (
+                m.played.ply,
+                crate::state::display_classification(m.classification),
+            )
+        })
+        .filter(|(_, class)| class.critical())
+        .map(|(ply, class)| (ply, class.color()))
+        .collect();
+    Some(chart(
+        Chart {
+            positions: &result.positions,
+            count: data.game.moves.len(),
+            ply: data.ply,
+            turn: data.game.positions()[data.ply].turn(),
+            dark: s.preferences.appearance == Appearance::Dark,
+            width,
+            height,
+            legend,
+            marks,
+        },
+        k,
+    ))
+}
+
+fn chart(model: Chart<'_>, k: &Kit) -> El {
+    let Chart {
+        positions,
+        count,
+        ply,
+        turn,
+        dark,
+        width,
+        height,
+        legend: with_legend,
+        marks,
+    } = model;
     let win_pct = |i: usize| positions.get(i).map_or(50.0, |p| p.win_pct as f32);
     let samples: Vec<[f32; 2]> = (0..=count)
         .map(|i| {
             [
-                i as f32 / count.max(1) as f32 * W,
-                H * (1.0 - win_pct(i) / 100.0),
+                i as f32 / count.max(1) as f32 * width,
+                height * (1.0 - win_pct(i) / 100.0),
             ]
         })
         .collect();
-    let curve = Curve::new(&samples, H / 2.0);
+    let curve = Curve::new(&samples, height / 2.0);
     drop(samples);
-    let dark = s.preferences.appearance == Appearance::Dark;
     let white_line = if dark {
         oklch(0.967, 0.001, 286.4)
     } else {
@@ -455,40 +516,47 @@ pub fn chart(s: &State, k: &Kit) -> El {
     } else {
         black_line.alpha(0.12)
     };
-    let x = s.ply() as f32 / count.max(1) as f32 * W;
-    let y = H * (1.0 - win_pct(s.ply()) / 100.0);
-    let mut shape = phases(Shape::new(), count, W, H, k.c.text_base);
-    for y in [H / 4.0, H * 3.0 / 4.0] {
-        shape = dashed(shape, [0.0, y], [W, y], k.c.border_base);
+    let x = ply as f32 / count.max(1) as f32 * width;
+    let y = height * (1.0 - win_pct(ply) / 100.0);
+    let mut shape = phases(Shape::new(), count, width, height, k.c.text_base);
+    for y in [height / 4.0, height * 3.0 / 4.0] {
+        shape = dashed(shape, [0.0, y], [width, y], k.c.border_base);
     }
     shape = shape.line(
-        [0.0, H / 2.0],
-        [W, H / 2.0],
+        [0.0, height / 2.0],
+        [width, height / 2.0],
         1.0,
         LineCap::Butt,
         k.c.border_base,
     );
     for boundary in [count / 3, count * 2 / 3] {
-        let x = boundary as f32 / count.max(1) as f32 * W;
-        shape = dashed(shape, [x, 0.0], [x, H], k.c.border_base);
+        let x = boundary as f32 / count.max(1) as f32 * width;
+        shape = dashed(shape, [x, 0.0], [x, height], k.c.border_base);
     }
     for (above, line) in curve.parts() {
         if line.len() >= 2 {
             let mut area = Vec::with_capacity(line.len() + 2);
             area.extend_from_slice(line);
-            area.push([line[line.len() - 1][0], H / 2.0]);
-            area.push([line[0][0], H / 2.0]);
+            area.push([line[line.len() - 1][0], height / 2.0]);
+            area.push([line[0][0], height / 2.0]);
             shape = shape.fill(area, if above { white_fill } else { black_fill });
         }
     }
     for (above, line) in curve.parts() {
         shape = shape.stroke(line, 2.0, if above { white_line } else { black_line });
     }
-    let marker_x = x.clamp(9.0, W - 9.0);
-    let marker_y = y.clamp(9.0, H - 9.0);
+    for (ply, color) in marks {
+        let x = (ply as f32 / count.max(1) as f32 * width).clamp(5.0, width - 5.0);
+        let y = (height * (1.0 - win_pct(ply) / 100.0)).clamp(5.0, height - 5.0);
+        shape = shape
+            .fill(circle_pts(x, y, 5.0), k.c.bg_deep)
+            .fill(circle_pts(x, y, 3.5), color);
+    }
+    let marker_x = x.clamp(9.0, width - 9.0);
+    let marker_y = y.clamp(9.0, height - 9.0);
     let tip = circle_pts(marker_x, marker_y, 4.0);
     shape = shape
-        .line([x, 0.0], [x, H], 1.0, LineCap::Butt, k.c.bg_accent)
+        .line([x, 0.0], [x, height], 1.0, LineCap::Butt, k.c.bg_accent)
         .fill(
             circle_pts(marker_x, marker_y, 9.0),
             k.c.text_base.alpha(0.08),
@@ -499,16 +567,20 @@ pub fn chart(s: &State, k: &Kit) -> El {
             true,
             1.75,
             LineCap::Round,
-            if y <= H / 2.0 { white_line } else { black_line },
+            if y <= height / 2.0 {
+                white_line
+            } else {
+                black_line
+            },
         )
-        .view_box(W, H);
+        .view_box(width, height);
     let legend = |label, fill| {
         row()
             .center_y()
             .gap(6.0)
             .child(
                 el().size(10.0, 10.0)
-                    .radius(2.0)
+                    .radius(5.0)
                     .fill(fill)
                     .border(1.0, k.c.border_strong)
                     .a11y_hidden(),
@@ -516,15 +588,12 @@ pub fn chart(s: &State, k: &Kit) -> El {
             .child(ui::label(label, 12.0, k.c.text_muted))
     };
     col()
-        .key("evaluation-chart-card")
-        .gap(12.0)
+        .key("evaluation-chart")
+        .gap(8.0)
         .w_full()
-        .padding(16.0)
-        .radius(12.0)
-        .border(1.0, k.c.border_base)
-        .fill(k.c.bg_base)
-        .child(
+        .children(with_legend.then(|| {
             row()
+                .key("evaluation-legend")
                 .justify_between()
                 .center_y()
                 .child(
@@ -536,24 +605,24 @@ pub fn chart(s: &State, k: &Kit) -> El {
                 )
                 .child(ui::mono(
                     positions
-                        .get(s.ply())
-                        .map_or_else(|| "—".into(), |p| score(white_cp(&p.fen, p.cp))),
+                        .get(ply)
+                        .map_or_else(|| "—".into(), |p| score(white_cp(turn, p.cp))),
                     13.0,
                     k.c.text_base,
-                )),
-        )
+                ))
+        }))
         .child(
             el().key("evaluation-graph")
                 .role("slider")
                 .label("Gráfico de avaliação · selecione um lance")
-                .range_value(s.ply() as f64, 0.0, count as f64)
+                .range_value(ply as f64, 0.0, count as f64)
                 .range_step(1.0)
                 .focusable(true)
                 .w_full()
-                .h(H)
-                .radius(8.0)
-                .clip_rounded(8.0)
-                .border(1.0, k.c.border_base)
+                .h(height)
+                .radius(k.radius.md)
+                .clip_rounded(k.radius.md)
+                .fill(k.c.layer_01)
                 .shape(shape)
                 .on_step(|s: &mut State, steps, tx| {
                     s.go_to(
@@ -562,8 +631,8 @@ pub fn chart(s: &State, k: &Kit) -> El {
                     );
                     crate::reveal_move(s, tx);
                 })
-                .on_drag(|s: &mut State, d, tx| {
-                    if matches!(d.phase, Phase::Down | Phase::Move) {
+                .on_drag(|s: &mut State, d, tx| match d.phase {
+                    Phase::Down | Phase::Move => {
                         s.go_to(
                             (d.x / d.w.max(1.0) * s.game().moves.len() as f32)
                                 .round()
@@ -572,20 +641,20 @@ pub fn chart(s: &State, k: &Kit) -> El {
                         );
                         crate::reveal_move(s, tx);
                     }
+                    // The position is read in Lances. Switching only on release
+                    // keeps the summary's own graph under the pointer.
+                    Phase::Up if !d.cancelled() => {
+                        s.set_review_tab(ReviewTab::Moves);
+                        crate::reveal_move(s, tx);
+                    }
+                    Phase::Up => {}
                 }),
-        )
-        .child(
-            row()
-                .justify_between()
-                .center_y()
-                .child(ui::label("Início", 12.0, k.c.text_muted))
-                .child(ui::label("Fim", 12.0, k.c.text_muted)),
         )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Curve, Evaluation, SMOOTH_STEPS, score, white_cp};
+    use super::{Curve, Evaluation, SMOOTH_STEPS, Side, score, white_cp};
 
     #[test]
     fn score_distinguishes_advantage_and_mate() {
@@ -598,14 +667,8 @@ mod tests {
 
     #[test]
     fn evaluation_is_always_reported_from_whites_perspective() {
-        let fen = "8/8/8/8/8/8/8/K6k w - - 0 1";
-        assert_eq!(white_cp(fen, -142), -142);
-        assert_eq!(white_cp("8/8/8/8/8/8/8/K6k b - - 0 1", -142), 142);
-        assert_eq!(
-            white_cp("malformed", 88),
-            88,
-            "an unknown side keeps the score rather than inventing one"
-        );
+        assert_eq!(white_cp(Side::White, -142), -142);
+        assert_eq!(white_cp(Side::Black, -142), 142);
     }
 
     #[test]
@@ -615,7 +678,7 @@ mod tests {
             preliminary: false,
         };
         assert_eq!(white.value(), "+1.42");
-        assert_eq!(white.visible_status(), "Brancas");
+        assert_eq!(white.visible_status(), "Brancas melhor");
         assert_eq!(
             white.accessible_label(),
             "Avaliação +1.42, vantagem das brancas"
@@ -626,7 +689,7 @@ mod tests {
             preliminary: false,
         };
         assert_eq!(black.value(), "−1.42");
-        assert_eq!(black.visible_status(), "Pretas");
+        assert_eq!(black.visible_status(), "Pretas melhor");
         assert_eq!(
             black.accessible_label(),
             "Avaliação −1.42, vantagem das pretas"
@@ -637,7 +700,7 @@ mod tests {
             preliminary: true,
         };
         assert_eq!(mate.value(), "−M3");
-        assert_eq!(mate.visible_status(), "Pretas · preliminar");
+        assert_eq!(mate.visible_status(), "Pretas melhor · preliminar");
         assert_eq!(
             mate.accessible_label(),
             "Avaliação preliminar −M3, vantagem das pretas"

@@ -1,0 +1,12 @@
+{"suite":"uci-blood","case":"rust_header","metric":"batch_4096","unit":"ns","kind":"timing","n":600,"min":993574,"p50":1034325,"p95":1538827,"p99":1693381,"max":1727511,"mean":1095866}
+{"suite":"uci-blood","case":"rust_ascii_control","metric":"batch_4096","unit":"ns","kind":"timing","n":600,"min":579875,"p50":613554,"p95":847220,"p99":966223,"max":991814,"mean":642194}
+{"suite":"uci-blood","case":"blood_header","metric":"batch_4096","unit":"ns","kind":"timing","n":600,"min":863390,"p50":911542,"p95":1230740,"p99":1533347,"max":1601028,"mean":950387}
+{"suite":"uci-blood","case":"blood_bestmove","metric":"batch_4096","unit":"ns","kind":"timing","n":600,"min":160714,"p50":170904,"p95":240966,"p99":269266,"max":283657,"mean":180384}
+{"suite":"uci-blood","case":"rust_header","metric":"heap_allocs_4096","unit":"allocs","kind":"count","n":600,"min":0,"p50":0,"p95":0,"p99":0,"max":0,"mean":0}
+{"suite":"uci-blood","case":"rust_ascii_control","metric":"heap_allocs_4096","unit":"allocs","kind":"count","n":600,"min":0,"p50":0,"p95":0,"p99":0,"max":0,"mean":0}
+{"suite":"uci-blood","case":"blood_header","metric":"heap_allocs_4096","unit":"allocs","kind":"count","n":600,"min":0,"p50":0,"p95":0,"p99":0,"max":0,"mean":0}
+{"suite":"uci-blood","case":"blood_bestmove","metric":"heap_allocs_4096","unit":"allocs","kind":"count","n":600,"min":0,"p50":0,"p95":0,"p99":0,"max":0,"mean":0}
+{"suite":"uci-blood","case":"bridge_static","metric":"batch_4096","unit":"ns","kind":"timing","n":600,"min":1283280,"p50":1354082,"p95":1796102,"p99":2063318,"max":2207942,"mean":1404733}
+{"suite":"uci-blood","case":"bridge_static","metric":"heap_allocs_4096","unit":"allocs","kind":"count","n":600,"min":4096,"p50":4096,"p95":4096,"p99":4096,"max":4096,"mean":4096}
+{"suite":"uci-blood","case":"bridge_dylib","metric":"batch_4096","unit":"ns","kind":"timing","n":600,"min":1332961,"p50":1384473,"p95":1489146,"p99":1617048,"max":1895515,"mean":1400361}
+{"suite":"uci-blood","case":"bridge_dylib","metric":"heap_allocs_4096","unit":"allocs","kind":"count","n":600,"min":4096,"p50":4096,"p95":4096,"p99":4096,"max":4096,"mean":4096}

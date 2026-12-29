@@ -1,5 +1,8 @@
-//! Turns a finished review into a new PGN with annotations for mistakes and
-//! blunders, and writes it atomically.
+//! Turns a finished review into a new annotated PGN and writes it atomically.
+//!
+//! The [`ExportPolicy`] decides the annotations: the standard policy marks
+//! mistakes and blunders in Rust, and the [`luau`] policies (Coach,
+//! Worksheet or a user script) decide them in a sandboxed Luau VM.
 //!
 //! Generation and persistence belong to the backend; hosts only pick the
 //! destination (for example, with a native save dialog) and submit
@@ -13,9 +16,11 @@ use std::{
     path::Path,
 };
 
+pub mod luau;
+
 use crate::review::{
     core,
-    types::{Classification, PlayedMove, PositionAnalysis, ReviewResult},
+    types::{Classification, FocusSide, PlayedMove, PositionAnalysis, ReviewResult},
 };
 use pgn_reader::{RawTag, Reader, Visitor};
 use shakmaty::{Chess, Position, san::SanPlus};
@@ -65,6 +70,73 @@ pub enum ExportError {
         kind: io::ErrorKind,
         message: String,
     },
+    /// A Luau policy or its output exceeded a configured bound.
+    Limit(String),
+    /// A Luau policy failed to compile, run, or returned an unsupported shape.
+    Script(String),
+    /// A Luau policy returned annotations that are not legal for the game.
+    Validation(String),
+}
+
+impl ExportError {
+    /// Maps an mlua error to a stable, actionable failure.
+    pub(crate) fn from_lua(error: mlua::Error) -> Self {
+        match error {
+            mlua::Error::MemoryError(_) => {
+                Self::Limit("o script excedeu o limite de memória".into())
+            }
+            other => Self::Script(other.to_string()),
+        }
+    }
+}
+
+/// Which annotations an export (or preview) writes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Annotations {
+    /// Rust-coded marks for mistakes and blunders with the engine's
+    /// alternative.
+    #[default]
+    Standard,
+    /// A sandboxed Luau policy decides every annotation.
+    Luau(LuauPolicy),
+}
+
+/// A Luau annotation policy. Engine-line disclosure is part of the policy,
+/// so a host can never hand Worksheet the engine's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LuauPolicy {
+    /// Bundled: flags blunders and shows the engine's best line.
+    Coach,
+    /// Bundled: asks for the best move before each challenged move and never
+    /// receives engine lines.
+    Worksheet,
+    /// A user-provided script; engine lines only when `engine_lines` is set.
+    Custom { source: String, engine_lines: bool },
+}
+
+/// Everything that shapes an annotated export besides the game itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExportPolicy {
+    pub annotations: Annotations,
+    /// Player the user is learning from, exposed to Luau policies.
+    pub focus_side: FocusSide,
+}
+
+/// Generates the annotated PGN of `source` under `policy`.
+///
+/// # Errors
+/// Same as [`annotated_pgn`], plus the Luau failures of [`luau::produce`].
+pub fn render(
+    source: &str,
+    review: &ReviewResult,
+    policy: &ExportPolicy,
+) -> Result<String, ExportError> {
+    match &policy.annotations {
+        Annotations::Standard => annotated_pgn(source, review),
+        Annotations::Luau(luau) => {
+            luau::produce(source, review, policy.focus_side, luau).map(|annotated| annotated.pgn)
+        }
+    }
 }
 
 impl std::fmt::Display for ExportError {
@@ -73,6 +145,9 @@ impl std::fmt::Display for ExportError {
             Self::InvalidPgn(message) => write!(f, "PGN inválido: {message}"),
             Self::ReviewMismatch => f.write_str("A análise não corresponde à partida."),
             Self::Io { message, .. } => f.write_str(message),
+            Self::Limit(detail) => write!(f, "Limite excedido: {detail}"),
+            Self::Script(detail) => write!(f, "Script Luau: {detail}"),
+            Self::Validation(detail) => write!(f, "Anotações inválidas: {detail}"),
         }
     }
 }
@@ -88,12 +163,8 @@ impl From<io::Error> for ExportError {
     }
 }
 
-/// Builds the annotated PGN of `source` from its finished `review`.
-///
-/// # Errors
-/// [`ExportError::InvalidPgn`] when `source` cannot be parsed and
-/// [`ExportError::ReviewMismatch`] when the review is for another game.
-pub fn annotated_pgn(source: &str, review: &ReviewResult) -> Result<String, ExportError> {
+/// Parses `source` and checks that `review` belongs to its mainline.
+pub(crate) fn check_review(source: &str, review: &ReviewResult) -> Result<core::Game, ExportError> {
     let game = core::extract(source).map_err(|error| ExportError::InvalidPgn(error.to_string()))?;
     if review.moves.len() != game.moves.len()
         || review
@@ -108,6 +179,16 @@ pub fn annotated_pgn(source: &str, review: &ReviewResult) -> Result<String, Expo
     {
         return Err(ExportError::ReviewMismatch);
     }
+    Ok(game)
+}
+
+/// Generates the annotated PGN of `source` from its finished `review`.
+///
+/// # Errors
+/// [`ExportError::InvalidPgn`] when `source` cannot be parsed and
+/// [`ExportError::ReviewMismatch`] when the review is for another game.
+pub fn annotated_pgn(source: &str, review: &ReviewResult) -> Result<String, ExportError> {
+    let game = check_review(source, review)?;
 
     let positions: BTreeMap<_, _> = review.positions.iter().map(|p| (p.ply, p)).collect();
     let mut tags = Reader::new(source.as_bytes())

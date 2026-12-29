@@ -22,6 +22,10 @@ impl State {
     /// page never shows one and pending history loads are invalidated.
     pub(super) fn begin_transition(&mut self, to: Page, cause: Cause) -> Transition {
         let plan = Transition::plan(self.page, to, cause);
+        // Training and the annotation preview belong to the visible review;
+        // any page change or session selection ends them.
+        self.exit_training();
+        self.close_annotation_preview();
         match cause {
             Cause::Navigate => self.sessions.dismiss(),
             Cause::SelectSession => self.sessions.menu = None,
@@ -39,6 +43,7 @@ impl State {
             self.update_match_board(BoardIntent::Select(None));
         }
         self.invalidate_history_load();
+        self.history.leave();
         plan
     }
 
@@ -47,6 +52,9 @@ impl State {
         if plan.refresh_history {
             self.refresh_history();
         }
+        if plan.refresh_recent {
+            self.refresh_recent();
+        }
         if plan.blur_review_focus {
             // The control that opened the review unmounts with its page;
             // without this the next focusable element (a sidebar grip)
@@ -54,6 +62,14 @@ impl State {
             self.review.blur_focus_after_enter = true;
         }
         self.page = plan.to;
+        let visited = match plan.to {
+            Page::Review => self.workspace.active.map(SessionKey::Review),
+            Page::Play => self.play.active.map(SessionKey::Play),
+            _ => None,
+        };
+        if visited.is_some() {
+            self.sessions.last_visited = visited;
+        }
         self.review.leave();
         self.storage.confirm_clear_history = false;
     }
@@ -63,15 +79,24 @@ impl State {
         self.finish_transition(plan);
     }
 
-    /// Parses the import draft into the configure preview.
+    /// Starts the analysis of the PGN on the review form.
+    pub fn analyze_draft(&mut self) {
+        self.prepare();
+        if self.page == Page::Configure {
+            self.start_review();
+        }
+    }
+
+    /// Parses the import draft and shows it as the chosen game.
     pub fn prepare(&mut self) {
         match game::parse(&self.import.pgn.text) {
             Ok(game) => {
                 let flipped = self.flipped();
+                let plan = self.begin_transition(Page::Configure, Cause::Navigate);
                 self.clear_active_review();
                 self.workspace.draft = ReviewData::draft(game, flipped);
                 self.import.error = None;
-                self.navigate(Page::Configure);
+                self.finish_transition(plan);
             }
             Err(error) => self.import.error = Some(error),
         }
@@ -124,6 +149,10 @@ impl State {
     fn forget_session(&mut self, key: SessionKey) {
         self.sessions.cancel_drag_of(key);
         self.sessions.menu = None;
+        // Keys are handed out again after a restart.
+        if self.sessions.last_visited == Some(key) {
+            self.sessions.last_visited = None;
+        }
         self.forget_session_order(key);
     }
 

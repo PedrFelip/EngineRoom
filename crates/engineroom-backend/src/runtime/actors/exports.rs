@@ -10,7 +10,7 @@ use super::super::{
     queue::{Intent, Merge},
     tasks::{Spawned, TaskState},
 };
-use crate::review::types::ReviewResult;
+use crate::{export::ExportPolicy, review::types::ReviewResult};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 #[cfg(test)]
 use std::{sync::Mutex, time::Duration};
@@ -25,6 +25,19 @@ pub(in crate::runtime) enum ExportIntent {
         path: PathBuf,
         pgn: String,
         review: Box<ReviewResult>,
+        policy: ExportPolicy,
+    },
+    /// In-memory Luau run for the annotation preview; writes nothing.
+    Preview {
+        request_id: u64,
+        pgn: String,
+        review: Box<ReviewResult>,
+        policy: ExportPolicy,
+    },
+    /// Bounded read of a user Luau policy file.
+    LoadScript {
+        request_id: u64,
+        path: PathBuf,
     },
     Cancel(u64),
 }
@@ -42,6 +55,8 @@ impl Intent for ExportIntent {
                 Self::Cancel(id),
             ) if queued == id => Merge::Replace,
             (Self::Cancel(queued), Self::Cancel(id)) if queued == id => Merge::Absorb,
+            // Only the latest preview matters to the host.
+            (Self::Preview { .. }, Self::Preview { .. }) => Merge::Replace,
             _ => Merge::Keep,
         }
     }
@@ -144,12 +159,27 @@ pub(in crate::runtime) async fn run(inner: Arc<Inner>) {
                 path,
                 pgn,
                 review,
+                policy,
             } => {
                 if started.len() == EXPORT_TOMBSTONES {
                     started.pop_front();
                 }
                 started.push_back(request_id);
-                start(&inner, request_id, path, pgn, review).await;
+                start(&inner, request_id, path, pgn, review, policy).await;
+            }
+            ExportIntent::Preview {
+                request_id,
+                pgn,
+                review,
+                policy,
+            } => preview(&inner, request_id, pgn, review, policy).await,
+            ExportIntent::LoadScript { request_id, path } => {
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::export::luau::read_script(&path).map_err(BackendError::Export)
+                })
+                .await
+                .unwrap_or(Err(BackendError::TaskFailed(TaskKind::Export)));
+                inner.data(DataEvent::LuauScript { request_id, result });
             }
             ExportIntent::Cancel(request_id) => {
                 lock(&inner.export_cancels).remove(&request_id);
@@ -185,6 +215,7 @@ async fn start(
     path: PathBuf,
     pgn: String,
     review: Box<ReviewResult>,
+    policy: ExportPolicy,
 ) {
     let task_inner = inner.clone();
     let failure_inner = inner.clone();
@@ -202,7 +233,7 @@ async fn start(
                     gate.wait(&task_cancel);
                 }
                 let annotated =
-                    crate::export::annotated_pgn(&pgn, &review).map_err(ExportOutcome::Failed)?;
+                    crate::export::render(&pgn, &review, &policy).map_err(ExportOutcome::Failed)?;
                 // Antes de persistir: um cancelamento que
                 // chegou durante a geração impede a gravação.
                 if *task_cancel.borrow() {
@@ -242,7 +273,7 @@ async fn start(
                     }
                 }
             };
-            task_inner.data(DataEvent::PgnExport { request_id, result });
+            move || task_inner.data(DataEvent::PgnExport { request_id, result })
         },
         move |error| {
             failure_inner.data(DataEvent::PgnExport {
@@ -270,4 +301,30 @@ async fn start(
             });
         }
     }
+}
+
+/// Runs one Luau policy in memory for the preview. The sandbox bounds the
+/// run (80 ms of script time), so it is awaited like an export.
+async fn preview(
+    inner: &Arc<Inner>,
+    request_id: u64,
+    pgn: String,
+    review: Box<ReviewResult>,
+    policy: ExportPolicy,
+) {
+    let result = match policy.annotations {
+        crate::export::Annotations::Standard => Err(BackendError::Export(
+            crate::export::ExportError::Validation(
+                "a política padrão não tem pré-visualização".into(),
+            ),
+        )),
+        crate::export::Annotations::Luau(luau) => tokio::task::spawn_blocking(move || {
+            crate::export::luau::produce(&pgn, &review, policy.focus_side, &luau)
+        })
+        .await
+        .map_or(Err(BackendError::TaskFailed(TaskKind::Export)), |result| {
+            result.map(Box::new).map_err(BackendError::Export)
+        }),
+    };
+    inner.data(DataEvent::AnnotationPreview { request_id, result });
 }

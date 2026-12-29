@@ -1,0 +1,8 @@
+{"suite":"uci-blood","case":"rust_header","metric":"batch_4096","unit":"ns","kind":"timing","n":600,"min":794403,"p50":817413,"p95":885314,"p99":974475,"max":1022124,"mean":827201}
+{"suite":"uci-blood","case":"rust_unicode_baseline","metric":"batch_4096","unit":"ns","kind":"timing","n":600,"min":1066484,"p50":1093245,"p95":1224085,"p99":1308296,"max":1470317,"mean":1109793}
+{"suite":"uci-blood","case":"blood_header","metric":"batch_4096","unit":"ns","kind":"timing","n":600,"min":863393,"p50":897954,"p95":1003044,"p99":1111664,"max":1231405,"mean":910868}
+{"suite":"uci-blood","case":"blood_bestmove","metric":"batch_4096","unit":"ns","kind":"timing","n":600,"min":158101,"p50":165541,"p95":188140,"p99":227431,"max":256151,"mean":169726}
+{"suite":"uci-blood","case":"rust_header","metric":"heap_allocs_4096","unit":"allocs","kind":"count","n":600,"min":0,"p50":0,"p95":0,"p99":0,"max":0,"mean":0}
+{"suite":"uci-blood","case":"rust_unicode_baseline","metric":"heap_allocs_4096","unit":"allocs","kind":"count","n":600,"min":0,"p50":0,"p95":0,"p99":0,"max":0,"mean":0}
+{"suite":"uci-blood","case":"blood_header","metric":"heap_allocs_4096","unit":"allocs","kind":"count","n":600,"min":0,"p50":0,"p95":0,"p99":0,"max":0,"mean":0}
+{"suite":"uci-blood","case":"blood_bestmove","metric":"heap_allocs_4096","unit":"allocs","kind":"count","n":600,"min":0,"p50":0,"p95":0,"p99":0,"max":0,"mean":0}

@@ -1,6 +1,10 @@
 //! Analysis lookup for the visible review position: original review
 //! results merged with live searches, candidate lines and classifications.
 use super::*;
+use crate::positions::PosId;
+
+/// Moves of each candidate line shown in the panel; more never fits its row.
+const PREVIEW_PLIES: usize = 6;
 
 impl State {
     pub fn classification(&self, ply: usize) -> Option<review_data::Classification> {
@@ -8,7 +12,7 @@ impl State {
             return None;
         }
 
-        let moves = &self.data().real_result.as_ref()?.moves;
+        let moves = &self.data().result().as_ref()?.moves;
         let class = moves
             .get(ply - 1)
             .filter(|m| m.played.ply == ply)
@@ -16,46 +20,15 @@ impl State {
             .classification;
         Some(display_classification(class))
     }
-    pub(super) fn current_mainline_ply(&self) -> Option<usize> {
+    pub(super) fn analysis_at(&self, id: PosId) -> Option<PositionAnalysisRef<'_>> {
         let data = self.data();
-        match data.active_variation {
-            None => Some(data.ply),
-            Some(index) => {
-                let variation = &data.variations[index];
-                (variation.cursor == 0).then_some(variation.root_ply)
-            }
-        }
-    }
-    pub(super) fn original_analysis(
-        &self,
-        fen: &str,
-        mainline_ply: Option<usize>,
-    ) -> Option<&engineroom_backend::review::types::PositionAnalysis> {
-        let positions = &self.data().real_result.as_ref()?.positions;
-        mainline_ply
-            .and_then(|ply| positions.get(ply).filter(|p| p.ply == ply && p.fen == fen))
-            .or_else(|| positions.iter().find(|p| p.fen == fen))
-    }
-    pub(super) fn analysis_for_fen(
-        &self,
-        fen: &str,
-    ) -> Option<&engineroom_backend::review::types::PositionAnalysis> {
-        let data = self.data();
-        pick_position(
-            self.original_analysis(fen, None),
-            data.live_positions.get(fen),
-        )
+        pick_position(data.original_analysis(id), data.live_analysis(id))
     }
     #[cfg(test)]
     pub fn position_analysis(
         &self,
     ) -> Option<&engineroom_backend::review::types::PositionAnalysis> {
-        let fen = self.current_fen();
-        let data = self.data();
-        pick_position(
-            self.original_analysis(fen, self.current_mainline_ply()),
-            data.live_positions.get(fen),
-        )
+        self.analysis_at(self.data().position_id())
     }
     pub fn displayed_classification(&self) -> Option<review_data::Classification> {
         let data = self.data();
@@ -74,12 +47,9 @@ impl State {
     pub(super) fn candidate_analysis(
         &self,
     ) -> Option<&engineroom_backend::review::types::PositionAnalysis> {
-        let fen = self.current_fen();
         let data = self.data();
-        pick_candidate(
-            self.original_analysis(fen, self.current_mainline_ply()),
-            data.live_positions.get(fen),
-        )
+        let id = data.position_id();
+        pick_candidate(data.original_analysis(id), data.live_analysis(id))
     }
     pub(super) fn candidate_roots_from(
         &self,
@@ -106,7 +76,30 @@ impl State {
     pub fn candidates(&self) -> Vec<review_data::Candidate> {
         self.build_candidates(false)
     }
-    /// Only the selected line needs a continuation in the analysis panel.
+    /// The engine's better move for an analyzed mainline ply, when it differs
+    /// from the move played.
+    pub fn better_move(&self, ply: usize) -> Option<(shakmaty::Move, String)> {
+        let index = ply.checked_sub(1)?;
+        let data = self.data();
+        let analyzed = data.result().as_ref()?.moves.get(index)?;
+        if analyzed.played.ply != ply {
+            return None;
+        }
+        let before = data.game.positions().get(index)?;
+        let best = analyzed
+            .best_uci
+            .as_ref()?
+            .parse::<shakmaty::uci::UciMove>()
+            .ok()?
+            .to_move(before)
+            .ok()?;
+        if analyzed.played.uci.uci().to_move(before).ok() == Some(best) {
+            return None;
+        }
+        let san = shakmaty::san::SanPlus::from_move_and_play_unchecked(&mut before.clone(), best);
+        Some((best, san.to_string()))
+    }
+    /// Every listed line shows how it continues, up to [`PREVIEW_PLIES`].
     #[cfg(test)]
     pub fn candidate_previews(&self) -> Vec<review_data::Candidate> {
         self.build_candidates(true)
@@ -130,13 +123,12 @@ impl State {
                     } else {
                         usize::MAX
                     })
-                    .enumerate()
-                    .map(|(index, line)| {
+                    .map(|line| {
                         let mut board = self.position().clone();
                         let mut moves = Vec::new();
                         let mut san = Vec::new();
-                        let depth = if preview && index != self.data().selected_candidate {
-                            1
+                        let depth = if preview {
+                            line.pv.len().min(PREVIEW_PLIES)
                         } else {
                             line.pv.len()
                         };
@@ -153,7 +145,6 @@ impl State {
                             moves,
                             san,
                             cp: line.cp,
-                            win_pct: line.win_pct,
                             depth: line.depth.unwrap_or(position.depth) as usize,
                         }
                     })
@@ -187,16 +178,13 @@ fn pick_candidate<'a>(
     }
 }
 
-/// Per-frame shared analysis lookup: the expensive FEN resolution (original
-/// scan + live map) happens once in [`FrameAnalysis::new`], and every
-/// component in the frame borrows the result instead of resolving again.
+/// The visible position's analysis, resolved once in [`FrameAnalysis::new`]
+/// and borrowed by every component of the frame.
 /// Candidate previews still replay PVs lazily, only when the panel asks.
 pub struct FrameAnalysis<'a> {
-    state: &'a State,
     position: Option<PositionAnalysisRef<'a>>,
     candidate: Option<PositionAnalysisRef<'a>>,
-    // Computed on first use: most pages never read the last-move highlight.
-    last_move: std::cell::OnceCell<Option<(usize, usize)>>,
+    last_move: Option<(usize, usize)>,
     classification: Option<review_data::Classification>,
 }
 
@@ -204,9 +192,10 @@ impl<'a> FrameAnalysis<'a> {
     pub fn new(state: &'a State) -> Self {
         let in_review = state.page == Page::Review;
         let (position, candidate) = if in_review {
-            let fen = state.current_fen();
-            let original = state.original_analysis(fen, state.current_mainline_ply());
-            let live = state.data().live_positions.get(fen);
+            let data = state.data();
+            let id = data.position_id();
+            let original = data.original_analysis(id);
+            let live = data.live_analysis(id);
             (
                 pick_position(original, live),
                 pick_candidate(original, live),
@@ -215,10 +204,9 @@ impl<'a> FrameAnalysis<'a> {
             (None, None)
         };
         Self {
-            state,
             position,
             candidate,
-            last_move: std::cell::OnceCell::new(),
+            last_move: state.last_move(),
             // Badges render only with feedback enabled; skip the lookup otherwise.
             classification: (in_review && state.preferences.feedback)
                 .then(|| state.displayed_classification())
@@ -236,7 +224,7 @@ impl<'a> FrameAnalysis<'a> {
     }
 
     pub fn last_move(&self) -> Option<(usize, usize)> {
-        *self.last_move.get_or_init(|| self.state.last_move())
+        self.last_move
     }
 
     pub fn classification(&self) -> Option<review_data::Classification> {

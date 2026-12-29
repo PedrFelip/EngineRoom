@@ -137,6 +137,8 @@ pub(in crate::runtime) async fn run(inner: Arc<Inner>, sessions: Arc<ReviewSessi
     }
     // Shutdown: await in-flight teardowns; deferred intents are dropped.
     actor.deferred.clear();
+    // Signal every search before waiting on a potentially slow teardown.
+    actor.sessions.close_owner(OWNER);
     while let Some(done) = actor.closes.join_next_with_id().await {
         actor.finish_close(done);
     }

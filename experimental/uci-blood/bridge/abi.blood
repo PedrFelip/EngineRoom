@@ -1,0 +1,12 @@
+/// C entry points over `uci.bridge`.
+namespace uci_c
+
+@export("er_uci_parse_info")
+pub fn parse_info(line: [u8], mut out: uci.bridge.InfoOut) -> i32 { uci.bridge.info(line, mut out) }
+
+@export("er_uci_parse_bestmove")
+pub fn parse_bestmove(line: [u8], mut out: uci.bridge.BestMoveOut) -> i32 { uci.bridge.bestmove(line, mut out) }
+
+/// This thread's running count of Blood heap allocations, for the harness.
+@export("er_uci_heap_allocs")
+pub fn heap_allocs() -> u64 { std.perf.heap_allocs() }

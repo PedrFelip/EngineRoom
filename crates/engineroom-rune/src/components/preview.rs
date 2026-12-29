@@ -1,0 +1,460 @@
+//! Read-only presentation of validated Luau annotations.
+//!
+//! This is a dedicated review mode: it renders the shared board widget without
+//! input handlers and never mutates the review's ply, tab or variations. Luau
+//! runs only on the backend export queue, so every frame here is pure
+//! presentation of the already-validated DTO it returned.
+
+use super::{board, review, ui};
+use crate::{
+    features::export::{PolicyChoice, PreviewStatus},
+    layout::Layout,
+    state::State,
+    variation,
+};
+use engineroom_backend::export::luau::PlyPreview;
+use rune::{El, ScrollSpec, Tx, col, el, row};
+use rune_kit::Kit;
+
+/// Leaves preview in a single frame so no review surface crossfades back in.
+fn exit_button(key: &str, title: &str, k: &Kit) -> El {
+    ui::escape_button(title)
+        .control_size(rune_kit::ControlSize::ExtraLarge)
+        .build(k)
+        .key(key)
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            tx.settle();
+            s.close_annotation_preview();
+        })
+}
+
+/// Policy name shown in the preview header and panel.
+fn policy_name(s: &State) -> &'static str {
+    s.preview()
+        .map_or(PolicyChoice::Standard, |preview| preview.policy)
+        .label()
+}
+
+fn worksheet_mode(s: &State) -> bool {
+    s.preview()
+        .is_some_and(|preview| preview.policy == PolicyChoice::Worksheet)
+}
+
+fn current(s: &State) -> Option<&PlyPreview> {
+    s.preview().and_then(|preview| preview.current())
+}
+
+fn cursor(s: &State) -> usize {
+    s.preview().map_or(0, |preview| preview.cursor)
+}
+
+/// The docked trailing pane replaces the normal review inspector while a
+/// preview is open, so no move list/eval/engine surface stays mounted.
+pub fn docked_sidebar(s: &State, k: &Kit) -> El {
+    review::docked_pane(
+        s,
+        k,
+        "preview-sidebar-pane",
+        "preview-sidebar-grip",
+        "Redimensionar painel de anotações",
+        "preview-exit",
+        panel(s, k, false),
+    )
+}
+
+fn board_area(s: &State, k: &Kit, size: f32, compact: bool) -> El {
+    let game = s.game();
+    let flipped = s.flipped() ^ s.preview().is_some_and(|p| p.flipped);
+    let (top, bottom) = if flipped {
+        ((&game.white, "Brancas"), (&game.black, "Pretas"))
+    } else {
+        ((&game.black, "Pretas"), (&game.white, "Brancas"))
+    };
+    let current = current(s);
+    // Worksheet shows the position *before* the challenged move and hides the
+    // played move entirely; other policies show the settled position. While
+    // loading (or with no settled row yet) fall back to the real review
+    // pre-move position instead of an empty board: ply 0 renders the game's
+    // initial/FEN setup position, so never a misleading blank square set.
+    let pieces = current.map_or_else(
+        || game.board(cursor(s).saturating_sub(1)),
+        |ply| {
+            variation::board(if worksheet_mode(s) {
+                &ply.before
+            } else {
+                &ply.after
+            })
+        },
+    );
+    // Expose which real position is on the board so headless checks can prove
+    // loading renders the game's initial/FEN setup rather than an empty board.
+    let position_label = if current.is_some() {
+        if worksheet_mode(s) {
+            "posição antes do lance"
+        } else {
+            "posição após o lance"
+        }
+    } else if cursor(s) == 0 {
+        "posição inicial da partida"
+    } else {
+        "posição antes do lance"
+    };
+    col()
+        .key("preview-board")
+        .w_full()
+        .items_center()
+        .gap(4.0)
+        .py(if compact { 2.0 } else { 8.0 })
+        .child(board::player(
+            top.0,
+            top.1,
+            s.avatar(if flipped { 0 } else { 1 }),
+            &game.ratings[if flipped { 0 } else { 1 }],
+            k,
+            size,
+        ))
+        .child(board::read_only(
+            "annotation",
+            pieces,
+            None,
+            flipped,
+            size,
+            format!("Tabuleiro da anotação · {position_label}"),
+        ))
+        .child(board::player(
+            bottom.0,
+            bottom.1,
+            s.avatar(if flipped { 1 } else { 0 }),
+            &game.ratings[if flipped { 1 } else { 0 }],
+            k,
+            size,
+        ))
+}
+
+fn move_label(ply: &PlyPreview) -> String {
+    let number = ply.ply / 2 + usize::from(ply.ply % 2 == 1);
+    format!(
+        "{}{} {}",
+        number,
+        if ply.ply % 2 == 1 { "." } else { "..." },
+        ply.played_san
+    )
+}
+
+fn navigation(s: &State, k: &Kit) -> El {
+    let count = s.preview().map_or(0, |preview| preview.annotation_count());
+    let index = s.preview().map_or(0, |preview| preview.annotation_index());
+    row()
+        .key("preview-navigation")
+        .role("group")
+        .label("Navegação das anotações")
+        .gap(8.0)
+        .center_y()
+        .child({
+            let button = ui::button("preview-previous", "← Anterior", k);
+            if index <= 1 {
+                button.disabled(true).opacity(0.5)
+            } else {
+                button.on_press(|s: &mut State| s.preview_step(false))
+            }
+        })
+        .child(
+            ui::mono(
+                if count == 0 {
+                    "0 / 0".into()
+                } else {
+                    format!("{index} / {count}")
+                },
+                12.0,
+                k.c.text_muted,
+            )
+            .key("preview-counter")
+            .role("status")
+            .label(format!("Anotação {index} de {count}")),
+        )
+        .child({
+            let button = ui::button("preview-next", "Próxima →", k);
+            if index >= count {
+                button.disabled(true).opacity(0.5)
+            } else {
+                button.on_press(|s: &mut State| s.preview_step(true))
+            }
+        })
+}
+
+fn annotation_body(s: &State, k: &Kit) -> El {
+    let Some(ply) = current(s) else {
+        return col()
+            .key("preview-no-annotation")
+            .gap(8.0)
+            .child(ui::label("Sem anotação neste lance.", 14.0, k.c.text_base))
+            .child(
+                ui::label(
+                    "Use Próxima / Anterior para visitar os lances anotados.",
+                    12.0,
+                    k.c.text_muted,
+                )
+                .wrap()
+                .w_full(),
+            );
+    };
+    if worksheet_mode(s) {
+        // Dedicated worksheet: only the question. No played move, NAG, engine
+        // line, variation, evaluation or stale review highlights.
+        return col()
+            .key("preview-worksheet")
+            .gap(8.0)
+            .child(ui::label("Enunciado", 12.0, k.c.text_muted))
+            .children(ply.comment_before.as_deref().map(|question| {
+                ui::label(question, 15.0, k.c.text_base)
+                    .key("preview-question")
+                    .wrap()
+                    .w_full()
+            }))
+            .children(
+                ply.comment_before
+                    .is_none()
+                    .then(|| ui::label("Sem anotação neste lance.", 14.0, k.c.text_base)),
+            );
+    }
+    if !ply.has_annotation() {
+        return col()
+            .key("preview-no-annotation")
+            .gap(8.0)
+            .child(ui::label("Sem anotação neste lance.", 14.0, k.c.text_base))
+            .child(
+                ui::label(
+                    format!("Lance da partida: {}", move_label(ply)),
+                    12.0,
+                    k.c.text_muted,
+                )
+                .wrap()
+                .w_full(),
+            );
+    }
+    let mut body = col().key("preview-annotation").gap(10.0).child(
+        ui::label(
+            format!("Lance anotado · {}", move_label(ply)),
+            15.0,
+            k.c.text_base,
+        )
+        .wrap()
+        .w_full(),
+    );
+    if let Some(nag) = ply.nag {
+        body = body.child(
+            ui::mono(nag.glyph(), 18.0, k.c.text_base)
+                .key("preview-nag")
+                .role("status")
+                .label(format!("Anotação {}", nag.glyph())),
+        );
+    }
+    if let Some(comment) = ply.comment_before.as_deref() {
+        body = body.child(ui::label(comment, 13.0, k.c.text_muted).wrap().w_full());
+    }
+    if let Some(comment) = ply.comment_after.as_deref() {
+        body = body.child(ui::label(comment, 13.0, k.c.text_base).wrap().w_full());
+    }
+    if !ply.variation.is_empty() {
+        let line = ply
+            .variation
+            .iter()
+            .map(|step| step.san.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        body = body.child(
+            ui::mono(format!("({line})"), 13.0, k.c.text_base)
+                .key("preview-variation")
+                .wrap()
+                .w_full()
+                .label(format!("Variação: {line}")),
+        );
+    }
+    body
+}
+
+fn preview_actions(s: &State, k: &Kit) -> El {
+    let ready = s
+        .preview()
+        .is_some_and(|p| p.status == PreviewStatus::Ready);
+    let export = ui::button("preview-export", "Exportar PGN anotado", k);
+    row()
+        .key("preview-actions")
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .children(
+            (ready && s.preview().is_some_and(|p| p.annotation_count() > 0))
+                .then(|| navigation(s, k)),
+        )
+        .child(if !ready || s.export_busy() || !s.can_export_pgn() {
+            export.disabled(true).opacity(0.5)
+        } else {
+            export.on_press(State::export_pgn)
+        })
+}
+
+fn panel_body(s: &State, k: &Kit, stacked: bool) -> El {
+    let mut body = col().gap(12.0).children((!stacked).then(|| {
+        ui::label(
+            format!("Anotações · {}", policy_name(s)),
+            16.0,
+            k.c.text_base,
+        )
+    }));
+    let Some(preview) = s.preview() else {
+        return body;
+    };
+    match preview.status {
+        PreviewStatus::Loading => {
+            body = body
+                .child(ui::analysis_label(
+                    "Gerando anotações…",
+                    rune::TextStyle::new(14.0, 400.0),
+                    s,
+                    k,
+                ))
+                .child(ui::label(
+                    "O script roda fora da interface.",
+                    12.0,
+                    k.c.text_muted,
+                ));
+        }
+        PreviewStatus::Error => {
+            body = body.child(
+                col()
+                    .key("preview-error")
+                    .role("alert")
+                    .gap(8.0)
+                    .child(ui::label(
+                        "Não foi possível gerar as anotações.",
+                        14.0,
+                        k.c.text_base,
+                    ))
+                    .child(
+                        ui::label(
+                            preview.error.as_deref().unwrap_or("Erro desconhecido."),
+                            13.0,
+                            k.c.danger.fg,
+                        )
+                        .wrap()
+                        .w_full(),
+                    ),
+            );
+        }
+        PreviewStatus::Ready => {
+            if preview
+                .data
+                .as_ref()
+                .is_some_and(|data| data.plies.iter().all(|ply| !ply.has_annotation()))
+            {
+                body = body.child(
+                    col()
+                        .key("preview-empty")
+                        .role("status")
+                        .child(ui::label("Nenhuma anotação produzida por esta política.", 14.0, k.c.text_base))
+                        .child(
+                            ui::label(
+                                "A partida é exibida sem marcações. Você ainda pode exportar o PGN.",
+                                12.0,
+                                k.c.text_muted,
+                            )
+                            .wrap()
+                            .w_full(),
+                        ),
+                );
+            } else {
+                body = body.child(annotation_body(s, k));
+            }
+        }
+    }
+    if !stacked {
+        body = body.child(ui::rule(k)).child(preview_actions(s, k));
+    }
+    let status = if s.export_in_progress() {
+        Some(("Exportando PGN…".to_owned(), false))
+    } else {
+        s.export_outcome().map(|outcome| match outcome {
+            Ok(()) => ("PGN anotado salvo.".to_owned(), false),
+            Err(error) => (format!("Não foi possível salvar o PGN. {error}"), true),
+        })
+    };
+    if let Some((status, error)) = status {
+        body = body.child(
+            ui::label(
+                status,
+                12.0,
+                if error { k.c.danger.fg } else { k.c.text_muted },
+            )
+            .key("preview-export-status")
+            .role("status")
+            .label("Estado da exportação")
+            .wrap()
+            .w_full(),
+        );
+    }
+    body
+}
+
+fn panel(s: &State, k: &Kit, stacked: bool) -> El {
+    let mut body = panel_body(s, k, stacked);
+    if stacked {
+        body = body.child(el().grow(1.0).min_h(0.0));
+    }
+    review::inspector_surface("preview-panel", "Anotações da partida", "preview-exit").child(body)
+}
+
+pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
+    let docked = s.review_sidebar.is_open() && !layout.stacked_review();
+    let header = ui::bar_with(
+        review::players_title(
+            s,
+            ui::label(
+                format!("Anotações · {} · visualização", policy_name(s)),
+                12.0,
+                k.c.text_muted,
+            ),
+            false,
+            k,
+        ),
+        Some(exit_button("preview-exit", "Voltar à revisão", k)),
+    )
+    .key("preview-header");
+    let size = if s.review_sidebar.is_open() {
+        layout.board_size()
+    } else {
+        layout.focus_board_size()
+    };
+    let board = board_area(s, k, size, layout.compact_height());
+    let body = if docked {
+        col()
+            .key("preview-workspace")
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(board)
+    } else {
+        col()
+            .key("preview-scroll")
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(board)
+            .child(panel(s, k, layout.stacked_review()))
+    };
+    col()
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .child(header)
+        .child(body)
+        .children(
+            layout
+                .stacked_review()
+                .then(|| preview_actions(s, k).px(8.0).py(4.0).fill(k.c.page)),
+        )
+}

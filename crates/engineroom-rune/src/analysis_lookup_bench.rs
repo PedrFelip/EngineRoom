@@ -67,7 +67,7 @@ fn analysis_lookup_bench() {
     let mut state = State::fixture();
     state.data_mut().game = crate::game::parse(BENCH_GAME).expect("legal bench PGN");
     state.data_mut().ply = 32;
-    state.data_mut().real_result = Some(review);
+    state.data_mut().set_result(Some(review));
 
     // A variation with cursor > 0 makes current_mainline_ply() return None so the
     // FEN lookup scans the positions vector, as it does for branch moves.
@@ -94,8 +94,8 @@ fn analysis_lookup_bench() {
         black_box(state.candidate_previews().len());
     }
 
-    bench_time("bench:current_fen", N, || {
-        black_box(state.current_fen());
+    bench_time("bench:position_id", N, || {
+        black_box(state.data().position_id());
     });
     bench_time("bench:position_analysis", N, || {
         black_box(state.position_analysis().map(|a| a.cp));

@@ -1,10 +1,12 @@
 //! Compatibility exports for shared EngineRoom UI primitives.
 
 pub use engineroom_ui::{
-    PAGE_GAP, button, button_icon, chip_button, danger_button, empty_state, error_callout,
-    ghost_button, group, heading, icon_size, integer_slider, label, mono, page, page_actions,
-    page_header, primary_button, rule, secondary_button, section, section_title, setting,
-    sized_slider, slider, success_callout, switch, warning_callout,
+    CARD_PADDING, COLUMN, LIST_OVERSCAN, PAGE_GAP, PANEL_GAP, PANEL_WIDTH, RADIUS_CONTROL,
+    RADIUS_DETAIL, ROW_HEIGHT, WIDE_COLUMN, bar, bar_with, button, card, card_title, chip_button,
+    danger_button, empty_state, error_callout, field_kit, ghost_button, group, heading, icon_size,
+    integer_slider, label, line, list, list_row, mono, page, page_actions, primary_button, rows,
+    rule, screen, secondary_button, section, section_title, segmented_kit, selected, setting,
+    sized_slider, slider, split, success_callout, switch, warning_callout, well,
 };
 
 /// Analysis status with a soft diagonal highlight moving across the glyphs.
@@ -69,4 +71,10 @@ pub fn icon_feedback(button: rune::El, k: &rune_kit::Kit) -> rune::El {
         .press_scale(0.92)
         .motion(k.motion.control)
         .hover_motion(k.motion.control, k.motion.control)
+}
+
+pub fn escape_button(title: &str) -> rune_kit::Button {
+    rune_kit::Button::new(title)
+        .shortcut(crate::shortcuts::ESC)
+        .show_shortcut()
 }

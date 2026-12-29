@@ -82,6 +82,7 @@ impl Case {
     fn finish(self, rt: &Runtime<State>) {
         // Read the peak before the summaries below allocate.
         let peak = alloc::peak_bytes();
+        let allocs = self.allocs.summary().p50;
         let report = Report::from_env("render");
         let counted = alloc::installed();
         report.summary(
@@ -121,6 +122,16 @@ impl Case {
             Kind::Count,
             rt.elements().len() as u64,
         );
+        // Deterministic counters for `perf/review-frames.bench.ts`, which runs
+        // one test (hence one case set) per process.
+        if std::env::var_os("ENGINE_ROOM_STROBE").is_some() {
+            println!(
+                "\nstrobe:metric {}_allocs={allocs}\nstrobe:metric {}_elements={}",
+                self.name,
+                self.name,
+                rt.elements().len()
+            );
+        }
     }
 }
 
@@ -214,6 +225,23 @@ fn render_metrics_review_rebuild() {
         }
         case.finish(&rt);
     }
+}
+
+#[test]
+#[ignore = "opt-in render metrics"]
+fn render_metrics_review_scroll() {
+    // Wheel through the whole move list and back: the price of a virtual list
+    // that keeps fewer rows mounted is paid here, not while navigating.
+    let mut rt = review(480, ReviewTab::Moves);
+    let (x, y) = rt.find("move-list").expect("visible move list");
+    let mut case = Case::new("review-scroll-480", 240);
+    for step in 0..240 {
+        let delta = if step < 120 { -80.0 } else { 80.0 };
+        case.frame(&mut rt, |rt| {
+            rt.wheel(x, y.min(VIEWPORT.1 - 80.0), delta);
+        });
+    }
+    case.finish(&rt);
 }
 
 #[test]

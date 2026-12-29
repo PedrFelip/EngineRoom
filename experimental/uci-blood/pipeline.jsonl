@@ -1,0 +1,6 @@
+{"suite":"uci-pipeline","case":"final_only","metric":"search","unit":"ns","kind":"timing","n":100,"min":17204,"p50":17549,"p95":19123,"p99":20681,"max":24544,"mean":17882}
+{"suite":"uci-pipeline","case":"final_only","metric":"allocations","unit":"count","kind":"count","n":100,"min":127,"p50":127,"p95":127,"p99":127,"max":127,"mean":127}
+{"suite":"uci-pipeline","case":"final_only","metric":"allocated","unit":"bytes","kind":"memory","n":100,"min":9155,"p50":9155,"p95":9155,"p99":9155,"max":9155,"mean":9155}
+{"suite":"uci-pipeline","case":"with_checkpoints","metric":"search","unit":"ns","kind":"timing","n":100,"min":31444,"p50":31995,"p95":35398,"p99":38669,"max":39820,"mean":32559}
+{"suite":"uci-pipeline","case":"with_checkpoints","metric":"allocations","unit":"count","kind":"count","n":100,"min":222,"p50":222,"p95":222,"p99":222,"max":222,"mean":222}
+{"suite":"uci-pipeline","case":"with_checkpoints","metric":"allocated","unit":"bytes","kind":"memory","n":100,"min":15451,"p50":15451,"p95":15451,"p99":15451,"max":15451,"mean":15451}

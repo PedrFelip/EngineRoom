@@ -162,7 +162,10 @@ fn migracao_games_mode_preserva_dados_legacy_sem_coluna_mode() {
 
     // Pós-migração: `mode` presente, linha legacy sobrevive com mode='depth'.
     assert!(has_column(&conn, "games", "mode").unwrap());
-    let lista = Store::new(&conn).list_page(50, None).unwrap().games;
+    let lista = Store::new(&conn)
+        .list_page(50, None, &Default::default())
+        .unwrap()
+        .games;
     assert_eq!(lista.len(), 1, "linha legacy deve sobreviver à migração");
     assert_eq!(
         lista[0].mode,
@@ -182,7 +185,10 @@ fn migracao_games_mode_eh_idempotente() {
     // Segunda chamada: `mode` já existe → no-op, sem duplicar.
     migrate(&conn).unwrap();
 
-    let lista = Store::new(&conn).list_page(50, None).unwrap().games;
+    let lista = Store::new(&conn)
+        .list_page(50, None, &Default::default())
+        .unwrap()
+        .games;
     assert_eq!(lista.len(), 1, "idempotente: sem duplicação");
     assert_eq!(lista[0].white, "Brancas");
 }
@@ -215,7 +221,10 @@ fn failed_migration_preserves_legacy_schema_and_allows_retry() {
     conn.execute("UPDATE games SET white = 'Brancas'", [])
         .unwrap();
     migrate(&conn).unwrap();
-    let games = Store::new(&conn).list_page(50, None).unwrap().games;
+    let games = Store::new(&conn)
+        .list_page(50, None, &Default::default())
+        .unwrap()
+        .games;
     assert_eq!(games.len(), 1, "retry must migrate the original game");
     assert_eq!(games[0].white, "Brancas");
     assert_eq!(games[0].analysis_kind, "manual");
@@ -235,7 +244,7 @@ fn migrate_em_schema_atual_eh_noop() {
     assert_eq!(stats.games_bytes, 0);
     assert!(
         Store::new(&conn)
-            .list_page(50, None)
+            .list_page(50, None, &Default::default())
             .unwrap()
             .games
             .is_empty()

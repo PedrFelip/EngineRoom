@@ -43,6 +43,8 @@ class DiagnosticsTests(unittest.TestCase):
         for scene in ("review", "review-light", "demo-analysis", "demo-summary", "review-light-variation", "review-white-variation", "demo-progress", "demo-error", "preview"):
             self.assertTrue(matrix.scene_errors(tree(), scene, True), scene)
             sample = tree()
+            if scene == "demo-summary":
+                sample["elements"].append(element("export-annotated-pgn", [900, 20, 38, 38]))
             if scene in ("review", "review-light"):
                 self.assertIn("Missing accessible annotated PGN export button", matrix.scene_errors(sample, scene, False))
                 key = "export-annotated-pgn"

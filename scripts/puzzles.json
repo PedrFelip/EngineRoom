@@ -1,0 +1,6 @@
+{"events":[
+  {"t":0.1,"type":"tap","key":"square-f8"},
+  {"t":0.3,"type":"tap","key":"square-d8"},
+  {"t":0.5,"type":"tap","key":"square-f6"},
+  {"t":0.7,"type":"tap","key":"square-d8"}
+]}

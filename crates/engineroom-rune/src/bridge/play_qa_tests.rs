@@ -299,6 +299,7 @@ fn completed_live_review_releases_lease_for_background_match() {
                 variation_node_id: None,
                 source_fen: None,
                 source_analysis: None,
+                search_moves: Vec::new(),
             },
             settings: LiveSettings {
                 search_seconds: 1,
@@ -457,6 +458,7 @@ fn two_live_reviews_search_concurrently_and_closing_one_keeps_the_other_running(
                     variation_node_id: None,
                     source_fen: None,
                     source_analysis: None,
+                    search_moves: Vec::new(),
                 },
                 settings: LiveSettings {
                     search_seconds: 1,

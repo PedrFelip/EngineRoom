@@ -24,7 +24,7 @@ fn preferences(s: &State, k: &Kit) -> El {
             Appearance::Light
         });
     })
-    .build(k)
+    .build(&ui::segmented_kit(k))
     .key("appearance");
     let sound = toggle(
         "sound",
@@ -106,7 +106,6 @@ fn preferences(s: &State, k: &Kit) -> El {
             )),
             k,
         ))
-        .child(shortcuts(k))
 }
 fn shortcuts(k: &Kit) -> El {
     let sidebar_keys: &[&str] = if cfg!(target_os = "macos") {
@@ -114,7 +113,22 @@ fn shortcuts(k: &Kit) -> El {
     } else {
         &["Ctrl", "B"]
     };
-    let rows: [(&str, &str, &[&str]); 10] = [
+    let search_keys: &[&str] = if cfg!(target_os = "macos") {
+        &["⌘", "K"]
+    } else {
+        &["Ctrl", "K"]
+    };
+    let rows: &[(&str, &str, &[&str])] = &[
+        (
+            "Buscar",
+            "Encontra sessões, revisões salvas e ações.",
+            search_keys,
+        ),
+        (
+            "Fechar ou voltar",
+            "Fecha a camada aberta, cancela a ação ou volta uma tela por vez.",
+            &[crate::shortcuts::ESC],
+        ),
         (
             "Lance anterior",
             "Volta um lance na revisão ou na partida.",
@@ -141,7 +155,11 @@ fn shortcuts(k: &Kit) -> El {
             "Pula para o momento crítico próximo na revisão.",
             &["Shift", "→"],
         ),
-        ("Virar tabuleiro", "Inverte a orientação das cores.", &["F"]),
+        (
+            "Virar tabuleiro",
+            "Inverte a orientação das cores.",
+            &[crate::shortcuts::FLIP],
+        ),
         (
             "Painéis da revisão",
             "Mostra ou oculta o painel lateral da revisão.",
@@ -157,9 +175,74 @@ fn shortcuts(k: &Kit) -> El {
             "Abre o menu da sessão ou pasta focada.",
             &["Shift", "F10"],
         ),
+        (
+            "Treino adaptativo",
+            "Começa ou continua o treino na tela de puzzles.",
+            &["1"],
+        ),
+        (
+            "Puzzle diário",
+            "Abre o puzzle do dia na tela de puzzles.",
+            &["2"],
+        ),
+        (
+            "Dica do puzzle",
+            "Mostra a peça e depois o destino. Conta como erro.",
+            &[crate::shortcuts::HINT],
+        ),
+        (
+            "Mostrar solução",
+            "Revela a solução no treino da revisão ou em Puzzles. Em Puzzles, conta como erro.",
+            &[crate::shortcuts::SOLUTION],
+        ),
+        (
+            "Próximo desafio",
+            "Avança no treino da revisão ou após concluir um puzzle.",
+            &[crate::shortcuts::NEXT],
+        ),
+        (
+            "Avanço automático",
+            "Liga ou desliga o avanço ao acertar um puzzle.",
+            &[crate::shortcuts::AUTO],
+        ),
+        (
+            "Sair do modo",
+            "Volta à revisão após treino, prévia ou variante. Em puzzles, pausa o treino.",
+            &[crate::shortcuts::ESC],
+        ),
+        (
+            "Rever puzzle",
+            "Repete os lances com animações ativadas.",
+            &[crate::shortcuts::REPLAY],
+        ),
+        (
+            "Treino ou próximo puzzle",
+            "Inicia o adaptativo ou avança após a solução.",
+            &["Enter"],
+        ),
+        (
+            "Promover peão",
+            "Escolhe dama, torre, bispo ou cavalo.",
+            &["1–4"],
+        ),
+        (
+            "Pular no treino",
+            "Pula o desafio da revisão.",
+            &[crate::shortcuts::SKIP],
+        ),
+        (
+            "Navegar na prévia ou solução",
+            "Percorre anotações ou a linha revelada no treino.",
+            &["← / →"],
+        ),
+        (
+            "Reiniciar linha",
+            "Volta ao início da solução revelada no treino.",
+            &["Home"],
+        ),
     ];
     let mut content = col().w_full();
-    for (title, description, keys) in rows {
+    for &(title, description, keys) in rows {
         content = content.child(ui::setting(
             title,
             description,
@@ -424,7 +507,11 @@ fn storage(s: &State, k: &Kit) -> El {
                         .flex_wrap()
                         .gap(8.0)
                         .child(
-                            storage_action("cancel-clear-history", "Cancelar", disabled, k)
+                            ui::escape_button("Cancelar")
+                                .control_size(ControlSize::ExtraLarge)
+                                .disabled(disabled)
+                                .build(k)
+                                .key("cancel-clear-history")
                                 .on_press(|s: &mut State| s.cancel_clear_history()),
                         )
                         .child(
@@ -537,7 +624,7 @@ fn update_section(s: &State, k: &Kit) -> El {
         .child(col().grow(1.0).child(title));
     if let Some((key, label, press)) = action {
         let variant = match &s.updater.status {
-            Status::Available(_) | Status::Ready(..) => ButtonVariant::Contrast,
+            Status::Available(_) | Status::Ready(..) => ButtonVariant::Submit,
             Status::Downloading(..) => ButtonVariant::Ghost,
             _ => ButtonVariant::Neutral,
         };
@@ -565,58 +652,56 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
     let selected = match s.section {
         SettingsSection::Preferences => 0,
         SettingsSection::Analysis => 1,
-        SettingsSection::Storage => 2,
-        SettingsSection::About => 3,
+        SettingsSection::Shortcuts => 2,
+        SettingsSection::Storage => 3,
+        SettingsSection::About => 4,
     };
+    // In a small window a tab takes the room its name needs, not an equal share.
+    let mut tabs_kit = ui::segmented_kit(k);
+    tabs_kit.segments_fit_labels = true;
     let tabs = SegmentedControl::new(
-        &["Preferências", "Análise", "Armazenamento", "Sobre"],
+        &["Preferências", "Análise", "Atalhos", "Dados", "Sobre"],
         Some(selected),
     )
     .label("Seção de configurações")
-    .width(None)
+    .width(Some(
+        (layout.width - 2.0 * layout.padding()).min(ui::COLUMN),
+    ))
     .on_pick(|s: &mut State, index, _| {
-        s.section = match index {
+        s.review.select_open = false;
+        s.show_settings(match index {
             0 => SettingsSection::Preferences,
             1 => SettingsSection::Analysis,
-            2 => SettingsSection::Storage,
+            2 => SettingsSection::Shortcuts,
+            3 => SettingsSection::Storage,
             _ => SettingsSection::About,
-        };
-        s.review.select_open = false;
-        if index == 2 {
-            s.refresh_storage();
-        }
+        });
     })
-    .build(k)
+    .build(&tabs_kit)
     .key("settings-tabs");
     let content = match s.section {
         SettingsSection::Preferences => preferences(s, k).key("settings-preferences"),
         SettingsSection::Analysis => analysis(s, k, layers).key("settings-analysis"),
+        SettingsSection::Shortcuts => shortcuts(k).key("settings-shortcuts"),
         SettingsSection::Storage => storage(s, k).key("settings-storage"),
         SettingsSection::About => about(s, k).key("settings-about"),
     };
-    let header = ui::page_header(
-        "Configurações",
-        None,
-        Some(
-            ui::secondary_button("settings-close", "Concluir", k)
-                .on_press(|s: &mut State| s.navigate(s.previous_page)),
+    ui::screen(
+        ui::bar("Configurações", None, k),
+        ui::page(
+            "settings-page",
+            col()
+                .gap(ui::PAGE_GAP)
+                .child(tabs)
+                .children(
+                    s.preference_sync
+                        .error
+                        .as_ref()
+                        .map(|error| ui::error_callout(error, k).w_full().key("preference-error")),
+                )
+                .child(content),
+            layout.padding(),
+            ui::COLUMN,
         ),
-        k,
-    );
-    ui::page(
-        "settings-page",
-        col()
-            .gap(ui::PAGE_GAP)
-            .child(header)
-            .child(tabs)
-            .children(
-                s.preference_sync
-                    .error
-                    .as_ref()
-                    .map(|error| ui::error_callout(error, k).w_full().key("preference-error")),
-            )
-            .child(content),
-        layout.padding(),
-        800.0,
     )
 }

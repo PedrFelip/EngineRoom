@@ -304,7 +304,19 @@ struct LatestInfo {
 }
 
 fn parse_info_header(line: &str) -> Option<InfoHeader> {
-    let mut words = line.split_whitespace();
+    // Bound the pre-scan so a long PV or diagnostic stays lazy. ASCII splitting
+    // excludes vertical tabs, which split_whitespace treats as separators.
+    if line.len() <= 1024 && line.is_ascii() && !line.contains('\x0b') {
+        parse_info_words(line, line.split_ascii_whitespace())
+    } else {
+        parse_info_words(line, line.split_whitespace())
+    }
+}
+
+fn parse_info_words<'a>(
+    line: &'a str,
+    mut words: impl Iterator<Item = &'a str> + Clone,
+) -> Option<InfoHeader> {
     if words.next()? != "info" {
         return None;
     }
@@ -505,12 +517,14 @@ async fn search(
         // Stockfish supports up to 500 PVs. Keep larger ranks from custom
         // engines sparse so one rank cannot force an unbounded resize.
         const DENSE_MULTIPV: u32 = 500;
-        let mut collector = checkpoints.and_then(|observer| {
-            Some((
-                CheckpointCollector::new(fen, observer.multipv)?,
-                observer.latest,
-            ))
-        });
+        let mut collector = checkpoints
+            .filter(|observer| !observer.latest.is_closed())
+            .and_then(|observer| {
+                Some((
+                    CheckpointCollector::new(fen, observer.multipv)?,
+                    observer.latest,
+                ))
+            });
         let mut latest: Vec<Option<LatestInfo>> = Vec::new();
         let mut extra: Vec<(u32, Option<LatestInfo>)> = Vec::new();
         loop {
@@ -521,10 +535,12 @@ async fn search(
             let Some(header) = parse_info_header(&line) else {
                 continue;
             };
-            if let Some((collector, latest)) = &mut collector
-                && let Some(checkpoint) = collector.observe(&header, &line)
-            {
-                let _ = latest.send(Some(checkpoint));
+            if let Some((pending, latest)) = &mut collector {
+                if latest.is_closed() {
+                    collector = None;
+                } else if let Some(checkpoint) = pending.observe(&header, &line) {
+                    let _ = latest.send(Some(checkpoint));
+                }
             }
             if !header.exact {
                 continue;
@@ -600,6 +616,50 @@ pub async fn evaluate(
     cancel: &Cancellation,
 ) -> Result<RawPosition> {
     let go = go_command(mode, value);
+    search(
+        port,
+        &format!("position fen {fen}"),
+        &go,
+        fen,
+        timeout,
+        cancel,
+        None,
+    )
+    .await
+}
+
+pub(super) fn comparison_multipv(moves: &[String]) -> Result<u32> {
+    if !(1..=5).contains(&moves.len()) || !moves.iter().all(|m| is_valid_uci_move(m)) {
+        return Err(invalid_position(
+            "engine.searchmoves",
+            "esperados de 1 a 5 lances UCI válidos",
+        ));
+    }
+    Ok(moves.len() as u32)
+}
+
+/// Scores only `moves` from `fen` in one time-budget search
+/// (`go movetime <ms> searchmoves ...`). The engine must be configured with a
+/// MultiPV of at least `moves.len()` so every restricted root gets its own
+/// line at the same depth. Every move must be a well-formed UCI move.
+///
+/// # Errors
+///
+/// Returns a validation, UCI, timeout or cancellation error.
+pub async fn evaluate_moves(
+    port: &mut dyn EnginePort,
+    fen: &str,
+    moves: &[String],
+    movetime_ms: u32,
+    timeout: u64,
+    cancel: &Cancellation,
+) -> Result<RawPosition> {
+    comparison_multipv(moves)?;
+    let go = format!(
+        "{} searchmoves {}",
+        go_command(Mode::Time, movetime_ms),
+        moves.join(" ")
+    );
     search(
         port,
         &format!("position fen {fen}"),
@@ -702,17 +762,11 @@ pub async fn evaluate_with_checkpoints(
     cancel: &Cancellation,
     checkpoints: SearchCheckpoints,
 ) -> Result<RawPosition> {
-    cancel.check()?;
-    let position = match history {
-        Some(history) => history_command(history)?,
-        None => format!("position fen {fen}"),
-    };
-    let go = go_command(Mode::Time, value);
-    search(
+    evaluate_timed(
         port,
-        &position,
-        &go,
         fen,
+        history,
+        value,
         timeout,
         cancel,
         Some(checkpoints),
@@ -720,9 +774,58 @@ pub async fn evaluate_with_checkpoints(
     .await
 }
 
+/// The automatic queue consumes only bestmove. Without a subscriber the
+/// search retains raw text until the winning line for each rank is known.
+pub(super) async fn evaluate_timed(
+    port: &mut dyn EnginePort,
+    fen: &str,
+    history: Option<&super::core::PositionContext>,
+    value: u32,
+    timeout: u64,
+    cancel: &Cancellation,
+    checkpoints: Option<SearchCheckpoints>,
+) -> Result<RawPosition> {
+    cancel.check()?;
+    let position = match history {
+        Some(history) => history_command(history)?,
+        None => format!("position fen {fen}"),
+    };
+    let go = go_command(Mode::Time, value);
+    search(port, &position, &go, fen, timeout, cancel, checkpoints).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_fast_path_preserves_whitespace_and_pv_offsets() {
+        for gap in [" ", "\t ", "\r\n", "\x0b", "\u{a0}", "\u{2003}"] {
+            let pv = format!("e2e4{gap}e7e5");
+            let line = format!("{gap}info{gap}depth 9 nodes 42 time 3 score cp -12 pv{gap}{pv}");
+            let h = parse_info_header(&line).unwrap();
+            assert_eq!(
+                (h.depth, h.cp, h.nodes, h.time_ms),
+                (9, -12, Some(42), Some(3))
+            );
+            assert_eq!(h.first_move(&line), Some("e2e4"));
+            assert_eq!(&line[h.pv], pv);
+            assert_eq!(parse_info(&line).unwrap().pv.len(), 2);
+        }
+    }
+
+    #[test]
+    fn long_header_preserves_optional_field_lookahead_and_bounds() {
+        let line = format!(
+            "info nodes time 7 score mate -2 lowerbound pv {}",
+            "a2a4 ".repeat(512)
+        );
+        let h = parse_info_header(&line).unwrap();
+        assert_eq!((h.nodes, h.time_ms, h.cp), (None, Some(7), -99998));
+        assert_eq!(h.first_move(&line), Some("a2a4"));
+        assert!(!h.exact);
+        assert!(parse_info(&line).is_none());
+    }
 
     struct Transcript(std::vec::IntoIter<&'static str>);
 
@@ -946,6 +1049,50 @@ mod tests {
 
     fn moves(list: &[&str]) -> Vec<String> {
         list.iter().map(|m| (*m).to_owned()).collect()
+    }
+
+    #[tokio::test]
+    async fn timed_history_preserves_partial_final_iteration_with_or_without_observers() {
+        let game = super::super::core::extract("1. e4").unwrap();
+        let history =
+            super::super::core::PositionContext::new(&game.fens[0], moves(&["e2e4"]), 1).unwrap();
+        let transcript = [
+            "info depth 5 multipv 1 score cp 20 pv c7c5 g1f3",
+            "info depth 5 multipv 2 score cp 10 pv e7e5 g1f3",
+            "info depth 6 multipv 1 score cp 30 pv e7e5",
+            "info depth 6 multipv 2 score cp 15 upperbound pv c7c5",
+            "bestmove e7e5",
+        ];
+        let (tx, rx) = SearchCheckpoints::channel(2);
+        let (closed, dropped) = SearchCheckpoints::channel(2);
+        drop(dropped);
+        let mut results = Vec::new();
+        for observer in [None, Some(tx), Some(closed)] {
+            let mut port = Recording::new(transcript);
+            let raw = evaluate_timed(
+                &mut port,
+                &game.fens[1],
+                Some(&history),
+                100,
+                1000,
+                &cancel(),
+                observer,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                port.sent,
+                [
+                    format!("position fen {} moves e2e4", game.fens[0]),
+                    "go movetime 100".into()
+                ]
+            );
+            assert_eq!(raw.lines[0].depth, Some(6));
+            assert_eq!(raw.lines[1].depth, Some(5));
+            results.push(serde_json::to_value(raw).unwrap());
+        }
+        assert!(results.windows(2).all(|pair| pair[0] == pair[1]));
+        assert_eq!(rx.borrow().as_ref().unwrap().depth, 5);
     }
 
     #[test]

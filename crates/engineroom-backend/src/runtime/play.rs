@@ -64,8 +64,10 @@ impl BackendHandle {
             kind,
             move |cancel| async move {
                 let result = job(inner.play_factory.clone(), cancel.clone()).await;
-                if cancel.check().is_ok() {
-                    inner.data(event(request, result.map_err(BackendError::Review)));
+                move || {
+                    if cancel.check().is_ok() {
+                        inner.data(event(request, result.map_err(BackendError::Review)));
+                    }
                 }
             },
             move |error| failure_inner.data(event(request, Err(error))),
@@ -94,7 +96,7 @@ impl BackendHandle {
             TaskKind::Probe,
             move |cancel| async move {
                 let result = probe::run(inner.factory.as_ref(), &cancel).await;
-                inner.data(DataEvent::Probe(result.map_err(BackendError::Review)));
+                move || inner.data(DataEvent::Probe(result.map_err(BackendError::Review)))
             },
             move |error| {
                 failure_inner.data(DataEvent::Probe(Err(error)));

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the opt-in metrics harnesses (render, runtime) in release and appends
+# Runs the opt-in metrics harnesses (render, restore, runtime) in release and appends
 # their JSON lines to OUT (never truncated, so callers can interleave base and
 # head runs into two files). Repeated runs let perf_compare.py take medians.
 #
@@ -25,6 +25,7 @@ suite() {
 }
 for _ in $(seq "$repeat"); do
   suite engineroom-rune render_metrics
+  suite engineroom-rune restore_metrics
   suite engineroom-backend runtime_metrics
 done
 # REPEAT=0 (or not a number) runs nothing: still an error.

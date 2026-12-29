@@ -7,55 +7,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
     play::PlaySession,
-    state::{RenderStatus, State, WorkspaceReview},
+    state::{State, WorkspaceReview},
     theme,
 };
-
-/// Bits of a [`GroupSlot`] reserved for the workspace index.
-const INDEX_BITS: u32 = 24;
-const INDEX_MASK: u32 = (1 << INDEX_BITS) - 1;
-/// Bits above the index reserved for the packed [`RenderStatus`].
-const STATUS_MASK: u32 = 0xF;
-
-/// A compact reference to a workspace entry inside a sidebar group.
-///
-/// The low 24 bits are a checked index into [`State::workspace`]; the next
-/// four bits carry the render status computed by the grouping pass. Groups
-/// store these values instead of borrowing `WorkspaceReview`, and the status
-/// is available to the renderer without reading the analysis fields again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GroupSlot(u32);
-
-impl GroupSlot {
-    /// Packs a workspace index and its render status into one word.
-    ///
-    /// Returns `None` when the index does not fit the index field, so callers
-    /// can guard capacity instead of silently truncating a handle.
-    pub(crate) fn new(index: usize, status: RenderStatus) -> Option<Self> {
-        let index = u32::try_from(index).ok()?;
-        if index > INDEX_MASK {
-            return None;
-        }
-        Some(Self((status.code() << INDEX_BITS) | index))
-    }
-
-    /// Returns the checked workspace index encoded in the slot.
-    pub fn index(self) -> usize {
-        (self.0 & INDEX_MASK) as usize
-    }
-
-    /// Returns the render status packed by the grouping pass.
-    pub(crate) fn status(self) -> RenderStatus {
-        RenderStatus::from_code((self.0 >> INDEX_BITS) & STATUS_MASK)
-            .expect("group slot carries a valid render status")
-    }
-
-    /// Resolves the slot against a workspace, rejecting indexes that do not
-    /// belong to that workspace.
-    pub fn get(self, workspace: &[WorkspaceReview]) -> Option<&WorkspaceReview> {
-        workspace.get(self.index())
-    }
-}
 
 /// A harmonised swatch from the app's theme scales. `None` is ordinary (no marker).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -253,11 +207,59 @@ impl std::fmt::Display for SessionKey {
     }
 }
 
-/// A grouped sidebar entry: either a review slot or a game slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SessionEntry {
-    Review(GroupSlot),
-    Play(usize),
+/// What a session waits for, which is how the sidebar groups the loose ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SessionState {
+    /// The person moves, or decides what to do about a failed reply.
+    YourTurn,
+    /// The engine is thinking or a review is being analysed.
+    Running,
+    /// Nothing else will happen by itself.
+    Ready,
+}
+impl SessionState {
+    pub const ALL: [Self; 3] = [Self::YourTurn, Self::Running, Self::Ready];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::YourTurn => "Sua vez",
+            Self::Running => "Em andamento",
+            Self::Ready => "Prontas para rever",
+        }
+    }
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::YourTurn => "your-turn",
+            Self::Running => "running",
+            Self::Ready => "ready",
+        }
+    }
+}
+
+/// The part of a player's name that tells people apart in a narrow row.
+fn surname(name: &str) -> String {
+    let name = name.trim();
+    if let Some((family, _)) = name.split_once(',')
+        && !family.trim().is_empty()
+    {
+        return family.trim().to_owned();
+    }
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let Some(last) = words.last() else {
+        return name.to_owned();
+    };
+    let suffix = matches!(
+        last.trim_end_matches('.').to_lowercase().as_str(),
+        "jr" | "junior" | "júnior" | "filho" | "neto" | "sobrinho" | "ii" | "iii"
+    );
+    let kept = if suffix { 2 } else { 1 };
+    let family = words[words.len().saturating_sub(kept)..].join(" ");
+    // "Player 2" or "Jogador de brancas" say nothing without the rest.
+    if family.chars().count() > 1 && family.starts_with(char::is_uppercase) {
+        family
+    } else {
+        name.to_owned()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,8 +318,10 @@ fn move_to<T>(items: &mut Vec<T>, source: impl Fn(&T) -> bool, target: impl Fn(&
 
 pub struct SessionGroup<'a> {
     pub folder: Option<&'a SessionFolder>,
+    /// What the loose sessions of this group wait for; `None` in a folder.
+    pub state: Option<SessionState>,
     /// Reviews and games, in the order they should be rendered.
-    pub entries: Vec<SessionEntry>,
+    pub entries: Vec<SessionKey>,
 }
 
 fn display_groups<'a>(
@@ -326,22 +330,22 @@ fn display_groups<'a>(
     presentation: &'a SessionPresentation,
     order: &[SessionKey],
 ) -> Vec<SessionGroup<'a>> {
-    // Every entry packs its own status straight from its data, active or not.
-    let status_for = |entry: &WorkspaceReview| entry.render_status();
     debug_assert!(workspace.windows(2).all(|pair| pair[0].key < pair[1].key));
     let mut groups: Vec<SessionGroup<'a>> = presentation
         .folders
         .iter()
         .map(|folder| SessionGroup {
             folder: Some(folder),
+            state: None,
             entries: Vec::new(),
         })
         .collect();
-    let unfiled_group = presentation.folders.len();
-    groups.push(SessionGroup {
+    let first_loose = presentation.folders.len();
+    groups.extend(SessionState::ALL.map(|state| SessionGroup {
         folder: None,
+        state: Some(state),
         entries: Vec::new(),
-    });
+    }));
 
     // Flat folder index sorted by id: folder id -> group index. Group order
     // matches folder order, so the index doubles as the group. A binary search
@@ -355,82 +359,46 @@ fn display_groups<'a>(
         Some(folder_order[position])
     };
 
+    let group_of = |folder: Option<&str>, state: SessionState| {
+        folder
+            .and_then(folder_group)
+            .unwrap_or(first_loose + state as usize)
+    };
     let mut placed_reviews = vec![false; workspace.len()];
     let mut placed_plays = vec![false; plays.len()];
-    let mut placements: Vec<(usize, SessionEntry)> =
-        Vec::with_capacity(workspace.len() + plays.len());
 
-    // The explicit order is global: filtering it by folder membership keeps
-    // reviews and games interleaved exactly as the user arranged them.
-    for key in order {
-        match key {
+    // The explicit order is global: filtering it by group keeps reviews and
+    // games interleaved exactly as the user arranged them. A stale or partial
+    // order must never hide a session, so the others follow as created.
+    let reviews = workspace.iter().map(|entry| SessionKey::Review(entry.key));
+    let games = plays.iter().map(|entry| SessionKey::Play(entry.key));
+    for key in order.iter().copied().chain(reviews).chain(games) {
+        let group = match key {
             SessionKey::Review(key) => {
-                let Some(slot) = workspace_slot(workspace, *key) else {
+                let Some(slot) = workspace_slot(workspace, key) else {
                     continue;
                 };
-                if placed_reviews[slot] {
+                if std::mem::replace(&mut placed_reviews[slot], true) {
                     continue;
                 }
-                placed_reviews[slot] = true;
                 let entry = &workspace[slot];
-                let group = entry
-                    .folder_id
-                    .as_deref()
-                    .and_then(folder_group)
-                    .unwrap_or(unfiled_group);
-                if let Some(handle) = GroupSlot::new(slot, status_for(entry)) {
-                    placements.push((group, SessionEntry::Review(handle)));
-                }
+                group_of(entry.folder_id.as_deref(), entry.session_state())
             }
             SessionKey::Play(key) => {
-                let Some(slot) = play_slot(plays, *key) else {
+                let Some(slot) = play_slot(plays, key) else {
                     continue;
                 };
-                if placed_plays[slot] {
+                if std::mem::replace(&mut placed_plays[slot], true) {
                     continue;
                 }
-                placed_plays[slot] = true;
                 let entry = &plays[slot];
-                let group = entry
-                    .folder_id
-                    .as_deref()
-                    .and_then(folder_group)
-                    .unwrap_or(unfiled_group);
-                placements.push((group, SessionEntry::Play(slot)));
+                group_of(entry.folder_id.as_deref(), entry.session_state())
             }
-        }
+        };
+        groups[group].entries.push(key);
     }
-
-    // A stale or partial order must never hide a session: append the missing
-    // ones in their natural (creation) order.
-    for (slot, entry) in workspace.iter().enumerate() {
-        if placed_reviews[slot] {
-            continue;
-        }
-        let group = entry
-            .folder_id
-            .as_deref()
-            .and_then(folder_group)
-            .unwrap_or(unfiled_group);
-        if let Some(handle) = GroupSlot::new(slot, status_for(entry)) {
-            placements.push((group, SessionEntry::Review(handle)));
-        }
-    }
-    for (slot, entry) in plays.iter().enumerate() {
-        if placed_plays[slot] {
-            continue;
-        }
-        let group = entry
-            .folder_id
-            .as_deref()
-            .and_then(folder_group)
-            .unwrap_or(unfiled_group);
-        placements.push((group, SessionEntry::Play(slot)));
-    }
-
-    for (group, entry) in placements {
-        groups[group].entries.push(entry);
-    }
+    // An empty folder stays, because the person made it; an empty state goes.
+    groups.retain(|group| group.folder.is_some() || !group.entries.is_empty());
     groups
 }
 
@@ -491,6 +459,67 @@ impl State {
             SessionKey::Review(key) => workspace_entry(&self.workspace.reviews, key).is_some(),
             SessionKey::Play(key) => play_slot(&self.play.sessions, key).is_some(),
         }
+    }
+
+    /// What the session waits for, or `None` when it is not open.
+    pub(crate) fn session_state(&self, key: SessionKey) -> Option<SessionState> {
+        match key {
+            SessionKey::Review(key) => {
+                Some(workspace_entry(&self.workspace.reviews, key)?.session_state())
+            }
+            SessionKey::Play(key) => Some(self.play.session(key)?.session_state()),
+        }
+    }
+
+    /// The full name of a session, for help and assistive technology.
+    pub(crate) fn session_title(&self, key: SessionKey) -> Option<String> {
+        match key {
+            SessionKey::Review(key) => {
+                Some(workspace_entry(&self.workspace.reviews, key)?.title.clone())
+            }
+            SessionKey::Play(key) => Some(format!(
+                "Partida {key} · {}",
+                self.play.session(key)?.game.opponent_label()
+            )),
+        }
+    }
+
+    /// Short names of every open session. Equal names are numbered in the
+    /// order the sessions were opened.
+    pub(crate) fn session_names(&self) -> BTreeMap<SessionKey, String> {
+        let reviews = self.workspace.reviews.iter().map(|entry| {
+            let game = &entry.data.game;
+            (
+                SessionKey::Review(entry.key),
+                format!("{} × {}", surname(&game.white), surname(&game.black)),
+            )
+        });
+        let plays = self
+            .play
+            .sessions
+            .iter()
+            .map(|entry| (SessionKey::Play(entry.key), entry.game.opponent_label()));
+        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+        reviews
+            .chain(plays)
+            .map(|(key, name)| {
+                let count = seen.entry(name.clone()).or_default();
+                *count += 1;
+                let name = match *count {
+                    1 => name,
+                    count => format!("{name} ({count})"),
+                };
+                (key, name)
+            })
+            .collect()
+    }
+
+    /// Whether two sessions share a list the person can reorder: the same
+    /// folder, or the same state among the loose ones.
+    fn same_session_list(&self, a: SessionKey, b: SessionKey) -> bool {
+        let folder = self.session_folder_id(a);
+        folder == self.session_folder_id(b)
+            && (folder.is_some() || self.session_state(a) == self.session_state(b))
     }
 
     fn session_folder_id(&self, key: SessionKey) -> Option<&str> {
@@ -559,10 +588,13 @@ impl State {
                     }
                     return None;
                 };
-                if target == *source
-                    || !self.contains_session(target)
-                    || self.session_folder_id(target) != current.as_deref()
-                {
+                if target == *source || !self.contains_session(target) {
+                    return None;
+                }
+                if current.is_some() && self.session_folder_id(target).is_none() {
+                    return Some(SessionDropTarget::Unfiled);
+                }
+                if !self.same_session_list(*source, target) {
                     return None;
                 }
                 let side = if self.order_rank(*source) < self.order_rank(target) {
@@ -595,7 +627,7 @@ impl State {
             ) => {
                 if !self.contains_session(source)
                     || !self.contains_session(target)
-                    || self.session_folder_id(source) != self.session_folder_id(target)
+                    || !self.same_session_list(source, target)
                 {
                     return;
                 }
@@ -671,6 +703,7 @@ impl State {
     pub fn edit_folder(&mut self, id: Option<String>, session: Option<SessionKey>) {
         self.sessions.menu = None;
         self.sessions.folder_menu = None;
+        self.sessions.list_menu = None;
         let folder = id.as_ref().and_then(|id| {
             self.preferences
                 .sessions
@@ -760,6 +793,7 @@ impl State {
     }
     pub fn open_session_menu(&mut self, key: SessionKey, press: PointerPress) {
         self.sessions.folder_menu = None;
+        self.sessions.list_menu = None;
         self.sessions.menu = Some((key, press));
     }
     /// Closes whichever kind of session the sidebar menu targets.
@@ -771,7 +805,14 @@ impl State {
     }
     pub fn open_folder_menu(&mut self, id: String, press: PointerPress) {
         self.sessions.menu = None;
+        self.sessions.list_menu = None;
         self.sessions.folder_menu = Some((id, press));
+    }
+    /// Opens the sidebar's own menu, unless a row under the pointer has one.
+    pub fn open_list_menu(&mut self, press: PointerPress) {
+        self.sessions.menu = None;
+        self.sessions.folder_menu = None;
+        self.sessions.list_menu = Some(press);
     }
     pub fn close_session_menu(&mut self) {
         self.sessions.menu = None;
@@ -797,14 +838,12 @@ mod tests {
             .clone()
     }
 
-    fn review_keys(state: &State, entries: &[SessionEntry]) -> Vec<u64> {
+    fn review_keys(entries: &[SessionKey]) -> Vec<u64> {
         entries
             .iter()
-            .filter_map(|slot| match slot {
-                SessionEntry::Review(slot) => {
-                    slot.get(&state.workspace.reviews).map(|entry| entry.key)
-                }
-                SessionEntry::Play(_) => None,
+            .filter_map(|key| match key {
+                SessionKey::Review(key) => Some(*key),
+                SessionKey::Play(_) => None,
             })
             .collect()
     }
@@ -890,7 +929,7 @@ mod tests {
                 InsertSide::After,
             ),
         );
-        let keys = |state: &State| review_keys(state, &state.session_groups()[0].entries);
+        let keys = |state: &State| review_keys(&state.session_groups()[0].entries);
         assert_eq!(keys(&state), [second, first]);
 
         state.move_session(SessionKey::Review(second), None);
@@ -917,8 +956,8 @@ mod tests {
         ];
 
         let groups = state.session_groups();
-        assert_eq!(review_keys(&state, &groups[0].entries), [second, first]);
-        assert!(groups[1].entries.is_empty());
+        assert_eq!(review_keys(&groups[0].entries), [second, first]);
+        assert_eq!(groups.len(), 1, "a state without sessions has no group");
 
         state.apply_session_drop(
             DragItem::Session(SessionKey::Review(second)),
@@ -928,7 +967,7 @@ mod tests {
             ),
         );
         assert_eq!(
-            review_keys(&state, &state.session_groups()[0].entries),
+            review_keys(&state.session_groups()[0].entries),
             [first, second]
         );
     }
@@ -1014,38 +1053,6 @@ mod tests {
         );
     }
     #[test]
-    fn group_slot_packs_status_and_guards_capacity() {
-        for status in [
-            RenderStatus::Preview,
-            RenderStatus::Running,
-            RenderStatus::Complete,
-            RenderStatus::Error,
-        ] {
-            let slot = GroupSlot::new(3, status).expect("slot fits");
-            assert_eq!(slot.index(), 3);
-            assert_eq!(slot.status(), status);
-        }
-        assert!(GroupSlot::new(INDEX_MASK as usize, RenderStatus::Preview).is_some());
-        assert_eq!(
-            GroupSlot::new((1_u32 << INDEX_BITS) as usize, RenderStatus::Preview),
-            None,
-            "index that does not fit must be rejected"
-        );
-
-        let state = State::fixture();
-        let in_range = GroupSlot::new(0, RenderStatus::Preview).expect("slot 0");
-        assert!(
-            in_range
-                .get(&state.workspace.reviews)
-                .is_some_and(|entry| entry.key == state.workspace.reviews[0].key)
-        );
-        let out_of_range =
-            GroupSlot::new(state.workspace.reviews.len() + 1000, RenderStatus::Preview)
-                .expect("index still fits the packed field");
-        assert!(out_of_range.get(&state.workspace.reviews).is_none());
-    }
-
-    #[test]
     fn stored_presentation_validates_folder_invariants_and_unicode_color_labels() {
         for raw in [r#""Âmbar""#, r#""âmbar""#, r#""ÂMBAR""#, r#""amber""#] {
             assert_eq!(
@@ -1074,34 +1081,6 @@ mod tests {
     }
 
     #[test]
-    fn grouping_packs_each_render_status_from_the_workspace() {
-        let mut state = crate::fixtures::workspace_scene();
-        let folder = create(&mut state, "Estudos", SessionColor::Blue);
-        state.move_session(
-            SessionKey::Review(state.workspace.reviews[0].key),
-            Some(folder),
-        );
-        let mut seen = 0;
-        for group in state.session_groups() {
-            for slot in group.entries {
-                let SessionEntry::Review(slot) = slot else {
-                    continue;
-                };
-                let entry = slot
-                    .get(&state.workspace.reviews)
-                    .expect("grouped slot resolves in the same workspace");
-                assert_eq!(slot.status(), state.render_status_for(entry));
-                seen += 1;
-            }
-        }
-        assert_eq!(
-            seen,
-            state.workspace.reviews.len(),
-            "every session grouped exactly once"
-        );
-    }
-
-    #[test]
     fn grouping_routes_by_folder_id_when_presentation_order_differs_from_id_order() {
         let mut state = crate::fixtures::workspace_scene();
         let first_folder = create(&mut state, "Primeira", SessionColor::Blue);
@@ -1121,7 +1100,7 @@ mod tests {
                 .iter()
                 .find(|group| group.folder.is_some_and(|folder| folder.id == id))
                 .expect("folder group");
-            review_keys(&state, &group.entries)
+            review_keys(&group.entries)
         };
         assert_eq!(keys(&first_folder), [first]);
         assert_eq!(keys(&second_folder), [second]);
@@ -1143,16 +1122,7 @@ mod tests {
                 .into_iter()
                 .find(|group| group.folder.as_ref().is_some_and(|f| f.id == folder))
                 .expect("folder group");
-            group
-                .entries
-                .iter()
-                .map(|entry| match entry {
-                    SessionEntry::Review(slot) => {
-                        SessionKey::Review(state.workspace.reviews[slot.index()].key)
-                    }
-                    SessionEntry::Play(slot) => SessionKey::Play(state.play.sessions[*slot].key),
-                })
-                .collect::<Vec<_>>()
+            group.entries.clone()
         };
         assert_eq!(
             entries(&state),
@@ -1227,19 +1197,159 @@ mod tests {
                 InsertSide::After,
             ),
         );
-        let order: Vec<_> = state
-            .session_groups()
-            .last()
-            .expect("unfiled group")
-            .entries
+        let groups = state.session_groups();
+        let turn = groups
             .iter()
-            .filter_map(|entry| match entry {
-                SessionEntry::Play(slot) => Some(state.play.sessions[*slot].key),
-                SessionEntry::Review(_) => None,
-            })
-            .collect();
-        assert_eq!(order, [second, first]);
+            .find(|group| group.state == Some(SessionState::YourTurn))
+            .expect("matches on the person's turn");
+        let order = &turn.entries;
+        assert_eq!(order, &[SessionKey::Play(second), SessionKey::Play(first)]);
         assert_eq!(state.play.active, active);
+    }
+
+    /// Two matches on the person's turn, one with the engine and one review.
+    fn every_state() -> (State, [u64; 3], u64) {
+        let mut state = crate::fixtures::play_scene(3);
+        let games: Vec<u64> = state.play.sessions.iter().map(|entry| entry.key).collect();
+        state.play.session_mut(games[1]).unwrap().request = Some(9);
+        let review = state.workspace.reviews[0].key;
+        (state, [games[0], games[1], games[2]], review)
+    }
+
+    fn states(state: &State) -> Vec<(Option<SessionState>, usize)> {
+        state
+            .session_groups()
+            .iter()
+            .map(|group| (group.state, group.entries.len()))
+            .collect()
+    }
+
+    #[test]
+    fn loose_sessions_group_by_what_they_wait_for_and_empty_states_disappear() {
+        let (mut state, games, review) = every_state();
+        assert_eq!(
+            states(&state),
+            [
+                (Some(SessionState::YourTurn), 2),
+                (Some(SessionState::Running), 1),
+                (Some(SessionState::Ready), 1),
+            ]
+        );
+        state.play.session_mut(games[1]).unwrap().request = None;
+        state.play.session_mut(games[0]).unwrap().resign();
+        assert_eq!(
+            states(&state),
+            [
+                (Some(SessionState::YourTurn), 2),
+                (Some(SessionState::Ready), 2),
+            ]
+        );
+        // A failed reply waits for the person; a failed review does not.
+        state.play.session_mut(games[2]).unwrap().error = Some("falhou".into());
+        assert_eq!(
+            state.session_state(SessionKey::Play(games[2])),
+            Some(SessionState::YourTurn)
+        );
+        state.review_mut_by_key(review).unwrap().data.bridge_error = Some("falhou".into());
+        assert_eq!(
+            state.session_state(SessionKey::Review(review)),
+            Some(SessionState::Ready)
+        );
+    }
+
+    #[test]
+    fn a_loose_session_only_reorders_inside_its_own_state() {
+        let (mut state, games, review) = every_state();
+        let drop = |state: &State, target: String| {
+            state.session_drop_target(&DragItem::Session(SessionKey::Play(games[0])), &target)
+        };
+        assert!(drop(&state, format!("session-unfiled/play-session-{}", games[2])).is_some());
+        for target in [
+            format!("session-unfiled/play-session-{}", games[1]),
+            format!("session-unfiled/session-{review}"),
+        ] {
+            assert_eq!(drop(&state, target), None);
+        }
+        let order = state.sessions.order.clone();
+        state.apply_session_drop(
+            DragItem::Session(SessionKey::Play(games[0])),
+            SessionDropTarget::Reorder(
+                DragItem::Session(SessionKey::Play(games[1])),
+                InsertSide::After,
+            ),
+        );
+        assert_eq!(state.sessions.order, order);
+    }
+
+    #[test]
+    fn a_session_that_changes_state_during_a_drag_keeps_the_saved_order() {
+        let (mut state, games, _) = every_state();
+        let order = state.sessions.order.clone();
+        let source = DragItem::Session(SessionKey::Play(games[0]));
+        let target = state
+            .session_drop_target(&source, &format!("play-session-{}", games[2]))
+            .expect("both wait for the person");
+        state.play.session_mut(games[2]).unwrap().request = Some(10);
+        state.apply_session_drop(source, target);
+        assert_eq!(state.sessions.order, order);
+        state.play.session_mut(games[2]).unwrap().request = None;
+        assert_eq!(states(&state)[0], (Some(SessionState::YourTurn), 2));
+    }
+
+    #[test]
+    fn a_filed_session_leaves_its_folder_over_any_loose_one() {
+        let (mut state, games, review) = every_state();
+        let folder = create(&mut state, "Estudos", SessionColor::Blue);
+        state.move_session(SessionKey::Play(games[0]), Some(folder));
+        assert_eq!(
+            state.session_drop_target(
+                &DragItem::Session(SessionKey::Play(games[0])),
+                &format!("session-unfiled/session-{review}")
+            ),
+            Some(SessionDropTarget::Unfiled)
+        );
+    }
+
+    #[test]
+    fn short_names_keep_surnames_and_number_repeated_ones() {
+        for (name, short) in [
+            ("José Silva", "Silva"),
+            ("Carlsen, Magnus", "Carlsen"),
+            ("Rafael Nogueira de Albuquerque", "Albuquerque"),
+            ("João Souza Jr.", "Souza Jr."),
+            ("hikaru", "hikaru"),
+            ("Player 2", "Player 2"),
+            ("Jogador de brancas", "Jogador de brancas"),
+            ("Neto", "Neto"),
+            ("", ""),
+        ] {
+            assert_eq!(surname(name), short, "{name}");
+        }
+        let mut state = crate::fixtures::play_scene(2);
+        let games: Vec<u64> = state.play.sessions.iter().map(|entry| entry.key).collect();
+        for key in &games {
+            state.play.session_mut(*key).unwrap().game.rating = 1550;
+        }
+        let names = state.session_names();
+        assert_eq!(names[&SessionKey::Play(games[0])], "Stockfish 1550");
+        assert_eq!(names[&SessionKey::Play(games[1])], "Stockfish 1550 (2)");
+        assert_eq!(names.len(), 3);
+    }
+
+    #[test]
+    fn a_review_counts_the_same_mistakes_that_next_mistake_visits() {
+        let mut state = State::fixture();
+        for side in [
+            engineroom_backend::review::types::FocusSide::White,
+            engineroom_backend::review::types::FocusSide::Black,
+        ] {
+            state.data_mut().focus.side = side;
+            let visited = (1..=state.game().moves.len())
+                .filter(|ply| state.critical_matches(*ply))
+                .count();
+            assert_eq!(state.data().mistake_count(), visited);
+        }
+        assert_eq!(state.workspace.reviews[0].short_status(), "2 erros");
     }
 
     #[test]

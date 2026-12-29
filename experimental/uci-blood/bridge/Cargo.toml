@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "uci-blood-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+engineroom-metrics = { path = "../../../crates/engineroom-metrics" }
+
+[profile.release]
+overflow-checks = true

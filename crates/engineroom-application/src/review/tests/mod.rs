@@ -275,5 +275,6 @@ pub(super) fn request(fen: &str) -> LiveRequest {
         variation_node_id: None,
         source_fen: None,
         source_analysis: None,
+        search_moves: Vec::new(),
     }
 }

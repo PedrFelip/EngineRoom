@@ -1,6 +1,7 @@
 //! Store de partidas revisadas: CRUD sobre a tabela `games`.
 
 use crate::db::mode::Mode;
+use engineroom_application::text_search::TextSearch;
 use rusqlite::Connection;
 
 /// Partida revisada a gravar (payload do frontend, sem id/created_at).
@@ -22,7 +23,7 @@ pub struct NewGame {
     pub review_json: String,
 }
 
-pub use engineroom_application::db::history::{GameCursor, GamePage, GameSummary};
+pub use engineroom_application::db::history::{GameCursor, GameFilter, GamePage, GameSummary};
 
 /// Partida completa, para reabertura instantânea da revisão.
 #[derive(Debug, PartialEq, serde::Serialize)]
@@ -73,46 +74,82 @@ impl<'a> Store<'a> {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// One page of the games `filter` accepts and how many it accepts in all.
     pub fn list_page(
         &self,
         limit: usize,
         cursor: Option<&GameCursor>,
+        filter: &GameFilter,
     ) -> rusqlite::Result<GamePage> {
         let limit = limit.clamp(1, 100);
-        let total = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM games", [], |row| row.get(0))?;
+        let mut search = TextSearch::new(&filter.text);
+        if !search.is_empty() {
+            return self.search_page(limit, cursor, filter, &mut search);
+        }
+        let total = self.conn.query_row(
+            "SELECT COUNT(*) FROM games
+                 WHERE (?1 IS NULL OR result = ?1) AND (?2 IS NULL OR created_at >= ?2)",
+            (&filter.result, &filter.since),
+            |row| row.get(0),
+        )?;
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {SUMMARY_COLS} FROM games
-                 WHERE ?1 IS NULL OR created_at < ?1 OR (created_at = ?1 AND id < ?2)
+                 WHERE (?1 IS NULL OR created_at < ?1 OR (created_at = ?1 AND id < ?2))
+                   AND (?4 IS NULL OR result = ?4) AND (?5 IS NULL OR created_at >= ?5)
                  ORDER BY created_at DESC, id DESC LIMIT ?3"
         ))?;
-        let cursor_created_at = cursor.map(|value| value.created_at.as_str());
-        let cursor_id = cursor.map(|value| value.id);
         let mut rows = stmt.query(rusqlite::params![
-            cursor_created_at,
-            cursor_id,
+            cursor.map(|value| value.created_at.as_str()),
+            cursor.map(|value| value.id),
             (limit + 1) as i64,
+            filter.result,
+            filter.since,
         ])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             out.push(summary_from_row(row)?);
         }
-        let has_more = out.len() > limit;
-        out.truncate(limit);
-        let next_cursor = if has_more {
-            out.last().map(|game| GameCursor {
-                created_at: game.created_at.clone(),
-                id: game.id,
-            })
-        } else {
-            None
-        };
-        Ok(GamePage {
-            games: out,
-            total,
-            next_cursor,
-        })
+        Ok(page(out, limit, total))
+    }
+
+    /// SQLite folds neither accents nor non-ASCII case, so names are matched
+    /// here: one pass over the light columns, then only the page's rows.
+    fn search_page(
+        &self,
+        limit: usize,
+        cursor: Option<&GameCursor>,
+        filter: &GameFilter,
+        search: &mut TextSearch,
+    ) -> rusqlite::Result<GamePage> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, created_at, white, black FROM games
+                 WHERE (?1 IS NULL OR result = ?1) AND (?2 IS NULL OR created_at >= ?2)
+                 ORDER BY created_at DESC, id DESC",
+        )?;
+        let mut rows = stmt.query((&filter.result, &filter.since))?;
+        let mut total = 0;
+        let mut ids: Vec<i64> = Vec::new();
+        while let Some(row) = rows.next()? {
+            if !search.matches(&[row.get_ref(2)?.as_str()?, row.get_ref(3)?.as_str()?]) {
+                continue;
+            }
+            total += 1;
+            let id: i64 = row.get(0)?;
+            let created_at = row.get_ref(1)?.as_str()?;
+            let after = cursor
+                .is_none_or(|cursor| (created_at, id) < (cursor.created_at.as_str(), cursor.id));
+            if after && ids.len() <= limit {
+                ids.push(id);
+            }
+        }
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT {SUMMARY_COLS} FROM games WHERE id = ?1"))?;
+        let games = ids
+            .into_iter()
+            .map(|id| stmt.query_row((id,), summary_from_row))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(page(games, limit, total))
     }
 
     pub fn get(&self, id: i64) -> rusqlite::Result<Option<StoredGame>> {
@@ -135,6 +172,21 @@ impl<'a> Store<'a> {
     pub fn clear(&self) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM games", [])?;
         Ok(())
+    }
+}
+
+/// Builds a page from up to `limit + 1` games; the extra one says more follow.
+fn page(mut games: Vec<GameSummary>, limit: usize, total: i64) -> GamePage {
+    let has_more = games.len() > limit;
+    games.truncate(limit);
+    let next_cursor = games.last().filter(|_| has_more).map(|game| GameCursor {
+        created_at: game.created_at.clone(),
+        id: game.id,
+    });
+    GamePage {
+        games,
+        total,
+        next_cursor,
     }
 }
 

@@ -1,0 +1,9 @@
+info depth 5 score cp 12 time -1 pv e2e4
+info depth 5 score cp 12 nodes x pv e2e4
+info depth 5 score cp 12 nodes
+info depth 5 score cp 12 pv
+info depth 5 lowerbound score cp 12 pv e2e4
+info score mate 100001
+info score mate -100001
+info score mate -2147483648
+bestmove e2e4 ponder (none)

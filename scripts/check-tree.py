@@ -4,13 +4,15 @@ from pathlib import Path
 
 ARTIFACTS = Path(__file__).resolve().parent.parent / "artifacts"
 SCENES = (
-    "home", "configure", "manual", "review", "opening", "summary", "history",
+    "start", "start-light", "start-review", "start-empty", "start-goal", "start-puzzles-failed",
+    "home", "configure", "manual", "review", "opening", "summary", "history", "history-list",
     "settings", "settings-light", "settings-analysis", "settings-storage",
+    "palette", "palette-results", "palette-loading", "palette-none", "palette-error", "palette-run",
     "interaction", "settings-interaction", "import", "compact", "page-navigation",
 )
 # Every page root is keyed; the navigation script ends on the play setup.
 PAGES = (
-    "import-page", "configure-page", "review-page", "history-page",
+    "start-page", "import-page", "configure-page", "review-page", "history-page",
     "settings-page", "play-setup-page", "special-modes-page",
 )
 def walk(node):
@@ -54,13 +56,33 @@ for scene in SCENES:
     else:
         assert "chessboard" not in keyed, scene
     if scene == "home":
-        assert "pgn-editor" in keyed and "continue" in keyed
+        assert all(key in keyed for key in ("pgn-editor", "profile-fast", "start-review"))
+    if scene.startswith("start"):
+        assert "start-page" in keyed and "pgn-editor" in keyed, scene
+        resumes = scene != "start-empty"
+        assert ("start-continue" in keyed) == resumes, scene
+        assert ("start-new-game" in keyed) != resumes, scene
+        assert ("start-puzzles-failed" in keyed) == (scene == "start-puzzles-failed"), scene
+        assert ("start-progress" in keyed) == (scene == "start-review"), scene
+    if scene.startswith("palette"):
+        names = {n.get("name") for n in walk(tree["accessibility"])}
+        if scene == "palette-run":
+            assert "palette-input" not in keyed and "settings-page" in keyed, "Enter ran the entry"
+        else:
+            assert "palette-input" in keyed, scene
+            assert ("palette-empty" in keyed) == (scene == "palette-none"), scene
+            assert ("palette-error" in keyed) == (scene == "palette-error"), scene
+            assert ("palette-loading" in keyed) == (scene == "palette-loading"), scene
+        if scene == "palette-results":
+            assert {"Sessões", "Revisões salvas", "Ações"} <= names, scene
+            chosen = [n for n in walk(tree["accessibility"]) if "checked" in n.get("states", [])]
+            assert not any("Chess.com" in n.get("name", "") for n in chosen), "the network is never preselected"
     if scene == "manual":
         assert keyed["depth"]["role"] == "slider"
     if scene == "history":
         assert "open-demo" not in keyed
     if scene.startswith("settings"):
-        assert "settings-tabs" in keyed and "settings-close" in keyed
+        assert "settings-tabs" in keyed and "settings-close" not in keyed
     if scene in {"settings", "settings-light"}:
         assert keyed["sound"]["role"] == "switch"
         assert keyed["volume"]["role"] == "slider"
@@ -82,3 +104,9 @@ for scene in SCENES:
         shown = [page for page in PAGES if page in keyed]
         assert shown == ["play-setup-page"], ("navigation ends on play setup", shown)
     print(f"{scene}: {len(elements)} elements, bounds and interactions OK")
+
+resumed = json.loads((ARTIFACTS / "start-resumed.json").read_text())
+assert not resumed["warnings"], resumed["warnings"]
+keys = {e.get("key") for e in resumed["elements"]}
+assert "start-page" not in keys and "square-e4" in keys, "one press resumes the match"
+print("start-resumed: one press resumes the match")
