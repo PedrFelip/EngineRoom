@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.5.0](https://github.com/PedrFelip/EngineRoom/compare/v3.4.1...v3.5.0) (2026-12-29)
+
+
+### Funcionalidades
+
+* adiciona puzzles offline e aprimora o treino e a revisão de partidas ([a8fad62](https://github.com/PedrFelip/EngineRoom/commit/a8fad623d4e07fa8aa7b4bb48b5d6e7b2056aca4))
+* **puzzles:** treino offline com puzzles do Lichess, puzzle diário e metas ([#154](https://github.com/PedrFelip/EngineRoom/issues/154)) ([b3f1f4b](https://github.com/PedrFelip/EngineRoom/commit/b3f1f4b6fbf62087120f9cd628701ce7c1674fce))
+* **rune:** treino do melhor lance e personalização de anotações PGN ([5a9c57e](https://github.com/PedrFelip/EngineRoom/commit/5a9c57ec47eb9cf9862f1e6e964f1f0754323c73))
+
+
+### Correções
+
+* **backend:** preserva tags e resultado no PGN e rejeita listas Luau esparsas ([fed163c](https://github.com/PedrFelip/EngineRoom/commit/fed163c3546bf5afd5b75fc75d0ed9bc7793db5e))
+* **rune:** evita duplicar a exportação de PGN com o resumo visível ([09fdaaf](https://github.com/PedrFelip/EngineRoom/commit/09fdaafe4ef8bf4dfe54c0a1a53e00ef0d367ae3))
+* **rune:** isola erros de tentativas e valida buscas antes de configurar o motor ([1b80bb4](https://github.com/PedrFelip/EngineRoom/commit/1b80bb49d23ce9db2f123b7b8cf209c7fa6b7aad))
+* **rune:** mantém feedback e ações visíveis no modo compacto e corrige nomes acessíveis ([4a88d5c](https://github.com/PedrFelip/EngineRoom/commit/4a88d5cad6a2e989f54b2e87d907712556653b40))
+
 ## [3.4.1](https://github.com/PedrFelip/EngineRoom/compare/v3.4.0...v3.4.1) (2026-12-15)
 
 
