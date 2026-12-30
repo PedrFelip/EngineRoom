@@ -360,8 +360,12 @@ impl WorkspaceReview {
         match envelope.event {
             Event::Progress { progress } => {
                 let resumed = self.data.real_progress.is_none() && self.data.bridge_error.is_none();
-                self.data.real_progress = Some((progress.completed, progress.total));
-                self.data.partial.refining = progress.stage == "refinement";
+                // Wrapping up counts every position again: keep the last stage
+                // on screen instead of going back to the first one.
+                if progress.stage != "finalizing" || self.data.real_progress.is_none() {
+                    self.data.real_progress = Some((progress.completed, progress.total));
+                    self.data.partial.refining = progress.stage == "refinement";
+                }
                 if let Some(update) = progress.update {
                     let positions = self.data.game.positions().len();
                     self.data
@@ -1316,6 +1320,16 @@ mod tests {
         send(entry, progress("refinement", 3, 40.0));
         assert_eq!(entry.data.partial.win_pct(3), Some(40.0));
         assert!(entry.data.partial.refining);
+        // Wrapping up keeps the last stage on screen instead of going back.
+        let refined = entry.data.real_progress;
+        let mut finalizing = progress("finalizing", 3, 40.0);
+        if let Event::Progress { progress } = &mut finalizing {
+            progress.completed = 17;
+            progress.update = None;
+        }
+        send(entry, finalizing);
+        assert!(entry.data.partial.refining);
+        assert_eq!(entry.data.real_progress, refined);
         send(entry, Event::Completed { result });
         assert_eq!(entry.data.partial, Partial::default());
     }

@@ -572,28 +572,31 @@ fn chart(model: Chart, k: &Kit) -> El {
             .fill(circle_pts(x, y, 5.0), k.c.bg_deep)
             .fill(circle_pts(x, y, 3.5), color);
     }
-    let marker_x = x.clamp(9.0, width - 9.0);
-    let marker_y = y.clamp(9.0, height - 9.0);
-    let tip = circle_pts(marker_x, marker_y, 4.0);
-    shape = shape
-        .line([x, 0.0], [x, height], 1.0, LineCap::Butt, k.c.bg_accent)
-        .fill(
-            circle_pts(marker_x, marker_y, 9.0),
-            k.c.text_base.alpha(0.08),
-        )
-        .fill(tip.clone(), k.c.bg_base)
-        .stroke_with(
-            tip,
-            true,
-            1.75,
-            LineCap::Round,
-            if y <= height / 2.0 {
-                white_line
-            } else {
-                black_line
-            },
-        )
-        .view_box(width, height);
+    shape = shape.line([x, 0.0], [x, height], 1.0, LineCap::Butt, k.c.bg_accent);
+    // Without an evaluation there is no height to mark, only the move.
+    if known(ply).is_some() {
+        let marker_x = x.clamp(9.0, width - 9.0);
+        let marker_y = y.clamp(9.0, height - 9.0);
+        let tip = circle_pts(marker_x, marker_y, 4.0);
+        shape = shape
+            .fill(
+                circle_pts(marker_x, marker_y, 9.0),
+                k.c.text_base.alpha(0.08),
+            )
+            .fill(tip.clone(), k.c.bg_base)
+            .stroke_with(
+                tip,
+                true,
+                1.75,
+                LineCap::Round,
+                if y <= height / 2.0 {
+                    white_line
+                } else {
+                    black_line
+                },
+            );
+    }
+    shape = shape.view_box(width, height);
     let legend = |label, fill| {
         row()
             .center_y()
