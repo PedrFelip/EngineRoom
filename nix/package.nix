@@ -1,9 +1,9 @@
 {
   lib,
-  rustPlatform,
-  callPackage,
-  pkg-config,
-  cmake,
+  stdenv,
+  fetchurl,
+  appimageTools,
+  autoPatchelfHook,
   copyDesktopItems,
   makeDesktopItem,
   alsa-lib,
@@ -19,12 +19,38 @@
 }:
 
 let
-  root = ../.;
-  stockfish = callPackage ./stockfish.nix { };
-  # winit, wgpu and fontconfig open these with dlopen, so the linker never
-  # records them in the executable.
-  runtimeLibraries = [
-    fontconfig.lib
+  # Updated by the Release workflow after each publication.
+  release = lib.importJSON ./release.json;
+  inherit (release) version;
+  pname = "engineroom";
+in
+stdenv.mkDerivation {
+  inherit pname version;
+
+  # The published AppImage already holds the app and Stockfish. Extracting it
+  # avoids compiling anything and running through an FHS sandbox.
+  src = appimageTools.extract {
+    inherit pname version;
+    src = fetchurl {
+      url = "https://github.com/PedrFelip/EngineRoom/releases/download/v${version}/engineroom-rune_${version}_x86_64.AppImage";
+      inherit (release) sha256;
+    };
+  };
+
+  nativeBuildInputs = [
+    autoPatchelfHook
+    copyDesktopItems
+  ];
+
+  buildInputs = [
+    alsa-lib
+    stdenv.cc.cc.lib
+  ];
+
+  # winit, wgpu and fontconfig open these with dlopen, so the executable does
+  # not list them.
+  runtimeDependencies = map lib.getLib [
+    fontconfig
     libxkbcommon
     vulkan-loader
     wayland
@@ -34,61 +60,10 @@ let
     libxi
     libxrandr
   ];
-in
-rustPlatform.buildRustPackage {
-  pname = "engineroom";
-  # Release Please bumps Cargo.toml; nothing here needs to follow it.
-  inherit ((lib.importTOML (root + "/Cargo.toml")).package) version;
 
-  src = lib.fileset.toSource {
-    inherit root;
-    fileset = lib.fileset.unions [
-      (root + "/Cargo.toml")
-      (root + "/Cargo.lock")
-      (root + "/crates")
-      (root + "/assets")
-      (root + "/docs/brand")
-      (root + "/LICENSE")
-      (root + "/RUNE-LICENSE.txt")
-      (root + "/THIRD_PARTY_NOTICES.md")
-    ];
-  };
-
-  cargoLock = {
-    lockFile = root + "/Cargo.lock";
-    # Git dependencies are already pinned by commit in Cargo.lock.
-    allowBuiltinFetchGit = true;
-  };
-
-  cargoBuildFlags = [
-    "--package"
-    "engineroom-rune"
-  ];
-
-  nativeBuildInputs = [
-    pkg-config
-    cmake
-    copyDesktopItems
-  ];
-  dontUseCmakeConfigure = true;
-
-  # rune-paint and rune-text read shaders and fonts from `../rune`, but vendoring
-  # adds the version to each directory. Without a Cargo.toml, Cargo skips this one.
-  postPatch = ''
-    mkdir "$cargoDepsCopy/rune"
-    ln -s "$cargoDepsCopy"/rune-[0-9]*/{src,assets} "$cargoDepsCopy/rune/"
-  '';
-
-  # nixpkgs asks these crates for system libraries. Build the sources pinned in
-  # Cargo.lock instead, as the other installers do.
-  preBuild = ''
-    unset AWS_LC_SYS_USE_SYSTEM LIBSQLITE3_SYS_USE_PKG_CONFIG ZSTD_SYS_USE_PKG_CONFIG
-  '';
-
-  buildInputs = [ alsa-lib ] ++ runtimeLibraries;
-
-  # The full suite runs in the repository CI.
-  doCheck = false;
+  dontConfigure = true;
+  dontBuild = true;
+  dontStrip = true;
 
   desktopItems = [
     (makeDesktopItem {
@@ -108,36 +83,36 @@ rustPlatform.buildRustPackage {
 
   # The app looks for `stockfish` beside its real executable. Keeping both in
   # libexec avoids clashing with another Stockfish in the user's profile.
-  postInstall = ''
-    mkdir -p "$out/libexec/engineroom"
-    mv "$out/bin/engineroom-rune" "$out/libexec/engineroom/engineroom"
+  installPhase = ''
+    runHook preInstall
+
+    install -Dm755 usr/bin/engineroom-rune "$out/libexec/engineroom/engineroom"
+    install -Dm755 usr/bin/stockfish "$out/libexec/engineroom/stockfish"
+    mkdir -p "$out/bin"
     ln -s "$out/libexec/engineroom/engineroom" "$out/bin/engineroom"
-    ln -s ${lib.getExe' stockfish "stockfish"} "$out/libexec/engineroom/stockfish"
 
-    install -Dm644 docs/brand/engineroom-icon.svg \
-      "$out/share/icons/hicolor/scalable/apps/engineroom.svg"
+    install -Dm644 usr/share/icons/hicolor/256x256/apps/engineroom-rune.png \
+      "$out/share/icons/hicolor/256x256/apps/engineroom.png"
     install -Dm644 -t "$out/share/licenses/engineroom" \
-      LICENSE RUNE-LICENSE.txt THIRD_PARTY_NOTICES.md \
-      assets/IBMPlex-LICENSE.txt assets/OCTICONS-LICENSE.txt
-  '';
+      usr/lib/engineroom-rune/*LICENSE* usr/lib/engineroom-rune/THIRD_PARTY_NOTICES.md
 
-  postFixup = ''
-    patchelf --add-rpath ${lib.makeLibraryPath runtimeLibraries} \
-      "$out/libexec/engineroom/engineroom"
+    runHook postInstall
   '';
 
   doInstallCheck = true;
+  # autoPatchelf runs in postFixup, before this phase.
   installCheckPhase = ''
     runHook preInstallCheck
     "$out/bin/engineroom" --verify-update-version "$version"
-    test -x "$out/libexec/engineroom/stockfish"
+    printf 'uci\nquit\n' | "$out/libexec/engineroom/stockfish" | grep '^id name Stockfish'
     runHook postInstallCheck
   '';
 
   meta = {
-    description = "Local chess game review and play with Stockfish 19";
+    description = "Local chess game review and play with Stockfish";
     homepage = "https://github.com/PedrFelip/EngineRoom";
     license = lib.licenses.gpl3Plus;
+    sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
     mainProgram = "engineroom";
     platforms = [ "x86_64-linux" ];
   };

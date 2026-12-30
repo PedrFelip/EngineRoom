@@ -137,9 +137,9 @@ nix run github:PedrFelip/EngineRoom
 nix profile install github:PedrFelip/EngineRoom
 ```
 
-Sem uma referência, o Nix usa a `main`. O aplicativo é compilado na sua máquina
-na primeira vez e já inclui o Stockfish 19. Atualize com
-`nix profile upgrade engineroom`; a atualização interna do app fica desativada.
+O Nix baixa o AppImage da última release e extrai o aplicativo e o Stockfish 19,
+sem compilar. Atualize com `nix profile upgrade engineroom`; a atualização
+interna do app fica desativada.
 
 No NixOS, adicione o flake às entradas e o pacote à configuração:
 

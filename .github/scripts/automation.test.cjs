@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { validatePullRequest, checkPullRequest, checkReleasePRs, selectDraft, publish, syncDevelop } = require('./automation.cjs');
+const { validatePullRequest, checkPullRequest, checkReleasePRs, selectDraft, publish, syncDevelop, updateNix } = require('./automation.cjs');
 const { PRODUCTS } = require('./product.cjs');
 PRODUCTS.rune.readVersion = () => '1.0.0';
 
@@ -268,4 +268,58 @@ test('Rune prerelease does not select a draft during the transition', async () =
   });
   assert.equal(f.outputs.should_release, 'false');
   assert.equal(f.calls.length, 0);
+});
+
+function nixFixture({ version = '1.0.0', name = 'engineroom-rune_1.1.0_x86_64.AppImage', digest = `sha256:${'1'.repeat(64)}`, branchExists = false, prs = [] } = {}) {
+  const f = fixture();
+  const main = 'c'.repeat(40);
+  const files = { [main]: `${JSON.stringify({ version, sha256: '1'.repeat(64) }, null, 2)}\n` };
+  const branch = 'hotfix/nix-v1.1.0';
+  if (branchExists) files[branch] = files[main];
+  Object.assign(f.github.rest.repos, {
+    getLatestRelease: async () => ({ data: { tag_name: 'v1.1.0', html_url: 'https://example.test/v1.1.0', assets: [{ name, digest }] } }),
+    getContent: async ({ ref }) => ({ data: { sha: `blob-${ref}`, content: Buffer.from(files[ref]).toString('base64') } }),
+    createOrUpdateFileContents: async data => {
+      f.calls.push(['file', data]);
+      files[data.branch] = Buffer.from(data.content, 'base64').toString('utf8');
+    },
+  });
+  f.github.rest.git.getRef = async () => {
+    if (!files[branch]) throw Object.assign(new Error('missing'), { status: 404 });
+    return { data: {} };
+  };
+  f.github.rest.git.createRef = async data => { f.calls.push(['branch', data]); files[branch] = files[main]; };
+  f.github.rest.pulls.list = async () => ({ data: prs });
+  f.github.rest.pulls.get = async () => ({ data: pr({ head: { ref: branch, sha } }) });
+  return { ...f, files, branch };
+}
+
+test('a release opens a Nix PR pinned to the published AppImage and runs its CI', async () => {
+  const f = nixFixture();
+  await updateNix(f);
+  assert.deepEqual(f.calls.map(([type]) => type), ['branch', 'file', 'pr', 'ci']);
+  assert.equal(f.calls[0][1].sha, 'c'.repeat(40));
+  assert.deepEqual(JSON.parse(f.files[f.branch]), { version: '1.1.0', sha256: '1'.repeat(64) });
+  const created = f.calls[2][1];
+  assert.equal(created.base, 'main');
+  validatePullRequest(pr({ title: created.title, base: { ref: 'main', repo: { full_name: 'owner/app' } }, head: { ref: created.head, repo: { full_name: 'owner/app' } } }));
+  assert.equal(f.calls[3][1].ref, f.branch);
+});
+
+test('Nix update resumes a partial run and skips a version already on main', async () => {
+  const resumed = nixFixture({ branchExists: true, prs: [pr()] });
+  await updateNix(resumed);
+  assert.deepEqual(resumed.calls.map(([type]) => type), ['file', 'ci']);
+
+  const current = nixFixture({ version: '1.1.0' });
+  await updateNix(current);
+  assert.equal(current.calls.length, 0);
+});
+
+test('Nix update rejects a release without the expected AppImage or its hash', async () => {
+  for (const options of [{ name: 'other.AppImage' }, { digest: null }]) {
+    const f = nixFixture(options);
+    await assert.rejects(updateNix(f), /SHA-256/);
+    assert.equal(f.calls.length, 0);
+  }
 });
