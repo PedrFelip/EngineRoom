@@ -100,6 +100,9 @@ Mantenha `engineroom-metrics` como dependência de desenvolvimento.
   ter `[[patch.unused]]`).
 - O sidecar baixado fica em `binaries/stockfish-<triple>`. Os pacotes o
   colocam ao lado do executável. Não inclua binários baixados no Git.
+- O pacote Nix fica em `flake.nix` e `nix/`. A versão e as dependências vêm de
+  `Cargo.toml` e `Cargo.lock`. Ao trocar o Stockfish em
+  `scripts/fetch-stockfish.mjs`, atualize também `nix/stockfish.nix`.
 - Preserve `LICENSE`, `RUNE-LICENSE.txt` e avisos de terceiros nos pacotes.
 
 ## Releases
