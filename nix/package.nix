@@ -79,12 +79,12 @@ rustPlatform.buildRustPackage {
 
   desktopItems = [
     (makeDesktopItem {
-      # Matches the app id set by the window.
-      name = "engineroom-rune";
+      name = "engineroom";
       desktopName = "EngineRoom";
       comment = "Revise partidas de xadrez localmente com Stockfish";
-      exec = "engineroom-rune";
-      icon = "engineroom-rune";
+      exec = "engineroom";
+      icon = "engineroom";
+      # The app id the window sets.
       startupWMClass = "engineroom-rune";
       categories = [
         "Game"
@@ -97,12 +97,12 @@ rustPlatform.buildRustPackage {
   # libexec avoids clashing with another Stockfish in the user's profile.
   postInstall = ''
     mkdir -p "$out/libexec/engineroom"
-    mv "$out/bin/engineroom-rune" "$out/libexec/engineroom/"
-    ln -s "$out/libexec/engineroom/engineroom-rune" "$out/bin/engineroom-rune"
+    mv "$out/bin/engineroom-rune" "$out/libexec/engineroom/engineroom"
+    ln -s "$out/libexec/engineroom/engineroom" "$out/bin/engineroom"
     ln -s ${lib.getExe' stockfish "stockfish"} "$out/libexec/engineroom/stockfish"
 
     install -Dm644 docs/brand/engineroom-icon.svg \
-      "$out/share/icons/hicolor/scalable/apps/engineroom-rune.svg"
+      "$out/share/icons/hicolor/scalable/apps/engineroom.svg"
     install -Dm644 -t "$out/share/licenses/engineroom" \
       LICENSE RUNE-LICENSE.txt THIRD_PARTY_NOTICES.md \
       assets/IBMPlex-LICENSE.txt assets/OCTICONS-LICENSE.txt
@@ -110,13 +110,13 @@ rustPlatform.buildRustPackage {
 
   postFixup = ''
     patchelf --add-rpath ${lib.makeLibraryPath runtimeLibraries} \
-      "$out/libexec/engineroom/engineroom-rune"
+      "$out/libexec/engineroom/engineroom"
   '';
 
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
-    "$out/bin/engineroom-rune" --verify-update-version "$version"
+    "$out/bin/engineroom" --verify-update-version "$version"
     test -x "$out/libexec/engineroom/stockfish"
     runHook postInstallCheck
   '';
@@ -125,7 +125,7 @@ rustPlatform.buildRustPackage {
     description = "Local chess game review and play with Stockfish 19";
     homepage = "https://github.com/PedrFelip/EngineRoom";
     license = lib.licenses.gpl3Plus;
-    mainProgram = "engineroom-rune";
+    mainProgram = "engineroom";
     platforms = [ "x86_64-linux" ];
   };
 }
