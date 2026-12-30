@@ -72,6 +72,19 @@ rustPlatform.buildRustPackage {
   ];
   dontUseCmakeConfigure = true;
 
+  # rune-paint and rune-text read shaders and fonts from `../rune`, but vendoring
+  # adds the version to each directory. Without a Cargo.toml, Cargo skips this one.
+  postPatch = ''
+    mkdir "$cargoDepsCopy/rune"
+    ln -s "$cargoDepsCopy"/rune-[0-9]*/{src,assets} "$cargoDepsCopy/rune/"
+  '';
+
+  # nixpkgs asks these crates for system libraries. Build the sources pinned in
+  # Cargo.lock instead, as the other installers do.
+  preBuild = ''
+    unset AWS_LC_SYS_USE_SYSTEM LIBSQLITE3_SYS_USE_PKG_CONFIG ZSTD_SYS_USE_PKG_CONFIG
+  '';
+
   buildInputs = [ alsa-lib ] ++ runtimeLibraries;
 
   # The full suite runs in the repository CI.
