@@ -299,6 +299,13 @@ fn meter_score(evaluation: Evaluation) -> String {
 
 pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     let evaluation = evaluation_with(s, frame);
+    // The running analysis already knows who is ahead here, not yet by how much.
+    let data = s.data();
+    let partial = (s.page == crate::state::Page::Review
+        && matches!(evaluation, Evaluation::Loading)
+        && data.active_variation.is_none())
+    .then(|| data.partial.win_pct(data.ply))
+    .flatten();
     let value = if s.page == crate::state::Page::Play {
         match evaluation {
             Evaluation::Scored { white_cp, .. } => {
@@ -307,7 +314,9 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             _ => 50.0,
         }
     } else {
-        frame.position().map_or(50.0, |p| p.win_pct as f32)
+        partial
+            .or(frame.position().map(|p| p.win_pct as f32))
+            .unwrap_or(50.0)
     };
     const PAD: f32 = 1.0;
     const W: f32 = METER_WIDTH;
@@ -348,10 +357,12 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         );
     // Without a settled score the rail stays neutral instead of implying a
     // 50/50 position, and the advantage marker is omitted.
-    if matches!(evaluation, Evaluation::Scored { .. }) {
+    let scored = partial.is_some() || matches!(evaluation, Evaluation::Scored { .. });
+    if scored {
         track = track
             .child(
-                el().size(track_w, white_h)
+                el().key("evaluation-fill")
+                    .size(track_w, white_h)
                     .absolute(0.0, white_top)
                     .linear_gradient(
                         std::f32::consts::FRAC_PI_2,
@@ -382,8 +393,10 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             );
     }
     // Written on the side that is ahead, whose half always holds the text.
-    let black_ahead = matches!(evaluation, Evaluation::Scored { white_cp, .. } if white_cp < 0);
-    let scored = matches!(evaluation, Evaluation::Scored { .. });
+    let black_ahead = match evaluation {
+        Evaluation::Scored { white_cp, .. } => white_cp < 0,
+        _ => partial.is_some_and(|value| value < 50.0),
+    };
     const SCORE_HEIGHT: f32 = 20.0;
     let at_top = black_ahead != s.flipped();
     let track = track.child(

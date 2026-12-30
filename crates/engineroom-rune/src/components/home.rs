@@ -190,7 +190,10 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
     let button = ui::primary_button("start-review", "Analisar partida", k);
     let action = match (&*input, selected) {
         (_, Some(index)) => button.on_press(move |s: &mut State| s.analyze_chesscom(index)),
-        (StudyInput::Game(_) | StudyInput::Invalid(_), None) => {
+        (StudyInput::Game(_), None) => button.on_press(State::confirm_study),
+        // The first press says what is wrong; until the text changes, another
+        // one would only repeat it.
+        (StudyInput::Invalid(_), None) if s.import.error.is_none() => {
             button.on_press(State::confirm_study)
         }
         _ => button.disabled(true).opacity(0.45),
@@ -279,24 +282,28 @@ fn results_head(s: &State, k: &Kit) -> El {
             .help("Busca as partidas mais novas. Exige internet.")
             .on_press(State::refresh_chesscom)
     });
-    let forget = ui::icon_feedback(
-        IconButton::new(&icons::CLOSE)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Large)
-            .label("Esquecer usuário")
-            .help("Esquecer usuário e apagar esta lista")
-            .build(k),
-        k,
-    )
-    .key("chess-forget")
-    .on_press(State::forget_chesscom);
+    // A first search has nothing to forget yet: its only way out is to cancel.
+    let searching = chess.loading && chess.games.is_empty();
+    let forget = (!searching).then(|| {
+        ui::icon_feedback(
+            IconButton::new(&icons::CLOSE)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Large)
+                .label("Esquecer usuário")
+                .help("Esquecer usuário e apagar esta lista")
+                .build(k),
+            k,
+        )
+        .key("chess-forget")
+        .on_press(State::forget_chesscom)
+    });
     row()
         .w_full()
         .center_y()
         .gap(4.0)
         .child(lines)
         .children(refresh)
-        .child(forget)
+        .children(forget)
 }
 
 /// The games of the searched username, in a panel with `width` for them.
@@ -341,9 +348,14 @@ fn results(s: &State, width: f32, k: &Kit, layers: &mut Vec<El>) -> El {
         );
     } else if chess.loading && chess.games.is_empty() {
         content = content.child(
-            note("Buscando partidas no Chess.com…")
-                .role("status")
-                .key("chess-loading"),
+            ui::analysis_label(
+                "Buscando partidas no Chess.com…",
+                rune::TextStyle::new(13.0, 400.0),
+                s,
+                k,
+            )
+            .role("status")
+            .key("chess-loading"),
         );
     } else if chess.games.is_empty() {
         content = content.child(if chess.cursor.is_some() {
