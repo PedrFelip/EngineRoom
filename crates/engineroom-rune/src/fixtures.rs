@@ -598,3 +598,15 @@ pub fn chess_listing(s: &mut State) {
         }),
     });
 }
+
+/// Turns the finished fixture into a first analysis with `done` positions read.
+pub(crate) fn analysing(state: &mut State, done: usize) {
+    let data = state.data_mut();
+    let result = data.result().clone().expect("fixture result");
+    let total = result.positions.len();
+    data.set_result(None);
+    data.real_progress = Some((done, total));
+    for (index, position) in result.positions.iter().take(done).enumerate() {
+        data.partial.record(index, total, position.win_pct as f32);
+    }
+}

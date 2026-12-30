@@ -42,6 +42,20 @@ pub fn view(s: &State, k: &Kit, width: f32) -> El {
             .child(quality(&classification_counts(&result.moves), k))
             .child(training_card(data, k));
     }
+    if data.real_progress.is_some() {
+        return col()
+            .gap(12.0)
+            .children(review_graph::timeline(s, [width, 108.0], false, k))
+            .child(
+                ui::label(
+                    "Acurácia e qualidade dos lances aparecem quando a análise terminar.",
+                    13.0,
+                    k.c.text_muted,
+                )
+                .wrap()
+                .w_full(),
+            );
+    }
     ui::empty_state(
         "Sem resumo ainda",
         Some("O resumo aparece quando a análise termina."),

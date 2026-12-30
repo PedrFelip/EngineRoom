@@ -702,8 +702,31 @@ fn spec() -> AppSpec<State> {
             ("review-loading", |s| {
                 *s = State::fixture();
                 s.page = Page::Review;
-                s.data_mut().set_result(None);
-                s.data_mut().real_progress = Some((5, 17));
+                fixtures::analysing(s, 5);
+            }),
+            ("review-loading-light", |s| {
+                *s = State::fixture();
+                s.preferences.appearance = Appearance::Light;
+                s.page = Page::Review;
+                fixtures::analysing(s, 11);
+            }),
+            ("review-opening", |s| {
+                *s = State::fixture();
+                s.page = Page::Review;
+                fixtures::analysing(s, 0);
+            }),
+            ("review-loading-summary", |s| {
+                *s = State::fixture();
+                s.page = Page::Review;
+                s.set_review_tab(state::ReviewTab::Summary);
+                fixtures::analysing(s, 11);
+            }),
+            ("review-refining", |s| {
+                *s = State::fixture();
+                s.page = Page::Review;
+                fixtures::analysing(s, 17);
+                s.data_mut().partial.refining = true;
+                s.data_mut().real_progress = Some((2, 6));
             }),
             ("review-variation-feedback", |s| {
                 *s = State::fixture();
@@ -806,8 +829,7 @@ fn spec() -> AppSpec<State> {
                 *s = State::fixture();
                 s.data_mut().board.compact_panel = true;
                 s.page = Page::Review;
-                s.data_mut().set_result(None);
-                s.data_mut().real_progress = Some((10, 17));
+                fixtures::analysing(s, 10);
             }),
             ("demo-error", |s| {
                 *s = State::fixture();

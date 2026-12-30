@@ -709,13 +709,21 @@ fn review_settings_and_analysis_states_work() {
     tap(&mut rt, "dialog-lines/segment2");
     assert_eq!(rt.state.preferences.lines, 3);
     tap(&mut rt, "close");
-    rt.state.data_mut().set_result(None);
-    rt.state.data_mut().real_progress = Some((2, 17));
+    fixtures::analysing(&mut rt.state, 2);
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.presented("analysis-progress").is_some());
+    // The curve grows where the finished graph will be.
+    assert!(rt.presented("evaluation-graph").is_some());
+    assert!(!rt.state.awaits_analysis(1));
+    assert!(rt.state.awaits_analysis(2));
     tap(&mut rt, "cancel-analysis");
     assert!(rt.state.real_progress().is_none());
+    assert!(!rt.state.awaits_analysis(2));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.presented("resume-analysis").is_some());
+    assert!(rt.presented("evaluation-graph").is_none());
     rt.state.bridge_error = Some("Falha de teste".into());
     rt.invalidate();
     rt.frame(0.0);

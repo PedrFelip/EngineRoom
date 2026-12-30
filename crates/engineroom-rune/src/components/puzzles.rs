@@ -49,16 +49,20 @@ fn inner_bar(title: &str, k: &Kit) -> El {
     ui::bar(title, Some(back), k)
 }
 pub(super) fn progress_bar(label: &str, value: f32, color: Color, k: &Kit) -> El {
+    progress_line(label, value, 6., color, k)
+}
+/// The progress bar at another thickness.
+pub(super) fn progress_line(label: &str, value: f32, height: f32, color: Color, k: &Kit) -> El {
     let value = value.clamp(0., 1.);
     row()
         .role("progressbar")
         .label(label)
         .range_value(f64::from(value), 0., 1.)
         .w_full()
-        .h(6.)
-        .radius(3.)
+        .h(height)
+        .radius(height / 2.)
         .fill(k.c.layer_03)
-        .child(el().h(6.).radius(3.).grow(value).fill(color))
+        .child(el().h(height).radius(height / 2.).grow(value).fill(color))
         .child(el().grow(1. - value))
 }
 fn metric(label: &str, value: String, k: &Kit) -> El {

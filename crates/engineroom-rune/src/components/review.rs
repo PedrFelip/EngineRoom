@@ -8,7 +8,7 @@ use crate::{
 use rune::{Color, Cursor, Drag, El, GrowthSpec, Icon, Phase, ScrollSpec, col, el, row};
 use rune_kit::{
     Button, ButtonVariant, Callout, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Menu,
-    MenuItem, Progress, SegmentedControl,
+    MenuItem, SegmentedControl,
 };
 use shakmaty::Position;
 use std::{borrow::Cow, rc::Rc};
@@ -881,7 +881,11 @@ fn move_line(s: &State, k: &Kit, start: usize, len: usize, split: bool) -> El {
             .child(
                 rune::text(notation)
                     .font(k.ty.ui_medium)
-                    .color(k.c.text_base)
+                    .color(if !playing && s.awaits_analysis(ply) {
+                        k.c.text_muted
+                    } else {
+                        k.c.text_base
+                    })
                     .grow(1.0)
                     .center()
                     .a11y_hidden(),
@@ -949,45 +953,87 @@ fn status(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> Option<El> {
         );
     }
     if let Some((done, total)) = s.real_progress() {
-        return Some(
-            col()
-                .gap(8.0)
-                .child(ui::analysis_label(
-                    &format!("Analisando posições: {done} de {total}"),
-                    rune::TextStyle::new(13.0, 400.0),
-                    s,
-                    k,
-                ))
-                .child(
-                    Progress::new(Some(done as f32 / total.max(1) as f32))
-                        .build(k)
-                        .key("analysis-progress"),
-                )
-                .child(
-                    ui::button("cancel-analysis", "Cancelar análise", k)
-                        .on_press(State::cancel_review),
-                ),
-        );
+        return Some(progress(s, k, done, total));
     }
     if s.real_result().is_some() {
         return (s.review_tab() == ReviewTab::Moves).then(|| review_feedback::card(s, k, frame));
     }
     Some(
-        col()
+        row()
+            .w_full()
+            .min_h(STATUS)
+            .center_y()
             .gap(8.0)
             .child(
-                ui::label(
-                    "Nenhuma análise concluída nesta sessão.",
-                    12.0,
-                    k.c.text_muted,
-                )
-                .wrap()
-                .w_full(),
+                ui::label("Análise pausada", 13.0, k.c.text_muted)
+                    .grow(1.0)
+                    .min_w(0.0),
             )
-            .child(
-                ui::button("resume-analysis", "Retomar análise", k).on_press(State::retry_review),
-            ),
+            .child(ui::button("resume-analysis", "Retomar", k).on_press(State::retry_review)),
     )
+}
+/// Height of the line that says what the analysis is doing.
+const STATUS: f32 = 32.0;
+
+/// The running analysis: its stage, how far it is, and the way out.
+fn progress(s: &State, k: &Kit, done: usize, total: usize) -> El {
+    let refining = s.data().partial.refining;
+    let stage = if refining {
+        "Aprofundando lances críticos"
+    } else if done == 0 {
+        "Preparando a análise"
+    } else {
+        "Analisando a partida"
+    };
+    col()
+        .gap(4.0)
+        .child(
+            row()
+                .w_full()
+                .h(STATUS)
+                .center_y()
+                .gap(4.0)
+                .child(ui::analysis_label(
+                    stage,
+                    rune::TextStyle::new(13.0, 500.0),
+                    s,
+                    k,
+                ))
+                .child(el().grow(1.0))
+                .children((done > 0).then(|| {
+                    ui::mono(format!("{done} de {total}"), 12.0, k.c.text_muted)
+                        .key("analysis-count")
+                        .a11y_hidden()
+                }))
+                .child(
+                    ui::icon_feedback(
+                        IconButton::new(&super::icons::CLOSE)
+                            .variant(IconButtonVariant::GhostMuted)
+                            .control_size(ControlSize::Small)
+                            .label("Cancelar análise")
+                            .help("Cancelar análise")
+                            .build(k),
+                        k,
+                    )
+                    .key("cancel-analysis")
+                    .on_press(State::cancel_review),
+                ),
+        )
+        .child(
+            // The second stage counts from zero: a new bar, not one moving back.
+            super::puzzles::progress_line(
+                &format!("{stage}: {done} de {total}"),
+                done as f32 / total.max(1) as f32,
+                3.0,
+                k.c.bg_accent,
+                k,
+            )
+            .key(if refining {
+                "analysis-progress-refining"
+            } else {
+                "analysis-progress"
+            }),
+        )
 }
 /// The move navigation, always at the bottom of the panel.
 pub(super) fn foot(s: &State, k: &Kit) -> El {
@@ -1052,7 +1098,11 @@ fn inspector(s: &State, k: &Kit, stacked: bool, layout: Layout, frame: &FrameAna
                 .then(|| review_analysis::lines(s, k, limit, frame))
                 .flatten(),
         )
-        .children(moves.then(|| ui::rule(k).key("review-moves-rule")))
+        // The progress bar already closes the status off from the moves.
+        .children(
+            (moves && !(s.real_progress().is_some() && s.review_error().is_none()))
+                .then(|| ui::rule(k).key("review-moves-rule")),
+        )
         .child(
             col()
                 .key("review-panel-scroll")
