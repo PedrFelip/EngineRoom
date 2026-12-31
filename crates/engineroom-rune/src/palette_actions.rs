@@ -152,12 +152,12 @@ impl State {
             add(
                 Action::SidePanel,
                 if self.review_sidebar.is_open() {
-                    "Ocultar painel lateral"
+                    "Ocultar painel de lances"
                 } else {
-                    "Mostrar painel lateral"
+                    "Mostrar painel de lances"
                 },
                 "Ctrl Alt B",
-                "lances análise foco",
+                "lances análise foco painel lateral abas resumo",
             );
         }
         add(Action::NewGame, "Nova partida", "", "jogar stockfish");
