@@ -3,32 +3,57 @@ name: Rune installers
 on:
   workflow_dispatch:
   pull_request:
-    branches: [develop]
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'crates/**'
-      - 'assets/icons/**'
-      - 'assets/IBMPlex-LICENSE.txt'
-      - 'assets/OCTICONS-LICENSE.txt'
-      - 'packaging/**'
-      - 'scripts/package.py'
-      - 'scripts/verify_appimage.py'
-      - 'scripts/verify_nsis.py'
-      - 'scripts/fetch-stockfish.mjs'
-      - 'scripts/test_verify_appimage.py'
-      - 'LICENSE'
-      - 'RUNE-LICENSE.txt'
-      - 'THIRD_PARTY_NOTICES.md'
-      - '.github/workflows/rune-packaging.yml'
-      - '.github/workflows/rune-installers.yml'
+    branches: [main, develop]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
 
 permissions:
   contents: read
 
+# Supersede an older preview on every relevant PR update, even if the new
+# scope chooses not to build an installer. Unrelated labels and manual runs
+# use independent groups; tagged releases call the reusable workflow directly.
+concurrency:
+  group: rune-preview-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'test-installers') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'test-installers') }}
+
 jobs:
+  scope:
+    name: Installer scope
+    if: github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'test-installers')
+    runs-on: ubuntu-22.04
+    outputs:
+      build: ${{ steps.scope.outputs.build_installers }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Select preview build
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.sha }}
+          PROMOTION: ${{ github.base_ref == 'main' && github.head_ref == 'develop' && github.event.pull_request.head.repo.full_name == github.repository }}
+          REQUESTED: ${{ contains(github.event.pull_request.labels.*.name, 'test-installers') }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ] || [ "$REQUESTED" = true ]; then
+            echo "build_installers=true" >> "$GITHUB_OUTPUT"
+          elif [ "$DRAFT" = true ]; then
+            echo "build_installers=false" >> "$GITHUB_OUTPUT"
+          elif [ "$PROMOTION" = true ]; then
+            echo "build_installers=true" >> "$GITHUB_OUTPUT"
+          else
+            python3 .github/scripts/ci_scope.py installers "$BASE" "$HEAD" >> "$GITHUB_OUTPUT"
+          fi
   installers:
+    needs: scope
+    if: needs.scope.outputs.build == 'true'
     uses: ./.github/workflows/rune-installers.yml
     with:
-      ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      ref: ${{ github.sha }}
       source-dir: '.'

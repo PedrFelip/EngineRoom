@@ -154,3 +154,39 @@ jobs:
           restore-keys: bun-v1-${{ runner.os }}-${{ runner.arch }}-1.4.4-automation-
       - run: bun install --frozen-lockfile && bun run test
         working-directory: .github/scripts
+
+  nix:
+    name: Nix package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            sandbox = true
+      - name: Evaluate locked flake and build the published package
+        run: |
+          nix flake check --no-update-lock-file --no-build
+          nix build --no-update-lock-file --print-build-logs .#engineroom --out-link "$RUNNER_TEMP/nix-engine"
+          git diff --exit-code -- flake.lock
+      - name: Install virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth
+      - name: Smoke test Nix executable with pinned software Vulkan
+        run: |
+          # The Nix-patched executable must use drivers from the same nixpkgs
+          # input, not the Ubuntu Mesa driver compiled against host glibc.
+          mesa="$(nix build --inputs-from . --no-update-lock-file --no-link --print-out-paths nixpkgs#mesa)"
+          icd="$(find "$mesa/share/vulkan/icd.d" -name 'lvp_icd*.json' -print -quit)"
+          test -n "$icd" && test -f "$icd"
+          export VK_DRIVER_FILES="$icd"
+          export VK_ICD_FILENAMES="$icd"
+          export WGPU_BACKEND=vulkan
+          export LIBGL_ALWAYS_SOFTWARE=1
+          xvfb-run -a python3 scripts/verify_nix.py "$RUNNER_TEMP/nix-engine"
