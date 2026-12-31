@@ -848,7 +848,16 @@ fn engine_failure_can_retry_the_same_move_without_duplicating_state() {
     state.start_training();
     let challenge = state.training.challenge().expect("challenge").clone();
     state.training_attempt(&challenge.played_uci);
-    state.training_engine_error("motor indisponível".into());
+    state.training_engine_error("motor indisponível.".into());
+    assert!(
+        state
+            .training
+            .feedback
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("indisponível. Tente")
+    );
     assert!(state.training.engine_error);
     let attempted = state.training.attempt_uci.clone();
     let total = state.training.challenges.len();
