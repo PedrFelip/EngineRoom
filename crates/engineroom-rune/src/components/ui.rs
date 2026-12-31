@@ -8,7 +8,7 @@ pub use engineroom_ui::{
     integer_slider, label, line, list, list_row, loading_rows, metric, mono, note, notice,
     notice_title, page, page_actions, primary_button, rows, rule, screen, search_field,
     secondary_button, section, section_title, segmented_kit, selected, setting, setting_list,
-    sized_slider, slider, split, step_button, stepper, success_callout, switch, warning_callout,
+    sized_slider, split, step_button, stepper, success_callout, switch, warning_callout,
 };
 
 /// Analysis status with a soft diagonal highlight moving across the glyphs.
