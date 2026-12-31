@@ -211,7 +211,7 @@ A força usa `UCI_LimitStrength` e `UCI_Elo` do Stockfish; é uma estimativa do 
 sem equivalência direta ao rating do Chess.com. O executável é resolvido
 pelos mesmos caminhos da análise nativa.
 
-A navegação usa glifos próprios e distintos: **Jogar** mostra um robô com um peão, e **Revisar** uma lente sobre um caminho de lances. Eles
+A navegação usa glifos próprios e distintos: **Jogar** mostra um robô com antena, e **Revisar** uma lente sobre uma linha de análise. A navegação usa a [família de ícones original](docs/iconography.md) com transições entre contorno e preenchimento e animações breves ao passar o ponteiro. O movimento reduzido desativa as transições e as animações dos ícones. Eles
 aparecem na barra lateral, na barra recolhida e nas listas de sessões, para que
 partidas e análises não se confundam. O formulário oferece quatro níveis de
 força como atalho, mantendo o slider para ajuste fino em 10 Elo. Durante a

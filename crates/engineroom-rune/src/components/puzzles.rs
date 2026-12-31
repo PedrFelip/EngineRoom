@@ -1,4 +1,8 @@
-use super::{board, charts, icons, ui};
+use super::{
+    board, charts,
+    icon_motion::{self, Spot},
+    icons, ui,
+};
 use crate::{
     layout::Layout,
     puzzles::{GOALS, Mode, Screen, Training, signed},
@@ -300,15 +304,25 @@ fn rating_card(t: &Training, width: f32, curve: f32, k: &Kit) -> El {
 }
 
 /// Today's puzzle, with its position beside or over what is said about it.
-fn daily_card(t: &Training, size: f32, stacked: bool, k: &Kit) -> El {
+fn daily_card(s: &State, size: f32, stacked: bool, k: &Kit) -> El {
     use shakmaty::Position;
+    let t = &s.puzzles;
     let summary = daily_summary(t, k);
     let daily = t.overview.as_ref().and_then(|o| o.daily.as_ref());
     let title = row()
         .w_full()
         .center_y()
         .gap(8.)
-        .child(ui::card_title("Puzzle diário", k).grow(1.).min_w(0.))
+        .child(
+            icon_motion::card(
+                s,
+                Spot::Daily,
+                ui::card_title("Puzzle diário", k).grow(1.).min_w(0.),
+                k,
+            )
+            .grow(1.)
+            .min_w(0.),
+        )
         .child(ui::label(summary.tag, 13., summary.tag_color));
     let detail = match daily {
         Some(daily) if daily.result.is_none() => format!(
@@ -349,7 +363,7 @@ fn daily_card(t: &Training, size: f32, stacked: bool, k: &Kit) -> El {
             .child(el().grow(1.))
             .child(button.w_full())
     };
-    ui::card(content, k)
+    icon_motion::bind(ui::card(content, k), Spot::Daily)
 }
 
 fn goal_menu(t: &Training, o: &Overview, k: &Kit, layers: &mut Vec<El>) -> El {
@@ -375,7 +389,8 @@ fn goal_menu(t: &Training, o: &Overview, k: &Kit, layers: &mut Vec<El>) -> El {
 }
 
 /// Solves per day against the goal, and the menu that changes it.
-fn week_card(t: &Training, k: &Kit, layers: &mut Vec<El>) -> El {
+fn week_card(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
+    let t = &s.puzzles;
     let o = t.overview.as_ref();
     let (solved, goal) = o.map_or((0, 0), |o| (o.progress.solved_today, o.goal));
     let (status, color) = match o {
@@ -389,37 +404,46 @@ fn week_card(t: &Training, k: &Kit, layers: &mut Vec<El>) -> El {
         ),
         Some(_) => (format!("{solved} de {goal} acertos hoje"), k.c.text_muted),
     };
-    ui::card(
-        col()
-            .w_full()
-            .gap(14.)
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(12.)
-                    .child(
-                        col()
-                            .grow(1.)
-                            .w(0.)
-                            .gap(2.)
-                            .child(ui::card_title("Esta semana", k))
-                            .child(
-                                ui::label(status, 13., color)
-                                    .key("puzzle-goal-status")
-                                    .wrap()
-                                    .w_full(),
-                            ),
-                    )
-                    .children(o.map(|o| goal_menu(t, o, k, layers))),
-            )
-            .children(o.map(|o| charts::week_bars(&o.days, o.today, goal, 124., k))),
-        k,
+    icon_motion::bind(
+        ui::card(
+            col()
+                .w_full()
+                .gap(14.)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(12.)
+                        .child(
+                            col()
+                                .grow(1.)
+                                .w(0.)
+                                .gap(2.)
+                                .child(icon_motion::card(
+                                    s,
+                                    Spot::Goal,
+                                    ui::card_title("Esta semana", k),
+                                    k,
+                                ))
+                                .child(
+                                    ui::label(status, 13., color)
+                                        .key("puzzle-goal-status")
+                                        .wrap()
+                                        .w_full(),
+                                ),
+                        )
+                        .children(o.map(|o| goal_menu(t, o, k, layers))),
+                )
+                .children(o.map(|o| charts::week_bars(&o.days, o.today, goal, 124., k))),
+            k,
+        ),
+        Spot::Goal,
     )
 }
 
 /// The level as a ring, the run of days and the door to the records.
-fn level_card(t: &Training, k: &Kit) -> El {
+fn level_card(s: &State, k: &Kit) -> El {
+    let t = &s.puzzles;
     let muted = |text: String| ui::label(text, 13., k.c.text_muted).wrap().w_full();
     if t.overview.is_none() {
         return ui::card(
@@ -440,74 +464,85 @@ fn level_card(t: &Training, k: &Kit) -> El {
             streak(p.days)
         }
     });
-    ui::card(
-        col()
-            .w_full()
-            .h_full()
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .child(
-                        ui::card_title(&format!("Nível {}", level.number), k)
+    icon_motion::bind(
+        ui::card(
+            col()
+                .w_full()
+                .h_full()
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .child(
+                            icon_motion::card(
+                                s,
+                                Spot::Level,
+                                ui::card_title(&format!("Nível {}", level.number), k)
+                                    .grow(1.)
+                                    .min_w(0.),
+                                k,
+                            )
                             .grow(1.)
                             .min_w(0.),
-                    )
-                    .child(
-                        ui::ghost_button(
-                            "puzzle-records",
-                            if t.records_open {
-                                "Ocultar recordes"
-                            } else {
-                                "Ver recordes"
-                            },
-                            ControlSize::Large,
-                            k,
                         )
-                        .expanded(t.records_open)
-                        .on_press(|s: &mut State| {
-                            s.puzzles.records_open = !s.puzzles.records_open;
-                        }),
-                    ),
-            )
-            .child(el().grow(1.).min_h(12.))
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(16.)
-                    .child(charts::ring(
-                        level.earned as f32 / level.cost as f32,
-                        96.,
-                        ui::label(level.number.to_string(), 24., k.c.text_base),
-                        "Progresso do nível",
-                        k,
-                    ))
-                    .child(
-                        col()
-                            .grow(1.)
-                            .w(0.)
-                            .gap(4.)
-                            .child(ui::label(
-                                format!("{} / {} XP", level.earned, level.cost),
-                                15.,
-                                k.c.text_base,
-                            ))
-                            .child(muted(format!(
-                                "Faltam {} XP para o nível {}",
-                                level.cost - level.earned,
-                                level.number + 1
-                            )))
-                            .child(muted(run)),
-                    ),
-            )
-            .child(el().grow(1.)),
-        k,
+                        .child(
+                            ui::ghost_button(
+                                "puzzle-records",
+                                if t.records_open {
+                                    "Ocultar recordes"
+                                } else {
+                                    "Ver recordes"
+                                },
+                                ControlSize::Large,
+                                k,
+                            )
+                            .expanded(t.records_open)
+                            .on_press(|s: &mut State| {
+                                s.puzzles.records_open = !s.puzzles.records_open;
+                            }),
+                        ),
+                )
+                .child(el().grow(1.).min_h(12.))
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(16.)
+                        .child(charts::ring(
+                            level.earned as f32 / level.cost as f32,
+                            96.,
+                            ui::label(level.number.to_string(), 24., k.c.text_base),
+                            "Progresso do nível",
+                            k,
+                        ))
+                        .child(
+                            col()
+                                .grow(1.)
+                                .w(0.)
+                                .gap(4.)
+                                .child(ui::label(
+                                    format!("{} / {} XP", level.earned, level.cost),
+                                    15.,
+                                    k.c.text_base,
+                                ))
+                                .child(muted(format!(
+                                    "Faltam {} XP para o nível {}",
+                                    level.cost - level.earned,
+                                    level.number + 1
+                                )))
+                                .child(muted(run)),
+                        ),
+                )
+                .child(el().grow(1.)),
+            k,
+        ),
+        Spot::Level,
     )
 }
 
 /// Best results ever and running totals.
-fn records_card(t: &Training, k: &Kit) -> El {
+fn records_card(s: &State, k: &Kit) -> El {
+    let t = &s.puzzles;
     let progress = t.overview.as_ref().map(|o| &o.progress);
     let number = |n: Option<u32>| match n {
         None | Some(0) => "—".into(),
@@ -534,13 +569,21 @@ fn records_card(t: &Training, k: &Kit) -> El {
             .child(ui::label(label, 13., k.c.text_muted))
             .child(ui::mono(value, 18., k.c.text_base))
     });
-    ui::card(
-        col()
-            .w_full()
-            .gap(16.)
-            .child(ui::card_title("Recordes e totais", k))
-            .child(row().w_full().flex_wrap().gap(20.).children(records)),
-        k,
+    icon_motion::bind(
+        ui::card(
+            col()
+                .w_full()
+                .gap(16.)
+                .child(icon_motion::card(
+                    s,
+                    Spot::Records,
+                    ui::card_title("Recordes e totais", k),
+                    k,
+                ))
+                .child(row().w_full().flex_wrap().gap(20.).children(records)),
+            k,
+        ),
+        Spot::Records,
     )
 }
 
@@ -619,9 +662,9 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
     content = if stacked {
         content
             .child(rating_card(t, width, 132., k).key("puzzle-modes"))
-            .child(daily_card(t, 160., true, k).key("puzzle-today"))
-            .child(week_card(t, k, layers).key("puzzle-week"))
-            .child(level_card(t, k).key("puzzle-level"))
+            .child(daily_card(s, 160., true, k).key("puzzle-today"))
+            .child(week_card(s, k, layers).key("puzzle-week"))
+            .child(level_card(s, k).key("puzzle-level"))
     } else {
         // Two rows of panels and the topics fit a window of usual height.
         let board = ((layout.height * 0.25).clamp(160., 232.) / 8.).floor() * 8.;
@@ -635,7 +678,7 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
                             rating_card(t, rating, board - 24., k).key("puzzle-modes"),
                             7.,
                         ),
-                        (daily_card(t, board, false, k).key("puzzle-today"), 4.),
+                        (daily_card(s, board, false, k).key("puzzle-today"), 4.),
                     ],
                 )
                 .key("puzzle-head"),
@@ -644,15 +687,15 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
                 ui::split(
                     width,
                     [
-                        (week_card(t, k, layers).key("puzzle-week"), 7.),
-                        (level_card(t, k).key("puzzle-level"), 4.),
+                        (week_card(s, k, layers).key("puzzle-week"), 7.),
+                        (level_card(s, k).key("puzzle-level"), 4.),
                     ],
                 )
                 .key("puzzle-progress"),
             )
     };
     if t.records_open {
-        content = content.child(records_card(t, k).key("puzzle-records-list"));
+        content = content.child(records_card(s, k).key("puzzle-records-list"));
     }
     if let Some(o) = t.overview.as_ref().filter(|o| !o.topics.is_empty()) {
         content = content.child(topics_card(t, &o.topics, k).key("puzzle-topics"));

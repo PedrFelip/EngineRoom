@@ -1,5 +1,11 @@
 //! The start page: resume a session, see today's training or begin something.
-use super::{board, charts, history, puzzles, study, study::Place, ui};
+use super::{
+    board, charts, history,
+    icon_motion::{self, Spot},
+    puzzles, study,
+    study::Place,
+    ui,
+};
 use crate::{
     features::history::{CARDS, Thumb},
     layout::Layout,
@@ -228,45 +234,52 @@ fn goal(s: &State, k: &Kit) -> El {
     let (solved, goal) = (o.progress.solved_today, o.goal);
     let reached = goal > 0 && solved >= goal;
     let left = goal.saturating_sub(solved);
-    row()
-        .w_full()
-        .center_y()
-        .gap(16.0)
-        .child(charts::ring(
-            solved as f32 / goal.max(1) as f32,
-            84.0,
-            ui::label(format!("{solved}/{goal}"), 17.0, k.c.text_base),
-            "Meta de hoje",
-            k,
-        ))
-        .child(
-            col()
-                .grow(1.0)
-                .w(0.0)
-                .gap(4.0)
-                .child(
-                    ui::label(
-                        match left {
-                            _ if reached => "Meta de hoje concluída".to_owned(),
-                            1 => "Falta 1 acerto".into(),
-                            _ => format!("Faltam {left} acertos"),
-                        },
-                        15.0,
-                        if reached {
-                            k.c.success.fg
-                        } else {
-                            k.c.text_base
-                        },
-                    )
-                    .wrap()
-                    .w_full(),
-                )
-                .child(
-                    ui::label(puzzles::streak(o.progress.days), 13.0, k.c.text_muted)
+    icon_motion::bind(
+        row()
+            .w_full()
+            .center_y()
+            .gap(16.0)
+            .child(charts::ring(
+                solved as f32 / goal.max(1) as f32,
+                84.0,
+                ui::label(format!("{solved}/{goal}"), 17.0, k.c.text_base),
+                "Meta de hoje",
+                k,
+            ))
+            .child(
+                col()
+                    .grow(1.0)
+                    .w(0.0)
+                    .gap(4.0)
+                    .child(icon_motion::card(
+                        s,
+                        Spot::StartGoal,
+                        ui::label(
+                            match left {
+                                _ if reached => "Meta de hoje concluída".to_owned(),
+                                1 => "Falta 1 acerto".into(),
+                                _ => format!("Faltam {left} acertos"),
+                            },
+                            15.0,
+                            if reached {
+                                k.c.success.fg
+                            } else {
+                                k.c.text_base
+                            },
+                        )
                         .wrap()
-                        .w_full(),
-                ),
-        )
+                        .grow(1.)
+                        .min_w(0.),
+                        k,
+                    ))
+                    .child(
+                        ui::label(puzzles::streak(o.progress.days), 13.0, k.c.text_muted)
+                            .wrap()
+                            .w_full(),
+                    ),
+            ),
+        Spot::StartGoal,
+    )
 }
 
 /// Today's goal and puzzle.
@@ -314,7 +327,7 @@ fn today(s: &State, k: &Kit) -> El {
             .child(goal(s, k).key("start-goal"))
             .child(el().grow(1.0))
             .child(ui::rule(k))
-            .child(
+            .child(icon_motion::bind(
                 row().w_full().center_y().gap(14.0).children(thumb).child(
                     col()
                         .grow(1.0)
@@ -323,7 +336,14 @@ fn today(s: &State, k: &Kit) -> El {
                         .child(
                             col()
                                 .gap(2.0)
-                                .child(ui::label("Puzzle diário", 14.0, k.c.text_base))
+                                .child(icon_motion::card(
+                                    s,
+                                    Spot::StartDaily,
+                                    ui::label("Puzzle diário", 14.0, k.c.text_base)
+                                        .grow(1.)
+                                        .min_w(0.),
+                                    k,
+                                ))
                                 .child(
                                     ui::label(
                                         match puzzle {
@@ -348,7 +368,8 @@ fn today(s: &State, k: &Kit) -> El {
                             ),
                         ),
                 ),
-            ),
+                Spot::StartDaily,
+            )),
         k,
     )
 }
