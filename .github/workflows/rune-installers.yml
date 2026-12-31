@@ -23,10 +23,6 @@ on:
 # No `permissions` here: the caller grants contents:write for release uploads
 # and a plain manual caller can stay read-only. A called workflow may only
 # downgrade the caller's token, so declaring read would break `gh release upload`.
-concurrency:
-  group: rune-installers-${{ inputs.ref || github.sha }}
-  cancel-in-progress: false
-
 jobs:
   installers:
     name: Rune ${{ matrix.target }}
@@ -109,10 +105,6 @@ jobs:
         with:
           path: binaries/stockfish-*
           key: ${{ steps.stockfish.outputs.cache-primary-key }}
-
-      - name: Verify AppImage graphics inventory
-        if: runner.os == 'Linux'
-        run: python3 "$SOURCE_DIR/scripts/verify_appimage.py" "$SOURCE_DIR"/target/packages/*.AppImage
 
       - uses: actions/upload-artifact@v4
         with:

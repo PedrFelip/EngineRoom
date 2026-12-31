@@ -17,48 +17,81 @@ function validatePullRequest(pr) {
   }
 }
 
-async function checkPullRequest({ github, context }) {
+async function checkPullRequest({ github, context, core }) {
   const number = context.payload.pull_request?.number || Number(context.payload.inputs?.pr_number);
   if (!number) return context.sha;
   const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
   validatePullRequest(pr);
   await require('./release-policy.cjs').checkReleaseVersion({ github, context }, pr, products.resolveProduct(context));
-  if (context.eventName !== 'workflow_dispatch') return context.sha;
-  if (pr.head.sha !== context.sha) {
-    throw new Error('O PR mudou: execute CI novamente na branch atual.');
+  if (pr.state !== 'open') throw new Error('O CI exige um PR aberto.');
+
+  let ref = context.sha;
+  if (context.eventName === 'workflow_dispatch') {
+    const expected = context.payload.inputs;
+    if (pr.head.sha !== context.sha || (expected.head_sha && expected.head_sha !== pr.head.sha) ||
+        (expected.base_sha && expected.base_sha !== pr.base.sha)) {
+      throw new Error('O PR mudou: execute CI novamente na branch atual.');
+    }
+    if (pr.head.repo?.full_name !== pr.base.repo.full_name) {
+      throw new Error('O CI manual de PR exige um PR interno e aberto.');
+    }
+    if (pr.mergeable !== true || !SHA.test(pr.merge_commit_sha || '')) {
+      throw new Error('O PR tem conflitos ou seu merge ainda não foi calculado. Resolva os conflitos ou execute CI novamente.');
+    }
+    ref = pr.merge_commit_sha;
+  } else if (context.eventName === 'pull_request') {
+    const event = context.payload.pull_request;
+    if (event.head.sha !== pr.head.sha || event.base.sha !== pr.base.sha ||
+        event.base.ref !== pr.base.ref) {
+      throw new Error('O PR mudou: execute CI novamente na branch atual.');
+    }
+  } else {
+    throw new Error('Evento de CI de PR desconhecido.');
   }
-  if (pr.state !== 'open' || pr.head.repo?.full_name !== pr.base.repo.full_name) {
-    throw new Error('O CI manual de PR exige um PR interno e aberto.');
-  }
-  if (pr.mergeable !== true || !SHA.test(pr.merge_commit_sha || '')) {
-    throw new Error('O PR tem conflitos ou seu merge ainda não foi calculado. Resolva os conflitos ou execute CI novamente.');
-  }
-  const { data: merge } = await github.rest.git.getCommit({
-    ...context.repo, commit_sha: pr.merge_commit_sha,
-  });
+  const { data: merge } = await github.rest.git.getCommit({ ...context.repo, commit_sha: ref });
   const parents = merge.parents.map(parent => parent.sha);
   if (parents.length !== 2 || parents[0] !== pr.base.sha || parents[1] !== pr.head.sha) {
     throw new Error('O merge do PR está desatualizado: execute CI novamente.');
   }
-  // Test the immutable integration commit, never just the dispatched branch head.
-  return pr.merge_commit_sha;
+  core?.setOutput('base_ref', pr.base.sha);
+  // Test the immutable integration commit, not just the head.
+  return ref;
+}
+
+// Run names identify both parents, not just the PR head. A successful run on
+// an older base must never suppress validation of a new integration.
+function ciRunName(pr) {
+  return `CI PR #${pr.number} ${pr.base.sha} ${pr.head.sha}`;
+}
+
+async function matchingRuns(github, repo, pr) {
+  const { data } = await github.rest.actions.listWorkflowRuns({
+    ...repo, workflow_id: 'ci.yml', head_sha: pr.head.sha, per_page: 100,
+  });
+  return (data.workflow_runs || []).filter(run => run.display_title === ciRunName(pr));
+}
+
+async function isCompletedFallback({ github, context }) {
+  // A queued automatic dispatch can start after the natural PR run finishes.
+  // Policy has already checked the current title, base and head. Only reuse
+  // an exact successful natural run, never an arbitrary same-head status.
+  const input = context.payload.inputs || {};
+  if (context.eventName !== 'workflow_dispatch' || !input.pr_number ||
+      !SHA.test(input.base_sha || '') || !SHA.test(input.head_sha || '')) return false;
+  const pr = { number: input.pr_number, base: { sha: input.base_sha }, head: { sha: input.head_sha } };
+  return (await matchingRuns(github, context.repo, pr)).some(run =>
+    run.event === 'pull_request' && run.conclusion === 'success');
 }
 
 async function dispatchCI(github, repo, pr) {
-  // Every push to main re-checks bot PRs so a failed dispatch can be retried, but
-  // redispatching CI for a head that already has a queued, running, or successful
-  // run only cancels and restarts the same checks. Skip those heads.
-  const runs = await github.rest.actions.listWorkflowRuns({
-    ...repo, workflow_id: 'ci.yml', head_sha: pr.head.sha, per_page: 20,
-  });
-  const existing = runs.data.workflow_runs || [];
+  const existing = await matchingRuns(github, repo, pr);
   if (existing.some(run => run.status === 'queued' || run.status === 'in_progress' ||
-      run.conclusion === 'success')) {
-    return;
-  }
+      run.status === 'requested' || run.conclusion === 'success')) return;
   await github.rest.actions.createWorkflowDispatch({
     ...repo, workflow_id: 'ci.yml', ref: pr.head.ref,
-    inputs: { pr_number: String(pr.number) },
+    inputs: {
+      pr_number: String(pr.number), base_sha: pr.base.sha, head_sha: pr.head.sha,
+    },
   });
 }
 
@@ -232,4 +265,4 @@ async function updateNix({ github, context }) {
   await dispatchCI(github, context.repo, open);
 }
 
-module.exports = { validatePullRequest, checkPullRequest, checkReleasePRs, tagCommit, selectDraft, validateAssets, publish, syncDevelop, updateNix };
+module.exports = { validatePullRequest, checkPullRequest, isCompletedFallback, checkReleasePRs, tagCommit, selectDraft, validateAssets, publish, syncDevelop, updateNix };
