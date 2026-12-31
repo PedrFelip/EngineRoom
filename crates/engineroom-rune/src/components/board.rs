@@ -192,6 +192,54 @@ pub(crate) fn flip(s: &mut State, tx: &mut rune::Tx) {
     s.flip_board();
 }
 
+fn square_name(index: usize) -> String {
+    format!("{}{}", (b'a' + (index % 8) as u8) as char, 8 - index / 8)
+}
+
+/// The one square of the puzzle board in the Tab order. It starts in the
+/// middle, at most four squares from any other line.
+fn tab_square(s: &State) -> usize {
+    s.board_cursor.or(s.selected_square()).unwrap_or(36)
+}
+
+/// Focuses the puzzle board, now or as soon as its puzzle shows.
+pub(crate) fn focus(s: &State, tx: &mut rune::Tx) {
+    tx.focus_when_shown(format!("square-{}", square_name(tab_square(s))), true);
+}
+
+/// The square an arrow, Home or End leads to, as the board is seen. The edges
+/// stop it.
+fn step(index: usize, flipped: bool, key: &rune::Key) -> Option<usize> {
+    let display = if flipped { 63 - index } else { index };
+    let (rank, file) = (display / 8, display % 8);
+    let (rank, file) = match key {
+        rune::Key::Left => (rank, file.saturating_sub(1)),
+        rune::Key::Right => (rank, (file + 1).min(7)),
+        rune::Key::Up => (rank.saturating_sub(1), file),
+        rune::Key::Down => ((rank + 1).min(7), file),
+        rune::Key::Home => (rank, 0),
+        rune::Key::End => (rank, 7),
+        _ => return None,
+    };
+    let display = rank * 8 + file;
+    Some(if flipped { 63 - display } else { display })
+}
+
+/// Arrows walk the squares of the puzzle board from the focused one.
+fn walk(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    if key.mods != rune::Mods::default()
+        || !tx.focused().is_some_and(|key| key.starts_with("square-"))
+    {
+        return false;
+    }
+    let Some(square) = step(tab_square(s), s.flipped(), &key.key) else {
+        return false;
+    };
+    s.board_cursor = Some(square);
+    focus(s, tx);
+    true
+}
+
 pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     let move_ink = move_ink();
     let square_size = size / 8.0;
@@ -254,7 +302,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         .size(size, size);
     // Piece positions already follow the playback clock. Avoid Rune fading out old squares.
     if puzzle {
-        board = board.instant_changes();
+        board = board.instant_changes().on_key(walk);
     }
     for rank in 0..8 {
         let mut line = row().h(square_size);
@@ -267,7 +315,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             let piece = pieces[index];
             let piece_icon = piece_style(piece);
             let piece_name = piece_name(piece);
-            let square = format!("{}{}", (b'a' + (index % 8) as u8) as char, 8 - index / 8);
+            let square = square_name(index);
             let mut tile = el()
                 .key(format!("square-{square}"))
                 .label(format!(
@@ -321,6 +369,15 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                     Phase::Down => s.board_drag = None,
                     Phase::Move | Phase::Up => {}
                 });
+            if puzzle {
+                tile = tile
+                    .tab_index(if index == tab_square(s) { 0 } else { -1 })
+                    .on_focus_change(move |s: &mut State, focused, _| {
+                        if focused {
+                            s.board_cursor = Some(index);
+                        }
+                    });
+            }
             if last.is_some_and(|(from, to)| from == index || to == index) {
                 tile = tile.fill(moved_fill());
             }
@@ -984,6 +1041,29 @@ mod tests {
                 assert_eq!(home(&rt, "square-h1"), first, "{by}");
             }
         }
+    }
+
+    #[test]
+    fn arrows_follow_the_board_as_it_is_seen_and_stop_at_its_edges() {
+        use rune::Key;
+        for flipped in [false, true] {
+            let place = |display: usize| if flipped { 63 - display } else { display };
+            for (key, from, to) in [
+                (Key::Left, 36, 35),
+                (Key::Right, 36, 37),
+                (Key::Up, 36, 28),
+                (Key::Down, 36, 44),
+                (Key::Home, 36, 32),
+                (Key::End, 36, 39),
+                (Key::Left, 8, 8),
+                (Key::Right, 15, 15),
+                (Key::Up, 3, 3),
+                (Key::Down, 60, 60),
+            ] {
+                assert_eq!(step(place(from), flipped, &key), Some(place(to)), "{key:?}");
+            }
+        }
+        assert_eq!(step(0, false, &Key::Enter), None);
     }
 
     #[test]

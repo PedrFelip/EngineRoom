@@ -1641,6 +1641,62 @@ mod tests {
         }
     }
 
+    /// Walks the board with the arrows from the focused square to `to`.
+    fn arrow_to(rt: &mut rune::Runtime<State>, to: &str) {
+        let place = |name: &str| {
+            let name = name.trim_start_matches("square-").as_bytes();
+            (i32::from(name[0]), i32::from(name[1]))
+        };
+        // Black plays the fixture, so the h file is on the left.
+        assert!(rt.state.flipped());
+        for _ in 0..14 {
+            let at = focused(rt).expect("a focused square");
+            let ((file, rank), (to_file, to_rank)) = (place(&at), place(to));
+            press(
+                rt,
+                match (to_file - file, to_rank - rank) {
+                    (0, 0) => return,
+                    (1.., _) => rune::Key::Left,
+                    (..0, _) => rune::Key::Right,
+                    (_, 1..) => rune::Key::Down,
+                    _ => rune::Key::Up,
+                },
+            );
+        }
+        panic!("the arrows never reach {to}");
+    }
+
+    #[test]
+    fn a_puzzle_is_solved_with_the_keyboard_alone() {
+        let mut rt = hub(false);
+        tab_to(&mut rt, "topic-fork");
+        press(&mut rt, rune::Key::Enter);
+        assert_eq!(focused(&rt).as_deref(), Some("square-e4"));
+        // One Tab leaves the board, and coming back finds the same square.
+        arrow_to(&mut rt, "square-d5");
+        press(&mut rt, rune::Key::Tab);
+        assert!(!focused(&rt).expect("control").starts_with("square-"));
+        tab_to(&mut rt, "square-d5");
+        for (square, key) in [
+            ("square-f8", rune::Key::Enter),
+            ("square-d8", rune::Key::Text(" ".into())),
+            ("square-f6", rune::Key::Enter),
+            ("square-d8", rune::Key::Enter),
+        ] {
+            arrow_to(&mut rt, square);
+            press(&mut rt, key);
+        }
+        assert!(rt.state.puzzles.round.done());
+        assert_eq!(rt.state.puzzles.wins, 1);
+        assert_eq!(focused(&rt).as_deref(), Some("puzzle-next"));
+        press(&mut rt, rune::Key::Enter);
+        assert!(!rt.state.puzzles.round.done());
+        assert_eq!(focused(&rt).as_deref(), Some("square-d8"));
+        // The page's letters still work from a square.
+        press(&mut rt, rune::Key::Text("h".into()));
+        assert_eq!(rt.state.puzzles.round.hint, 1);
+    }
+
     #[test]
     fn records_avoid_one_alone_on_the_last_line_where_columns_allow() {
         for inner in [640., 780., 908., 1080.] {

@@ -1069,6 +1069,10 @@ fn spec() -> AppSpec<State> {
             let changed = changed | s.checkpoint_workspace(now, |delay| tx.wake_after(delay));
             match s.puzzles.focus.take() {
                 Some(puzzles::Focus::Next) if training => tx.focus("puzzle-next", true),
+                // A round opened by the keyboard starts on its board.
+                Some(puzzles::Focus::Clear) if training && tx.focus_visible() => {
+                    components::board::focus(s, tx)
+                }
                 Some(puzzles::Focus::Clear) if s.page == Page::Puzzles => tx.blur(),
                 _ => {}
             }

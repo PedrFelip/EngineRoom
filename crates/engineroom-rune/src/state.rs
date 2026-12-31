@@ -202,6 +202,8 @@ pub struct State {
     pub play: crate::play::Play,
     /// Piece held by the pointer over the visible board.
     pub(crate) board_drag: Option<crate::features::board::BoardDrag>,
+    /// Square of the puzzle board that Tab reaches; arrows move it.
+    pub(crate) board_cursor: Option<usize>,
     /// Sidebar organization shared by reviews and matches.
     pub sessions: crate::features::sessions::SessionSidebar,
     /// Review page view state that is not owned by any one review.
@@ -242,6 +244,7 @@ impl Default for State {
             workspace: Workspace::default(),
             play: crate::play::Play::default(),
             board_drag: None,
+            board_cursor: None,
             sessions: Default::default(),
             review: Default::default(),
             import: Default::default(),
