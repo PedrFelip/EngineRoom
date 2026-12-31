@@ -92,9 +92,12 @@ pub fn escape(s: &mut State, tx: &mut rune::Tx) -> bool {
         Page::Settings => s.navigate(s.previous_page),
         Page::Configure => s.navigate(Page::Home),
         Page::Puzzles => {
-            return s
+            let from = s.puzzles.screen;
+            let used = s
                 .puzzles
                 .key(&rune::Key::Escape, s.preferences.reduced_motion);
+            components::puzzles::land(s, tx, from);
+            return used;
         }
         Page::Play if s.play.game().is_none() => {
             s.play.setup = match s.play.setup {

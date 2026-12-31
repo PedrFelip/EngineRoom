@@ -9,7 +9,7 @@ use crate::{
     state::{FrameAnalysis, State},
 };
 use engineroom_backend::puzzles::{Level, Overview, Topics};
-use rune::{Anim, Color, Curve, Easing, El, TextStyle, Transition, col, el, row, text};
+use rune::{Anim, Color, Curve, Easing, El, TextStyle, Transition, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Select};
 use shakmaty::Role;
 
@@ -45,6 +45,40 @@ fn shortcut_button(key: &str, title: &str, shortcut: &str, primary: bool, k: &Ki
     )
 }
 
+/// Changes the screen and lands the focus with it: see [`land`].
+fn go(s: &mut State, tx: &mut Tx, open: impl FnOnce(&mut Training)) {
+    let from = s.puzzles.screen;
+    open(&mut s.puzzles);
+    land(s, tx, from);
+}
+
+/// Puts the focus on the screen that replaced `from`. The control that brought
+/// it is gone, and Rune would hand its focus to the sidebar's edge. The keyboard
+/// gets the way back, or the control it left from; the pointer gets nothing, so
+/// the page's shortcuts answer.
+pub(crate) fn land(s: &mut State, tx: &mut Tx, from: Screen) {
+    let t = &mut s.puzzles;
+    if t.screen == from || t.screen == Screen::Training {
+        // A round lands its own focus, on the board.
+        return;
+    }
+    if !tx.focus_visible() {
+        return tx.blur();
+    }
+    let key = match (t.screen, from) {
+        (Screen::Library | Screen::History, _) => "puzzle-home".into(),
+        (_, Screen::Library) => "puzzle-library".into(),
+        (_, Screen::History) => "puzzle-history".into(),
+        _ => match (t.mode, t.topic) {
+            (Mode::Daily, _) => "puzzle-daily".into(),
+            (Mode::Topic, Some(topic)) => format!("topic-{topic}"),
+            _ => "puzzle-adaptive".to_owned(),
+        },
+    };
+    t.focus = None;
+    tx.focus(key, true);
+}
+
 /// Reads the library and the progress again after a failure.
 fn retry_library(k: &Kit) -> El {
     ui::secondary_button("puzzle-library-retry", "Tentar de novo", k)
@@ -60,7 +94,7 @@ fn inner_bar(title: &str, k: &Kit) -> El {
             .control_size(ControlSize::Large),
         k,
     )
-    .on_press(|s: &mut State| s.puzzles.home());
+    .on_press(|s: &mut State, tx: &mut Tx| go(s, tx, Training::home));
     ui::bar(title, Some(back), k)
 }
 pub(super) fn progress_bar(label: &str, value: f32, color: Color, k: &Kit) -> El {
@@ -653,7 +687,7 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
         .child(
             ui::ghost_button("puzzle-history", "Tentativas", ControlSize::Large, k)
                 .disabled(t.loading_history())
-                .on_press(|s: &mut State| s.puzzles.show_history(0)),
+                .on_press(|s: &mut State, tx: &mut Tx| go(s, tx, |t| t.show_history(0))),
         )
         .child(
             ui::ghost_button(
@@ -666,7 +700,7 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
                 ControlSize::Large,
                 k,
             )
-            .on_press(|s: &mut State| s.puzzles.show_library()),
+            .on_press(|s: &mut State, tx: &mut Tx| go(s, tx, Training::show_library)),
         );
     let mut content = col().w_full().gap(ui::PANEL_GAP);
     let failed = t.unread();
@@ -771,7 +805,9 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                         )
                         .child(
                             ui::secondary_button("puzzle-error-library", "Abrir biblioteca", k)
-                                .on_press(|s: &mut State| s.puzzles.show_library()),
+                                .on_press(|s: &mut State, tx: &mut Tx| {
+                                    go(s, tx, Training::show_library)
+                                }),
                         ),
                 ),
                 k,
@@ -1163,8 +1199,9 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                     .flex_wrap()
                     .children(t.unread().then(|| retry_library(k)))
                     .child(
-                        ui::secondary_button("puzzle-library", "Abrir biblioteca", k)
-                            .on_press(|s: &mut State| s.puzzles.show_library()),
+                        ui::secondary_button("puzzle-library", "Abrir biblioteca", k).on_press(
+                            |s: &mut State, tx: &mut Tx| go(s, tx, Training::show_library),
+                        ),
                     ),
             );
     }
@@ -1576,6 +1613,32 @@ mod tests {
         press(&mut rt, rune::Key::Enter);
         assert!(!rt.state.puzzles.round.done(), "it brings the next one");
         assert!(rt.state.puzzles.training());
+    }
+
+    #[test]
+    fn the_keyboard_lands_on_the_new_screen_and_returns_where_it_left() {
+        let space = || rune::Key::Text(" ".into());
+        for key in ["puzzle-library", "puzzle-history"] {
+            for back in [space(), rune::Key::Escape] {
+                let mut rt = hub(false);
+                tab_to(&mut rt, key);
+                press(&mut rt, space());
+                assert_eq!(focused(&rt).as_deref(), Some("puzzle-home"));
+                press(&mut rt, back);
+                assert_eq!(rt.state.puzzles.screen, Screen::Home);
+                assert_eq!(focused(&rt).as_deref(), Some(key));
+            }
+            // The pointer leaves the page's shortcuts free instead.
+            let mut rt = hub(false);
+            let (x, y) = rt.find(key).expect("button");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(&mut rt);
+            assert_eq!(focused(&rt), None);
+            press(&mut rt, rune::Key::Escape);
+            press(&mut rt, rune::Key::Enter);
+            assert!(rt.state.puzzles.training());
+        }
     }
 
     #[test]
