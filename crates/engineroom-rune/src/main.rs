@@ -557,6 +557,10 @@ fn spec() -> AppSpec<State> {
             ("training-feedback", |s| {
                 *s = fixtures::training_scene(features::training::Phase::Feedback);
             }),
+            ("training-feedback-light", |s| {
+                *s = fixtures::training_scene(features::training::Phase::Feedback);
+                s.preferences.appearance = Appearance::Light;
+            }),
             ("training-feedback-miss", |s| {
                 *s = fixtures::training_scene(features::training::Phase::Feedback);
                 s.training.attempt_san = Some(
@@ -1018,6 +1022,7 @@ fn spec() -> AppSpec<State> {
                     .map(|i| (i, data.variations[i].cursor))
             };
             let before = cursor(s);
+            let evaluating = s.training.phase == features::training::Phase::Evaluating;
             let changed = s.poll_startup();
             if s.startup.enabled() && !s.startup.loaded {
                 return changed;
@@ -1032,6 +1037,11 @@ fn spec() -> AppSpec<State> {
                     tx,
                 )
                 | s.updater.poll(tx);
+            // The engine answers a move the person just made: its verdict
+            // arrives with motion, unlike other news from the background.
+            if evaluating && s.training.phase == features::training::Phase::Feedback {
+                tx.animated();
+            }
             let training = s.page == Page::Puzzles && s.puzzles.training();
             let motion = &mut s.puzzles.round.motion;
             let animating = motion.tick(now, training, s.preferences.reduced_motion);
