@@ -24,7 +24,33 @@ o changelog. O merge de seu PR cria uma tag e um draft. O workflow executa os
 checks no commit imutável, constrói ambos os instaladores e publica somente se
 todos os jobs passarem. O AppImage também é executado em Ubuntu 24.04 depois
 do build no Ubuntu 22.04. A publicação é seguida pela sincronização de branches.
-O gate terminal `CI passed` exige sucesso de todos os checks de PR.\n\nO workflow CI valida PRs e pushes em `develop`. Em `main`, Release é o único\nworkflow responsável pelos checks pós-merge no SHA exato: se for o commit do\ndraft, os checks da release já cobrem esse push; caso contrário, executa os\nchecks do push mesmo sem draft. A retomada manual de release não perde os\nchecks nem os instaladores obrigatórios.\n\nO fallback de CI dos PRs do bot compartilha concorrência por PR e identifica\nhead e base completos. Métricas comparativas são executadas para mudança de\ncódigo, dependências, assets ou harness; apenas mudanças de CI/Nix/docs ou\nversões locais isoladas omitidas pelo classificador não exigem benchmarks.\nAlterações desconhecidas executam o benchmark.
+O gate terminal `CI passed` exige sucesso de todos os checks de PR.
+
+O workflow CI valida PRs e pushes em `develop`. Em `main`, Release é o único
+workflow responsável pelos checks pós-merge no SHA exato: se for o commit do
+draft, os checks da release já cobrem esse push; caso contrário, executa os
+checks do push mesmo sem draft. A retomada manual de release não perde os
+checks nem os instaladores obrigatórios.
+
+O fallback de CI dos PRs do bot compartilha concorrência por PR e identifica
+head e base completos. Métricas comparativas são executadas para mudança de
+código, dependências, assets ou harness; apenas mudanças de CI/Nix/docs ou
+versões locais isoladas omitidas pelo classificador não exigem benchmarks.
+Alterações desconhecidas executam o benchmark.
+
+Antes de compilar, o CI valida a automação e a formatação. Os benchmarks e os
+instaladores automáticos aguardam os testes do desktop. O build Nix usa o
+AppImage publicado e roda quando mudam o flake, o pacote, o verificador ou a
+automação, além de promoções, releases e validações sem diff disponível.
+Uma alteração restrita ao pin Nix dispensa a compilação Rust.
+
+Em pushes na `develop`, o CI procura uma execução aprovada do PR integrado
+com a mesma base, árvore Git e cobertura de desktop e Nix. Em edições de PR,
+também confere a cobertura de benchmarks e instaladores. Na dúvida, executa
+os checks aplicáveis. A política do PR continua obrigatória.
+
+Somente o job de publicação envia instaladores à release após os testes.
+Ele compara os SHA-256 locais com os da API antes de publicar o rascunho.
 
 Depois da publicação, o workflow também abre um PR `hotfix/nix-v*` para `main`
 com a versão e o SHA-256 do novo AppImage. O Nix só passa a instalar a nova
@@ -65,4 +91,8 @@ cópia temporária. O aplicativo requer um driver DirectX 12 ou Vulkan.
 
 Os pacotes ficam em `target/packages/` e incluem Stockfish 19, licença GPL e
 avisos de terceiros. O workflow `Rune installers` permite verificar os dois
-alvos sem publicar uma release. Previews são automáticos em promoções de\n`develop` para `main` e mudanças de dependências, de assets e de empacotamento;\npara outras mudanças, adicione o rótulo `test-installers` ao PR ou dispare\nmanualmente. Um preview novo cancela o anterior do mesmo PR; releases e\nexecuções manuais permanecem independentes.
+alvos sem publicar uma release. Previews são automáticos em promoções de
+`develop` para `main` e mudanças de dependências, de assets e de empacotamento;
+para outras mudanças, adicione o rótulo `test-installers` ao PR ou dispare
+manualmente. Um preview novo cancela o anterior do mesmo PR; releases e
+execuções manuais permanecem independentes.

@@ -6,6 +6,15 @@ on:
       ref:
         type: string
         required: true
+      desktop:
+        type: boolean
+        default: true
+      nix:
+        type: boolean
+        default: true
+      installers:
+        type: boolean
+        default: false
       base_ref:
         description: Commit base para a comparação de métricas (vazio fora de PRs)
         type: string
@@ -16,8 +25,58 @@ permissions:
   contents: read
 
 jobs:
+  automation:
+    name: Preflight
+    timeout-minutes: 15
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+        if: inputs.desktop
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+        if: inputs.desktop
+      - run: node --test scripts/fetch-stockfish.test.mjs
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Lint GitHub Actions workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.9 -shellcheck= -pyflakes=
+      - name: Test desktop verification scripts
+        run: |
+          python scripts/test-headless-report.py
+          python scripts/test-training-check.py
+          python scripts/test_verify_appimage.py
+      - run: python -m unittest discover -s .github/scripts -p 'test_*.py'
+      - run: python .github/scripts/release_version.py --product rune
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v1-${{ runner.os }}-${{ runner.arch }}-1.4.4-automation-${{ hashFiles('.github/scripts/bun.lock') }}
+          restore-keys: bun-v1-${{ runner.os }}-${{ runner.arch }}-1.4.4-automation-
+      - run: bun install --frozen-lockfile && bun run test
+        working-directory: .github/scripts
+
   rune:
+    needs: automation
+    if: inputs.desktop
     name: Rune desktop
+    timeout-minutes: 60
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -36,30 +95,36 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
       - uses: actions/cache@v4
         with:
           path: binaries/stockfish-*
           key: rune-stockfish-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-stockfish.mjs') }}
-      - run: node --test scripts/fetch-stockfish.test.mjs
       - run: node scripts/fetch-stockfish.mjs
-      - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - run: cargo test --workspace --locked
-
       - name: Review with bundled Stockfish
         run: |
           export ENGINE_ROOM_STOCKFISH="$GITHUB_WORKSPACE/binaries/stockfish-$(rustc -vV | sed -n 's/^host: //p')"
           cargo test --locked -p engineroom-rune real_stockfish -- --ignored --test-threads=1
       - name: Headless and responsive checks
         run: |
-          ./scripts/check-headless.sh
-          ./scripts/check-responsive.sh
+          ./scripts/check-headless.sh --preflight-done
+          ./scripts/check-responsive.sh --already-built
+
+  installers:
+    needs: rune
+    if: inputs.installers
+    uses: ./.github/workflows/rune-installers.yml
+    with:
+      ref: ${{ inputs.ref }}
 
   perf:
+    needs: rune
     name: Performance metrics
     # Only pull_request events pass a base; push, manual dispatch and release
     # runs skip this job.
-    if: inputs.base_ref != ''
+    if: inputs.desktop && inputs.base_ref != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -127,35 +192,9 @@ jobs:
             ${{ runner.temp }}/perf.md
           if-no-files-found: ignore
 
-  automation:
-    name: Release automation
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.4.4'
-      - run: python -m unittest discover -s .github/scripts -p 'test_*.py'
-      - run: python .github/scripts/release_version.py --product rune
-      - name: Cache Bun packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-v1-${{ runner.os }}-${{ runner.arch }}-1.4.4-automation-${{ hashFiles('.github/scripts/bun.lock') }}
-          restore-keys: bun-v1-${{ runner.os }}-${{ runner.arch }}-1.4.4-automation-
-      - run: bun install --frozen-lockfile && bun run test
-        working-directory: .github/scripts
-
   nix:
+    if: inputs.nix
+    needs: automation
     name: Nix package
     runs-on: ubuntu-24.04
     timeout-minutes: 15

@@ -47,7 +47,9 @@ function resolveProduct(context = {}, env = process.env) {
 
 function validateAssets(assets, product = PRODUCTS.rune) {
   for (const extension of product.installers) {
-    if (!assets.some(asset => asset.name.endsWith(extension) && asset.size > 0 && asset.state === 'uploaded')) {
+    const matches = assets.filter(asset => asset.name.endsWith(extension));
+    if (matches.length > 1) throw new Error(`Instalador duplicado: ${extension}`);
+    if (!(matches[0]?.size > 0 && matches[0].state === 'uploaded')) {
       throw new Error(`Instalador ausente ou incompleto: ${extension}`);
     }
   }

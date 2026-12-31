@@ -7,7 +7,7 @@ on:
     branches: [develop]
   pull_request:
     branches: [main, develop]
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+    types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -41,64 +41,99 @@ concurrency:
 jobs:
   policy:
     name: PR policy
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
+      reuse: ${{ steps.scope.outputs.reuse }}
+      marker: ${{ steps.scope.outputs.marker }}
+      desktop: ${{ steps.scope.outputs.desktop }}
+      nix: ${{ steps.scope.outputs.nix }}
+      perf: ${{ steps.scope.outputs.perf }}
+      installers: ${{ steps.scope.outputs.installers }}
       checks_ref: ${{ steps.policy.outputs.checks_ref }}
-      perf_base: ${{ steps.scope.outputs.perf_base }}
-      duplicate: ${{ steps.policy.outputs.duplicate }}
+      base: ${{ steps.policy.outputs.base_ref }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/github-script@v7
         id: policy
         with:
           script: |
-            const automation = require('./.github/scripts/automation.cjs');
-            const ref = await automation.checkPullRequest({ github, context, core });
-            core.setOutput('checks_ref', ref);
-            core.setOutput('duplicate', await automation.isCompletedFallback({ github, context }));
-      - uses: actions/setup-python@v5
-        if: steps.policy.outputs.duplicate != 'true' && steps.policy.outputs.base_ref != ''
+            const automation = require('./.github/scripts/automation.cjs')
+            const ref = await automation.checkPullRequest({ github, context, core })
+            core.setOutput('checks_ref', ref)
+            core.setOutput('duplicate', await automation.isCompletedFallback({ github, context }))
+      - uses: actions/checkout@v4
+        if: steps.policy.outputs.duplicate != 'true' && steps.policy.outputs.checks_ref != github.sha
         with:
-          python-version: '3.12'
-      - name: Classify benchmark scope
+          ref: ${{ steps.policy.outputs.checks_ref }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/github-script@v7
         id: scope
-        if: steps.policy.outputs.duplicate != 'true'
         env:
-          BASE: ${{ steps.policy.outputs.base_ref }}
-          HEAD: ${{ steps.policy.outputs.checks_ref }}
-        run: |
-          if [ -n "$BASE" ]; then
-            # The fallback dispatch checks an integration SHA not necessarily
-            # fetched with the branch head. A missing ref is never a reason
-            # to skip the benchmark.
-            git fetch --no-tags origin "$HEAD" "$BASE" || true
-            python3 .github/scripts/ci_scope.py perf "$BASE" "$HEAD" >> "$GITHUB_OUTPUT"
-          fi
+          BASE: ${{ steps.policy.outputs.base_ref || github.event.before }}
+          REF: ${{ steps.policy.outputs.checks_ref }}
+          DUPLICATE: ${{ steps.policy.outputs.duplicate }}
+        with:
+          script: |
+            if (process.env.DUPLICATE === 'true') return core.setOutput('reuse', true)
+            const { execFileSync } = require('node:child_process')
+            const { BASE, REF } = process.env
+            const classify = mode => execFileSync('python3', [
+              '.github/scripts/ci_scope.py', mode, BASE, REF
+            ], { encoding: 'utf8' }).trim().split('=')[1]
+            const pr = context.payload.pull_request
+            const promotion = pr?.base.ref === 'main' && pr.head.ref === 'develop' &&
+              pr.head.repo?.full_name === pr.base.repo.full_name
+            const requested = pr?.labels.some(label => label.name === 'test-installers')
+            const installers = !!(requested || (pr && !pr.draft && (promotion || classify('installers') === 'true')))
+            const perf = !!(BASE && !pr?.draft && context.eventName !== 'push' && classify('perf'))
+            const desktop = installers || perf || !BASE || classify('desktop') !== 'false'
+            const nix = !BASE || promotion || classify('nix') !== 'false'
+            const plan = { desktop, nix, perf, installers }
+            for (const [job, enabled] of Object.entries(plan)) core.setOutput(job, enabled)
+            core.info(JSON.stringify(plan))
+            const { reuseChecks, validationMarker } = require('./.github/scripts/ci-reuse.cjs')
+            const reuse = await reuseChecks({ github, context, core }, plan)
+            core.setOutput('reuse', reuse)
+            const number = pr?.number || Number(context.payload.inputs?.pr_number)
+            const base = BASE
+            if (number && base && !reuse) {
+              const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim()
+              core.setOutput('marker', validationMarker(number, base, tree, plan))
+            }
   checks:
     needs: policy
-    if: needs.policy.outputs.duplicate != 'true'
+    if: needs.policy.outputs.reuse != 'true'
     uses: ./.github/workflows/checks.yml
     with:
       ref: ${{ needs.policy.outputs.checks_ref }}
-      base_ref: ${{ needs.policy.outputs.perf_base }}
+      desktop: ${{ needs.policy.outputs.desktop != 'false' }}
+      nix: ${{ needs.policy.outputs.nix != 'false' }}
+      installers: ${{ needs.policy.outputs.installers == 'true' }}
+      base_ref: ${{ needs.policy.outputs.perf == 'true' && needs.policy.outputs.base || '' }}
   required:
     name: CI passed
     if: always()
     needs: [policy, checks]
     runs-on: ubuntu-22.04
+    timeout-minutes: 5
     steps:
       - name: Require every check
         env:
           POLICY: ${{ needs.policy.result }}
           CHECKS: ${{ needs.checks.result }}
-          DUPLICATE: ${{ needs.policy.outputs.duplicate }}
+          REUSE: ${{ needs.policy.outputs.reuse }}
         run: |
           test "$POLICY" = success
-          if [ "$DUPLICATE" = true ]; then
+          if [ "$REUSE" = true ]; then
             test "$CHECKS" = skipped
           else
             test "$CHECKS" = success
           fi
+      - name: ${{ needs.policy.outputs.marker || 'Record PR validation' }}
+        if: needs.policy.outputs.marker != '' && needs.checks.result == 'success'
+        run: echo 'Validated integration tree'
