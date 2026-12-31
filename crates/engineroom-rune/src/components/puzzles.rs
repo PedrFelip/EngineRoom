@@ -9,7 +9,7 @@ use crate::{
     state::{FrameAnalysis, State},
 };
 use engineroom_backend::puzzles::{Level, Overview, Topics};
-use rune::{Anim, Color, Curve, Easing, El, TextStyle, Transition, col, el, row, text};
+use rune::{Anim, Color, Curve, Easing, El, TextStyle, Transition, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Select};
 use shakmaty::Role;
 
@@ -45,6 +45,103 @@ fn shortcut_button(key: &str, title: &str, shortcut: &str, primary: bool, k: &Ki
     )
 }
 
+/// Changes the screen and lands the focus with it: see [`land`].
+fn go(s: &mut State, tx: &mut Tx, open: impl FnOnce(&mut Training)) {
+    let from = s.puzzles.screen;
+    open(&mut s.puzzles);
+    land(s, tx, from);
+}
+
+/// Puts the focus on the screen that replaced `from`. The control that brought
+/// it is gone, and Rune would hand its focus to the sidebar's edge. The keyboard
+/// gets the way back, or the control it left from; the pointer gets nothing, so
+/// the page's shortcuts answer.
+pub(crate) fn land(s: &mut State, tx: &mut Tx, from: Screen) {
+    let t = &mut s.puzzles;
+    if t.screen == from || t.screen == Screen::Training {
+        // A round lands its own focus, on the board.
+        return;
+    }
+    if !tx.focus_visible() {
+        return tx.blur();
+    }
+    let key = match (t.screen, from) {
+        (Screen::Library | Screen::History, _) => "puzzle-home".into(),
+        (_, Screen::Library) => "puzzle-library".into(),
+        (_, Screen::History) => "puzzle-history".into(),
+        _ => match (t.mode, t.topic) {
+            (Mode::Daily, _) => "puzzle-daily".into(),
+            (Mode::Topic, Some(topic)) => format!("topic-{topic}"),
+            _ => "puzzle-adaptive".to_owned(),
+        },
+    };
+    t.focus = None;
+    tx.focus(key, true);
+}
+
+/// The promotion choice is over: the keyboard goes back to the board with it.
+pub(crate) fn promoted(s: &mut State, tx: &mut Tx) {
+    if tx.focus_visible() {
+        board::focus(s, tx);
+    }
+}
+
+/// Shows the moves of a finished puzzle again: played by the clock or, with
+/// reduced motion, one press at a time.
+pub(crate) fn replay(s: &mut State, tx: &mut Tx) {
+    s.puzzles.replay();
+    if s.preferences.reduced_motion {
+        s.puzzles.round.motion.hold();
+        if tx.focus_visible() {
+            tx.focus("replay-next", true);
+        }
+    }
+}
+
+/// The controls of a replay held at one move.
+fn replay_steps((at, count): (usize, usize), k: &Kit) -> El {
+    let last = at == count;
+    row()
+        .key("puzzle-replay-steps")
+        .role("group")
+        .label("Rever lances")
+        .center_y()
+        .flex_wrap()
+        .gap(8.)
+        .child(
+            ui::secondary_button("replay-previous", "Anterior", k)
+                .disabled(at == 1)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.puzzles.round.motion.step(false);
+                    // The first move disables this button.
+                    if tx.focus_visible() && s.puzzles.round.motion.held().is_some_and(|h| h.0 == 1)
+                    {
+                        tx.focus("replay-next", true);
+                    }
+                }),
+        )
+        .child(
+            ui::label(format!("Lance {at} de {count}"), 14., k.c.text_base)
+                .key("replay-position")
+                .role("status"),
+        )
+        .child(
+            ui::secondary_button("replay-next", if last { "Concluir" } else { "Próximo" }, k)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.puzzles.round.motion.step(true);
+                    if s.puzzles.round.motion.held().is_none() && tx.focus_visible() {
+                        tx.focus("puzzle-replay", true);
+                    }
+                }),
+        )
+}
+
+/// Reads the library and the progress again after a failure.
+fn retry_library(k: &Kit) -> El {
+    ui::secondary_button("puzzle-library-retry", "Tentar de novo", k)
+        .on_press(State::retry_puzzle_library)
+}
+
 /// The bar of a screen reached from the hub.
 fn inner_bar(title: &str, k: &Kit) -> El {
     let back = ui::action(
@@ -54,7 +151,7 @@ fn inner_bar(title: &str, k: &Kit) -> El {
             .control_size(ControlSize::Large),
         k,
     )
-    .on_press(|s: &mut State| s.puzzles.home());
+    .on_press(|s: &mut State, tx: &mut Tx| go(s, tx, Training::home));
     ui::bar(title, Some(back), k)
 }
 pub(super) fn progress_bar(label: &str, value: f32, color: Color, k: &Kit) -> El {
@@ -647,7 +744,7 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
         .child(
             ui::ghost_button("puzzle-history", "Tentativas", ControlSize::Large, k)
                 .disabled(t.loading_history())
-                .on_press(|s: &mut State| s.puzzles.show_history(0)),
+                .on_press(|s: &mut State, tx: &mut Tx| go(s, tx, |t| t.show_history(0))),
         )
         .child(
             ui::ghost_button(
@@ -660,17 +757,17 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
                 ControlSize::Large,
                 k,
             )
-            .on_press(|s: &mut State| s.puzzles.show_library()),
+            .on_press(|s: &mut State, tx: &mut Tx| go(s, tx, Training::show_library)),
         );
     let mut content = col().w_full().gap(ui::PANEL_GAP);
     let failed = t.unread();
     if failed {
         content = content.child(
-            ui::error_callout(
+            ui::failure(
                 &format!("Não foi possível carregar seus puzzles: {}", t.status),
+                Some(retry_library(k)),
                 k,
             )
-            .w_full()
             .key("puzzle-status"),
         );
     } else if !t.status.is_empty() {
@@ -730,6 +827,9 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
     )
 }
 
+/// Height of the line of actions under the compact board.
+const COMPACT_TOOLS: f32 = 40.;
+
 fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El {
     let t = &s.puzzles;
     let r = &t.round;
@@ -765,7 +865,9 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                         )
                         .child(
                             ui::secondary_button("puzzle-error-library", "Abrir biblioteca", k)
-                                .on_press(|s: &mut State| s.puzzles.show_library()),
+                                .on_press(|s: &mut State, tx: &mut Tx| {
+                                    go(s, tx, Training::show_library)
+                                }),
                         ),
                 ),
                 k,
@@ -809,6 +911,15 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             k,
         );
         let mut panel = col().gap(14.);
+        // Compact: what acts on the board stays right under it, in view.
+        let mut tools = row()
+            .key("puzzle-tools")
+            .w_full()
+            .min_h(COMPACT_TOOLS)
+            .center_y()
+            .justify_center()
+            .flex_wrap()
+            .gap(8.);
         if stacked {
             let mut top = row()
                 .h(38.)
@@ -933,6 +1044,7 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                 panel = panel.child(notice)
             }
         }
+        let mut over = None;
         if let Some(index) = r.promotion {
             let mut buttons = row().gap(6.).flex_wrap();
             for (i, (role, name)) in [
@@ -945,8 +1057,12 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             .enumerate()
             {
                 buttons = buttons.child(
-                    shortcut_button(name, name, &(i + 1).to_string(), false, k)
-                        .on_press(move |s: &mut State| s.puzzles.click(index, Some(role))),
+                    shortcut_button(name, name, &(i + 1).to_string(), false, k).on_press(
+                        move |s: &mut State, tx: &mut Tx| {
+                            s.puzzles.click(index, Some(role));
+                            promoted(s, tx);
+                        },
+                    ),
                 );
             }
             let choice = col()
@@ -960,13 +1076,14 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                             ui::escape_button("Cancelar").control_size(ControlSize::ExtraLarge),
                             k,
                         )
-                        .on_press(|s: &mut State| {
+                        .on_press(|s: &mut State, tx: &mut Tx| {
                             s.puzzles.key(&rune::Key::Escape, false);
+                            promoted(s, tx);
                         }),
                     ),
                 );
             if stacked {
-                content = content.child(choice)
+                over = Some(choice)
             } else {
                 panel = panel.child(choice);
             }
@@ -985,23 +1102,25 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             if !stacked {
                 panel = panel.child(next_button(s, k));
             }
-            if t.mode == Mode::Daily {
-                panel = panel.child(
-                    ui::secondary_button("puzzle-again", "Tentar de novo sem pontuar", k)
-                        .on_press(|s: &mut State| s.puzzles.retry_daily()),
-                );
-            }
-            if !s.preferences.reduced_motion {
-                panel = panel.child(
-                    shortcut_button(
-                        "puzzle-replay",
-                        "Rever lances",
-                        crate::shortcuts::REPLAY,
-                        false,
-                        k,
-                    )
-                    .on_press(|s: &mut State| s.puzzles.replay()),
-                );
+            let again = (t.mode == Mode::Daily).then(|| {
+                ui::secondary_button("puzzle-again", "Tentar de novo sem pontuar", k)
+                    .on_press(|s: &mut State| s.puzzles.retry_daily())
+            });
+            let replay = match r.motion.held() {
+                Some(held) => replay_steps(held, k),
+                None => shortcut_button(
+                    "puzzle-replay",
+                    "Rever lances",
+                    crate::shortcuts::REPLAY,
+                    false,
+                    k,
+                )
+                .on_press(replay),
+            };
+            if stacked {
+                tools = tools.children(again).child(replay);
+            } else {
+                panel = panel.children(again).child(replay);
             }
         } else {
             let hint = shortcut_button(
@@ -1013,24 +1132,28 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             )
             .disabled(r.hint >= 2 || r.promotion.is_some())
             .on_press(|s: &mut State| s.puzzles.press_help());
-            panel = panel.child(
-                row()
-                    .key("puzzle-help")
-                    .gap(8.)
-                    .flex_wrap()
-                    .child(hint)
-                    .child(
-                        shortcut_button(
-                            "puzzle-reveal",
-                            "Ver solução",
-                            crate::shortcuts::SOLUTION,
-                            false,
-                            k,
-                        )
-                        .disabled(r.promotion.is_some())
-                        .on_press(|s: &mut State| s.puzzles.press_reveal()),
-                    ),
-            );
+            let reveal = shortcut_button(
+                "puzzle-reveal",
+                "Ver solução",
+                crate::shortcuts::SOLUTION,
+                false,
+                k,
+            )
+            .disabled(r.promotion.is_some())
+            .on_press(|s: &mut State| s.puzzles.press_reveal());
+            if stacked {
+                // The hint is already over the board, beside the clock.
+                tools = tools.child(reveal);
+            } else {
+                panel = panel.child(
+                    row()
+                        .key("puzzle-help")
+                        .gap(8.)
+                        .flex_wrap()
+                        .child(hint)
+                        .child(reveal),
+                );
+            }
             if !r.failed {
                 let warning = ui::label(
                     if t.mode == Mode::Topic {
@@ -1050,33 +1173,38 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                 }
             }
         }
-        panel = panel.child(
-            shortcut_button(
-                "puzzle-flip",
-                "Virar tabuleiro",
-                crate::shortcuts::FLIP,
-                false,
-                k,
-            )
-            .on_press(|s: &mut State| s.puzzles.round.flipped = !s.puzzles.round.flipped),
-        );
-        if t.mode != Mode::Daily {
-            panel = panel.child(
-                row()
-                    .key("auto-row")
-                    .center_y()
-                    .gap(8.)
-                    .child(ui::label("Avançar ao acertar", 14., k.c.text_base))
-                    .child(ui::label(crate::shortcuts::AUTO, 14., k.c.text_muted).a11y_hidden())
-                    .child(el().grow(1.))
-                    .child(ui::switch(
-                        "puzzle-auto",
-                        "Avançar ao acertar",
-                        t.auto_next,
-                        |s: &mut State| s.puzzles.toggle_auto(),
-                        k,
-                    )),
-            );
+        let flip = shortcut_button(
+            "puzzle-flip",
+            if stacked { "Virar" } else { "Virar tabuleiro" },
+            crate::shortcuts::FLIP,
+            false,
+            k,
+        )
+        .label("Virar tabuleiro")
+        .on_press(|s: &mut State| s.puzzles.round.flipped = !s.puzzles.round.flipped);
+        let auto = (t.mode != Mode::Daily).then(|| {
+            row()
+                .key("auto-row")
+                .center_y()
+                .gap(8.)
+                .child(ui::label("Avançar ao acertar", 14., k.c.text_base))
+                .child(ui::label(crate::shortcuts::AUTO, 14., k.c.text_muted).a11y_hidden())
+                .children((!stacked).then(|| el().grow(1.)))
+                .child(ui::switch(
+                    "puzzle-auto",
+                    "Avançar ao acertar",
+                    t.auto_next,
+                    |s: &mut State| s.puzzles.toggle_auto(),
+                    k,
+                ))
+        });
+        if stacked {
+            // Reading the moves again takes the switch's room.
+            tools = tools
+                .child(flip)
+                .children(auto.filter(|_| r.motion.held().is_none()));
+        } else {
+            panel = panel.child(flip).children(auto);
         }
         if stacked {
             content = content.child(said.key("puzzle-said"));
@@ -1120,21 +1248,50 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             )
             .child(level(t, k))
             .child(goal(t, k));
-        // Stacked, the board ends above the page's lower edge.
+        // Stacked, the board and its actions end above the page's lower edge.
         let above = if stacked {
-            174. + layout.padding()
+            174. + 8. + COMPACT_TOOLS + layout.padding()
         } else {
             140.
         };
+        let least = if stacked { 240. } else { 300. };
         let size = (if stacked { width } else { width - 308. })
-            .min((layout.height - above).max(300.))
+            .min((layout.height - above).max(least))
             .max(96.);
         let size = (size / 8.).floor() * 8.;
         let body = if stacked { col().items_center() } else { row() };
         content = content.child(
             body.key("puzzle-workspace")
                 .gap(16.)
-                .child(board::view(s, k, size, frame))
+                .child(if stacked {
+                    col()
+                        .w_full()
+                        .items_center()
+                        .gap(8.)
+                        .child(
+                            el().size(size, size)
+                                .child(board::view(s, k, size, frame))
+                                .children(over.map(|choice| {
+                                    // Over the board, so that asking moves nothing,
+                                    // and away from the square being reached.
+                                    let top = r.promotion.is_some_and(|to| (to < 8) != r.flipped);
+                                    let edge = Some(8.);
+                                    ui::group(choice, k)
+                                        .key("puzzle-promotion-over")
+                                        .w(size - 16.)
+                                        .border(1., k.c.border_base)
+                                        .pin(
+                                            edge,
+                                            edge.filter(|_| !top),
+                                            edge,
+                                            edge.filter(|_| top),
+                                        )
+                                })),
+                        )
+                        .child(tools)
+                } else {
+                    board::view(s, k, size, frame)
+                })
                 .child(
                     col()
                         .grow(1.)
@@ -1152,8 +1309,15 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                 "A biblioteca de puzzles não está disponível.".into()
             }))
             .child(
-                ui::secondary_button("puzzle-library", "Abrir biblioteca", k)
-                    .on_press(|s: &mut State| s.puzzles.show_library()),
+                row()
+                    .gap(8.)
+                    .flex_wrap()
+                    .children(t.unread().then(|| retry_library(k)))
+                    .child(
+                        ui::secondary_button("puzzle-library", "Abrir biblioteca", k).on_press(
+                            |s: &mut State, tx: &mut Tx| go(s, tx, Training::show_library),
+                        ),
+                    ),
             );
     }
     if !t.status.is_empty() {
@@ -1171,7 +1335,10 @@ fn library(s: &State, k: &Kit, layout: Layout) -> El {
     let mut library = col()
         .gap(12.)
         .child(ui::label("Biblioteca do Lichess", 18., k.c.text_base));
-    let description = if t.total == 0 {
+    let failed = t.unread();
+    let description = if t.total == 0 && failed {
+        "A biblioteca de puzzles não está disponível.".into()
+    } else if t.total == 0 {
         "Preparando a seleção inicial…".into()
     } else if t.starter {
         "100 mil puzzles offline · Atualização automática em segundo plano.".into()
@@ -1179,7 +1346,9 @@ fn library(s: &State, k: &Kit, layout: Layout) -> El {
         format!("{} puzzles disponíveis offline · CC0", t.total)
     };
     library = library.child(muted(description));
-    if !t.status.is_empty() {
+    if failed {
+        library = library.child(ui::failure(&t.status, Some(retry_library(k)), k));
+    } else if !t.status.is_empty() {
         library = library.child(muted(t.status.clone()))
     }
     let actions = if t.importing() {
@@ -1413,7 +1582,7 @@ mod tests {
     use crate::state::Page;
 
     fn hub(reduced: bool) -> rune::Runtime<State> {
-        let mut rt = rune::App::new(crate::spec()).headless_runtime(
+        let mut rt = crate::app().headless_runtime(
             (1220.0, 900.0),
             rune::Env {
                 system_dark: true,
@@ -1462,6 +1631,333 @@ mod tests {
             let playing = top(size, false, false);
             assert_eq!(top(size, true, false), playing, "a plain result");
             assert_eq!(top(size, true, true), playing, "a level or a finished goal");
+        }
+    }
+
+    #[test]
+    fn an_unread_library_offers_another_try_on_every_screen() {
+        for screen in [Screen::Home, Screen::Library, Screen::Training] {
+            let mut rt = hub(false);
+            rt.state.puzzles = Training::default();
+            rt.state.puzzles.status = "Arquivo ilegível.".into();
+            rt.state.puzzles.screen = screen;
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.puzzles.unread());
+            assert!(rt.find("puzzle-library-retry").is_some());
+            rt.state.puzzles.status.clear();
+            rt.invalidate();
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(rt.find("puzzle-library-retry").is_none());
+        }
+    }
+
+    fn settle(rt: &mut rune::Runtime<State>) {
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn press(rt: &mut rune::Runtime<State>, key: rune::Key) {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        settle(rt);
+    }
+
+    fn focused(rt: &rune::Runtime<State>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.key)
+    }
+
+    /// Walks the window with Tab, as a keyboard user reaches a control.
+    fn tab_to(rt: &mut rune::Runtime<State>, key: &str) {
+        for _ in 0..100 {
+            press(rt, rune::Key::Tab);
+            if focused(rt).as_deref() == Some(key) {
+                return;
+            }
+        }
+        panic!("Tab never reaches {key}");
+    }
+
+    #[test]
+    fn enter_presses_the_focused_control_before_the_page_shortcut() {
+        let mut rt = hub(false);
+        press(&mut rt, rune::Key::Enter);
+        assert!(rt.state.puzzles.training(), "nothing focused: it trains");
+
+        for (key, screen) in [
+            ("puzzle-library", Screen::Library),
+            ("puzzle-history", Screen::History),
+        ] {
+            let mut rt = hub(false);
+            tab_to(&mut rt, key);
+            press(&mut rt, rune::Key::Enter);
+            assert_eq!(rt.state.puzzles.screen, screen);
+        }
+        let mut rt = hub(false);
+        tab_to(&mut rt, "puzzle-records");
+        press(&mut rt, rune::Key::Enter);
+        assert!(rt.state.puzzles.records_open && !rt.state.puzzles.training());
+        tab_to(&mut rt, "close-session-1");
+        press(&mut rt, rune::Key::Enter);
+        assert!(rt.state.workspace.reviews.is_empty());
+        assert!(!rt.state.puzzles.training());
+
+        let mut rt = hub(false);
+        rt.state.puzzles = Training::fixture_celebrating();
+        rt.invalidate();
+        settle(&mut rt);
+        tab_to(&mut rt, "puzzle-flip");
+        let flipped = rt.state.puzzles.round.flipped;
+        press(&mut rt, rune::Key::Enter);
+        assert_ne!(rt.state.puzzles.round.flipped, flipped);
+        assert!(rt.state.puzzles.round.done(), "the puzzle stays");
+        // A square of a finished board has nothing to press.
+        let (x, y) = rt.find("square-e4").expect("square");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert_eq!(focused(&rt).as_deref(), Some("square-e4"));
+        press(&mut rt, rune::Key::Enter);
+        assert!(!rt.state.puzzles.round.done(), "it brings the next one");
+        assert!(rt.state.puzzles.training());
+    }
+
+    #[test]
+    fn the_keyboard_lands_on_the_new_screen_and_returns_where_it_left() {
+        let space = || rune::Key::Text(" ".into());
+        for key in ["puzzle-library", "puzzle-history"] {
+            for back in [space(), rune::Key::Escape] {
+                let mut rt = hub(false);
+                tab_to(&mut rt, key);
+                press(&mut rt, space());
+                assert_eq!(focused(&rt).as_deref(), Some("puzzle-home"));
+                press(&mut rt, back);
+                assert_eq!(rt.state.puzzles.screen, Screen::Home);
+                assert_eq!(focused(&rt).as_deref(), Some(key));
+            }
+            // The pointer leaves the page's shortcuts free instead.
+            let mut rt = hub(false);
+            let (x, y) = rt.find(key).expect("button");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(&mut rt);
+            assert_eq!(focused(&rt), None);
+            press(&mut rt, rune::Key::Escape);
+            press(&mut rt, rune::Key::Enter);
+            assert!(rt.state.puzzles.training());
+        }
+    }
+
+    /// Walks the board with the arrows from the focused square to `to`.
+    fn arrow_to(rt: &mut rune::Runtime<State>, to: &str) {
+        let place = |name: &str| {
+            let name = name.trim_start_matches("square-").as_bytes();
+            (i32::from(name[0]), i32::from(name[1]))
+        };
+        // Black plays the fixture, so the h file is on the left.
+        assert!(rt.state.flipped());
+        for _ in 0..14 {
+            let at = focused(rt).expect("a focused square");
+            let ((file, rank), (to_file, to_rank)) = (place(&at), place(to));
+            press(
+                rt,
+                match (to_file - file, to_rank - rank) {
+                    (0, 0) => return,
+                    (1.., _) => rune::Key::Left,
+                    (..0, _) => rune::Key::Right,
+                    (_, 1..) => rune::Key::Down,
+                    _ => rune::Key::Up,
+                },
+            );
+        }
+        panic!("the arrows never reach {to}");
+    }
+
+    #[test]
+    fn a_puzzle_is_solved_with_the_keyboard_alone() {
+        let mut rt = hub(false);
+        tab_to(&mut rt, "topic-fork");
+        press(&mut rt, rune::Key::Enter);
+        assert_eq!(focused(&rt).as_deref(), Some("square-e4"));
+        // One Tab leaves the board, and coming back finds the same square.
+        arrow_to(&mut rt, "square-d5");
+        press(&mut rt, rune::Key::Tab);
+        assert!(!focused(&rt).expect("control").starts_with("square-"));
+        tab_to(&mut rt, "square-d5");
+        for (square, key) in [
+            ("square-f8", rune::Key::Enter),
+            ("square-d8", rune::Key::Text(" ".into())),
+            ("square-f6", rune::Key::Enter),
+            ("square-d8", rune::Key::Enter),
+        ] {
+            arrow_to(&mut rt, square);
+            press(&mut rt, key);
+        }
+        assert!(rt.state.puzzles.round.done());
+        assert_eq!(rt.state.puzzles.wins, 1);
+        assert_eq!(focused(&rt).as_deref(), Some("puzzle-next"));
+        press(&mut rt, rune::Key::Enter);
+        assert!(!rt.state.puzzles.round.done());
+        assert_eq!(focused(&rt).as_deref(), Some("square-d8"));
+        // The page's letters still work from a square.
+        press(&mut rt, rune::Key::Text("h".into()));
+        assert_eq!(rt.state.puzzles.round.hint, 1);
+    }
+
+    #[test]
+    fn compact_actions_and_the_result_stay_in_view_with_the_board() {
+        for size in [(720.0, 560.0), (900.0, 700.0)] {
+            for daily in [false, true] {
+                let mut rt = hub(false);
+                rt.set_viewport(size, 1.0);
+                rt.state.puzzles = Training::fixture();
+                if daily {
+                    rt.state.puzzles.open_daily();
+                } else {
+                    rt.state.puzzles.open_adaptive();
+                }
+                rt.invalidate();
+                settle(&mut rt);
+                let visible = |rt: &rune::Runtime<State>, keys: &[&str]| {
+                    for key in keys {
+                        let ([x, y, w, h], _) =
+                            rt.presented(key).unwrap_or_else(|| panic!("missing {key}"));
+                        assert!(
+                            y >= 0. && y + h <= size.1 && x >= 0. && x + w <= size.0,
+                            "{key} at {x},{y} {w}x{h} in {size:?}"
+                        );
+                    }
+                };
+                visible(
+                    &rt,
+                    &["chessboard", "compact-hint", "puzzle-reveal", "puzzle-flip"],
+                );
+                if !daily {
+                    visible(&rt, &["puzzle-auto"]);
+                }
+                let (x, y) = rt.find("puzzle-reveal").expect("reveal");
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                settle(&mut rt);
+                visible(
+                    &rt,
+                    &[
+                        "chessboard",
+                        "puzzle-feedback",
+                        "puzzle-next",
+                        "puzzle-replay",
+                    ],
+                );
+                if daily {
+                    visible(&rt, &["puzzle-again"]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_promotion_is_asked_without_moving_the_compact_board() {
+        for size in [(720.0, 560.0), (1220.0, 900.0)] {
+            let mut rt = hub(false);
+            rt.set_viewport(size, 1.0);
+            crate::fixtures::promotion_puzzle(&mut rt.state);
+            assert!(!rt.state.puzzles.round.plays_black());
+            rt.invalidate();
+            settle(&mut rt);
+            let board = |rt: &rune::Runtime<State>| rt.presented("chessboard").expect("board").0;
+            let before = board(&rt);
+            tab_to(&mut rt, "square-e4");
+            for key in [
+                rune::Key::Up,
+                rune::Key::Up,
+                rune::Key::Up,
+                rune::Key::Enter,
+                rune::Key::Up,
+                rune::Key::Enter,
+            ] {
+                press(&mut rt, key);
+            }
+            assert!(rt.state.puzzles.round.promotion.is_some());
+            assert_eq!(board(&rt), before);
+            for key in ["Dama", "Torre", "Bispo", "Cavalo", "promotion-cancel"] {
+                let ([x, y, w, h], _) = rt.presented(key).expect("choice");
+                assert!(x + w <= size.0 && y + h <= size.1, "{key} in {size:?}");
+                if size.0 < 800. {
+                    let [left, top, side, _] = before;
+                    assert!(x >= left && x + w <= left + side);
+                    assert!(y >= top && y + h <= top + side);
+                }
+            }
+            let ([_, bottom, _, side], _) = rt.presented("square-e8").expect("target");
+            if size.0 < 800. {
+                let ([x, top, w, _], _) = rt.presented("puzzle-promotion-over").expect("choices");
+                assert!(x >= before[0] && x + w <= before[0] + before[2]);
+                assert!(top >= bottom + side, "the target stays in sight");
+            }
+            // The keyboard chooses there, and Escape returns to the board.
+            assert_eq!(focused(&rt).as_deref(), Some("Dama"));
+            press(&mut rt, rune::Key::Escape);
+            assert!(rt.state.puzzles.round.promotion.is_none());
+            assert_eq!(focused(&rt).as_deref(), Some("square-e8"));
+            press(&mut rt, rune::Key::Down);
+            press(&mut rt, rune::Key::Enter);
+            press(&mut rt, rune::Key::Up);
+            press(&mut rt, rune::Key::Enter);
+            press(&mut rt, rune::Key::Enter);
+            assert!(rt.state.puzzles.round.done());
+            assert_eq!(focused(&rt).as_deref(), Some("puzzle-next"));
+        }
+    }
+
+    #[test]
+    fn reduced_motion_replays_one_move_at_a_time() {
+        for size in [(720.0, 560.0), (1220.0, 900.0)] {
+            let mut rt = hub(true);
+            rt.set_viewport(size, 1.0);
+            rt.state.puzzles = Training::fixture();
+            rt.state.puzzles.open_adaptive();
+            rt.state.puzzles.reveal();
+            rt.invalidate();
+            settle(&mut rt);
+            let end = rt.state.puzzles.round.current.as_ref().unwrap();
+            let end = end.position.clone();
+            tab_to(&mut rt, "puzzle-replay");
+            press(&mut rt, rune::Key::Enter);
+            let held = |rt: &rune::Runtime<State>| rt.state.puzzles.round.motion.held();
+            assert_eq!(held(&rt), Some((1, 3)));
+            assert_eq!(focused(&rt).as_deref(), Some("replay-next"));
+            // The board shows the held move: the rook stands on d8.
+            assert!(rt.presented("moving-3").is_some());
+            assert_ne!(rt.state.puzzles.round.motion.frame().unwrap().position, end);
+            let ([_, y, _, h], _) = rt.presented("replay-next").expect("next");
+            assert!(y + h <= size.1, "in view at {size:?}");
+            let ([_, y, _, h], _) = rt.presented("puzzle-flip").expect("flip");
+            assert!(y + h <= size.1, "one line of actions at {size:?}");
+            press(&mut rt, rune::Key::Enter);
+            assert_eq!(held(&rt), Some((2, 3)));
+            tab_to(&mut rt, "replay-previous");
+            press(&mut rt, rune::Key::Enter);
+            assert_eq!(held(&rt), Some((1, 3)));
+            assert_eq!(focused(&rt).as_deref(), Some("replay-next"));
+            for _ in 0..2 {
+                press(&mut rt, rune::Key::Enter);
+            }
+            assert_eq!(rt.state.puzzles.round.motion.frame().unwrap().position, end);
+            press(&mut rt, rune::Key::Enter);
+            assert_eq!(held(&rt), None);
+            assert_eq!(focused(&rt).as_deref(), Some("puzzle-replay"));
+            press(&mut rt, rune::Key::Text("r".into()));
+            assert_eq!(held(&rt), Some((1, 3)), "R starts it too");
+            press(&mut rt, rune::Key::Text("n".into()));
+            assert!(held(&rt).is_none() && !rt.state.puzzles.round.done());
         }
     }
 

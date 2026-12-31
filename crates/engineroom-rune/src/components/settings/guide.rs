@@ -21,7 +21,7 @@ pub(super) fn shortcuts(s: &State, k: &Kit) -> El {
             &[
                 (
                     "Buscar",
-                    "Encontra sessões, revisões salvas e ações.",
+                    "Encontra sessões, revisões do histórico e ações.",
                     search_keys,
                 ),
                 (
@@ -167,17 +167,15 @@ pub(super) fn shortcuts(s: &State, k: &Kit) -> El {
     )
     .build(&ui::field_kit(k))
     .key("shortcut-search");
-    let query = s.shortcut_filter.text.trim().to_lowercase();
+    let mut query =
+        engineroom_backend::text_search::TextSearch::new(&s.shortcut_filter.text.replace('+', " "));
     let mut content = col().w_full().gap(16.).child(search);
     let mut found = false;
     for &(name, rows) in groups {
         let mut matches = rows
             .iter()
             .filter(|&&(title, description, keys)| {
-                query.is_empty()
-                    || [name, title, description, &keys.join(" + ")]
-                        .iter()
-                        .any(|part| part.to_lowercase().contains(&query))
+                query.matches(&[name, title, description]) || query.matches(keys)
             })
             .peekable();
         if matches.peek().is_some() {
@@ -200,4 +198,34 @@ pub(super) fn shortcuts(s: &State, k: &Kit) -> El {
         );
     }
     content
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shortcut_search_accepts_key_combinations_and_plain_letters() {
+        let mut rt = crate::app().headless_runtime(
+            (1100., 800.),
+            rune::Env {
+                system_dark: true,
+                scale: 1.,
+            },
+        );
+        rt.state = State::fixture();
+        rt.state.show_settings(SettingsSection::Shortcuts);
+        for query in [
+            "shift f10",
+            "proximo",
+            "solucao",
+            "historico",
+            "Ctrl+Alt+B",
+            "Ctrl Alt B",
+        ] {
+            rt.state.shortcut_filter.replace_text(query);
+            rt.invalidate();
+            rt.frame(0.);
+            assert!(rt.presented("shortcut-empty").is_none(), "{query}");
+        }
+    }
 }

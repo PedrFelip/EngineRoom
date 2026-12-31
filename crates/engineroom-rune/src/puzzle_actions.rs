@@ -28,6 +28,9 @@ impl State {
             .as_ref()
             .is_some_and(|error| self.puzzles.unavailable(error))
     }
+    pub fn retry_puzzle_library(&mut self) {
+        self.puzzles.retry_library();
+    }
     /// Applies one puzzle result. Returns whether it is on screen.
     pub(super) fn apply_puzzle_event(&mut self, event: PuzzleEvent) -> bool {
         self.puzzles.apply(event);
@@ -64,6 +67,43 @@ mod tests {
     }
     fn ready(t: &Training) -> bool {
         !t.busy() && !t.waiting() && t.overview.is_some() && t.round.current.is_some()
+    }
+
+    #[test]
+    fn a_repaired_library_can_be_loaded_without_restarting() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("puzzle-progress.sqlite3");
+        std::fs::write(&db, b"invalid database").unwrap();
+        let mut state = session(dir.path());
+        wait(&mut state, "failed load", Training::unread);
+        assert!(state.puzzles.status.contains("biblioteca"));
+        std::fs::remove_file(db).unwrap();
+        state.retry_puzzle_library();
+        assert!(!state.puzzles.unread());
+        wait(&mut state, "retry", ready);
+        assert!(state.puzzles.status.is_empty());
+    }
+
+    #[test]
+    fn automatic_update_preserves_a_failed_goal_read_until_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("puzzle-progress.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE goal(id INTEGER PRIMARY KEY, solves INTEGER NOT NULL);
+            INSERT INTO goal VALUES(1, 'corrompido');",
+        )
+        .unwrap();
+        let mut state = session(dir.path());
+        wait(&mut state, "failed goal", Training::unread);
+        assert!(state.connect_puzzles());
+        wait(&mut state, "automatic update", |t| !t.importing());
+        assert!(state.puzzles.unread());
+        assert!(state.puzzles.status.contains("progresso"));
+        assert!(state.puzzles.total > 0);
+        db.execute("DELETE FROM goal", []).unwrap();
+        state.retry_puzzle_library();
+        wait(&mut state, "repaired goal", ready);
+        assert!(state.puzzles.status.is_empty());
     }
 
     #[test]

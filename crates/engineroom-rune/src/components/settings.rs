@@ -8,7 +8,7 @@ use crate::{
     state::{SettingsSection, State},
 };
 use rune::{Anim, Curve, Easing, El, Transition, col, row};
-use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, Kit, SegmentedControl};
+use rune_kit::{Button, ButtonVariant, ControlSize, Keybind, Kit};
 
 mod controls;
 mod data;
@@ -35,12 +35,18 @@ pub fn dialog(s: &State, k: &Kit, size: [f32; 2], layers: &mut Vec<El>) {
         engineroom_ui::RADIUS_SURFACE
     };
     let mut popups = Vec::new();
-    let panel = view(s, k, Layout::new([width, height]), &mut popups)
-        .size(width, height)
-        .fill(k.c.page)
-        .radius(radius)
-        .clip_rounded(radius)
-        .border(1., k.c.border_base);
+    let panel = view(
+        s,
+        k,
+        Layout::new([width, height]),
+        size[0] >= 896.,
+        &mut popups,
+    )
+    .size(width, height)
+    .fill(k.c.page)
+    .radius(radius)
+    .clip_rounded(radius)
+    .border(1., k.c.border_base);
     rune_kit::headless::Dialog::new("settings")
         .open(true)
         .modal(true)
@@ -57,6 +63,9 @@ pub fn dialog(s: &State, k: &Kit, size: [f32; 2], layers: &mut Vec<El>) {
         .on_close(|s: &mut State| {
             if s.storage.confirm_clear_history {
                 s.cancel_clear_history();
+            } else if s.section == SettingsSection::Shortcuts && !s.shortcut_filter.text.is_empty()
+            {
+                s.shortcut_filter.replace_text("");
             } else {
                 s.navigate(s.previous_page);
             }
@@ -65,7 +74,7 @@ pub fn dialog(s: &State, k: &Kit, size: [f32; 2], layers: &mut Vec<El>) {
     layers.extend(popups);
 }
 
-fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
+fn view(s: &State, k: &Kit, layout: Layout, wide: bool, layers: &mut Vec<El>) -> El {
     let sections = [
         (SettingsSection::Preferences, "Preferências"),
         (SettingsSection::Analysis, "Análise"),
@@ -77,29 +86,38 @@ fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
         .iter()
         .position(|(section, _)| *section == s.section)
         .unwrap_or(0);
-    let wide = layout.width >= 800.;
     let choose = |s: &mut State, section| {
         s.review.select_open = false;
         s.cancel_clear_history();
         s.show_settings(section);
     };
-    let nav = if wide {
-        let spots = [
-            Spot::Preferences,
-            Spot::Analysis,
-            Spot::Shortcuts,
-            Spot::Data,
-            Spot::About,
-        ];
-        let mut list = col()
-            .w(208.)
-            .h_full()
-            .padding(12.)
-            .gap(4.)
-            .fill(k.c.bg_base)
-            .key("settings-tabs")
-            .child(ui::label("EngineRoom", 14., k.c.text_base).px(10.).py(12.));
-        for (i, (section, title)) in sections.into_iter().enumerate() {
+    let spots = [
+        Spot::Preferences,
+        Spot::Analysis,
+        Spot::Shortcuts,
+        Spot::Data,
+        Spot::About,
+    ];
+    // Keep the same focus group and item keys as the tabs change orientation.
+    let mut nav = if wide {
+        col().w(208.).h_full().padding(12.).fill(k.c.bg_base).child(
+            ui::label("EngineRoom", 14., k.c.text_base)
+                .key("settings-brand")
+                .px(10.)
+                .py(12.),
+        )
+    } else {
+        row()
+            .w_full()
+            .px(((layout.width - 680.) / 2.).max(16.))
+            .py(8.)
+    }
+    .gap(4.)
+    .key("settings-tabs")
+    .label("Seção de configurações")
+    .focus_group();
+    for (i, (section, title)) in sections.into_iter().enumerate() {
+        let item = if wide {
             let item = rune_kit::shell::SidebarRow::new(title)
                 .avatar(icon_motion::nav(
                     s,
@@ -110,14 +128,40 @@ fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
                 ))
                 .selected(i == selected)
                 .height(36.)
-                .on_select(move |s: &mut State, _| choose(s, section))
+                .on_select(move |s: &mut State, tx| {
+                    choose(s, section);
+                    tx.focus(format!("settings-tabs/segment{i}"), true);
+                })
+                .build(k);
+            icon_motion::feedback(s, item, spots[i])
+        } else {
+            Button::new(title)
+                .variant(if i == selected {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .control_size(ControlSize::Large)
                 .build(k)
-                .key(format!("settings-tabs/segment{i}"))
+                .grow(1.)
+                .a11y_selected(i == selected)
+                .on_press(move |s: &mut State| choose(s, section))
+        };
+        let item = if i == selected {
+            item.autofocus()
+        } else {
+            item
+        };
+        nav = nav.child(
+            item.key(format!("settings-tabs/segment{i}"))
+                .focus_selected(i == selected)
                 .on_key(
                     move |s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx| {
                         let next = match key.key {
-                            rune::Key::Up => (i + sections.len() - 1) % sections.len(),
-                            rune::Key::Down => (i + 1) % sections.len(),
+                            rune::Key::Up | rune::Key::Left => {
+                                (i + sections.len() - 1) % sections.len()
+                            }
+                            rune::Key::Down | rune::Key::Right => (i + 1) % sections.len(),
                             rune::Key::Home => 0,
                             rune::Key::End => sections.len() - 1,
                             _ => return false,
@@ -128,21 +172,9 @@ fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
                         }
                         true
                     },
-                );
-            list = list.child(icon_motion::feedback(s, item, spots[i]));
-        }
-        list
-    } else {
-        let mut kit = ui::segmented_kit(k);
-        kit.segments_fit_labels = true;
-        let tabs = SegmentedControl::new(&sections.map(|(_, title)| title), Some(selected))
-            .label("Seção de configurações")
-            .width(Some((layout.width - 32.).min(680.)))
-            .on_pick(move |s: &mut State, index, _| choose(s, sections[index].0))
-            .build(&kit)
-            .key("settings-tabs");
-        col().w_full().items_center().py(8.).child(tabs)
-    };
+                ),
+        );
+    }
     let content = match s.section {
         SettingsSection::Preferences => preferences(s, k).key("settings-preferences"),
         SettingsSection::Analysis => analysis(s, k, layers).key("settings-analysis"),
@@ -211,5 +243,79 @@ fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
             .child(header)
             .child(nav)
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Key, KeyEvent, Runtime};
+
+    fn dialog_at(section: SettingsSection) -> Runtime<State> {
+        let mut rt = crate::app().headless_runtime(
+            (1220., 900.),
+            rune::Env {
+                system_dark: true,
+                scale: 1.,
+            },
+        );
+        rt.state = State::fixture();
+        rt.state.show_settings(section);
+        rt.invalidate();
+        rt.frame(0.);
+        rt
+    }
+
+    fn press(rt: &mut Runtime<State>, key: Key) {
+        let event = KeyEvent {
+            key,
+            mods: Default::default(),
+        };
+        rt.key(event.clone());
+        rt.key_up(event);
+        rt.frame(0.);
+    }
+
+    #[test]
+    fn escape_clears_shortcut_search_before_closing() {
+        let mut rt = dialog_at(SettingsSection::Shortcuts);
+        rt.state.shortcut_filter.replace_text("virar");
+        rt.update(|_, tx| tx.focus("shortcut-search", true));
+        rt.frame(0.);
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.page, crate::Page::Settings);
+        assert!(rt.state.shortcut_filter.text.is_empty());
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.page, rt.state.previous_page);
+    }
+    #[test]
+    fn settings_tabs_keep_arrow_navigation_across_resize() {
+        let mut rt = dialog_at(SettingsSection::Preferences);
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        let (x, y) = rt.find("settings-tabs/segment1").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        assert_eq!(rt.state.section, SettingsSection::Analysis);
+        for size in [(720., 560.), (839., 619.), (840., 620.)] {
+            rt.set_viewport(size, 1.);
+            rt.invalidate();
+            for _ in 0..8 {
+                rt.frame(1. / 60.);
+            }
+        }
+        press(&mut rt, Key::Right);
+        assert_eq!(rt.state.section, SettingsSection::Shortcuts);
+        rt.set_viewport((896., 660.), 1.);
+        rt.invalidate();
+        for _ in 0..8 {
+            rt.frame(1. / 60.);
+        }
+        press(&mut rt, Key::Down);
+        assert_eq!(rt.state.section, SettingsSection::Storage);
     }
 }

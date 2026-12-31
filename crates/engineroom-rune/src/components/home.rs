@@ -701,3 +701,29 @@ mod tests {
         assert_eq!(ago(864_000), "há 10 dias");
     }
 }
+
+#[cfg(test)]
+#[test]
+fn switching_games_shows_one_complete_preview_immediately() {
+    let mut rt = crate::tests::runtime();
+    crate::fixtures::chess_listing(&mut rt.state);
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    for index in [2, 0, 1] {
+        let (x, y) = rt.find(&format!("chess-game-{index}")).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.import.chess.selected, Some(index));
+        let mut count = 0;
+        for square in 0..64 {
+            if let Some((_, opacity)) = rt.presented(&format!("preview-body-{square}")) {
+                assert_eq!(opacity, 1.0, "game {index}, square {square}");
+                count += 1;
+            }
+        }
+        assert!(count > 0);
+    }
+}

@@ -24,6 +24,17 @@ pub fn promotion(key: &str) -> Option<shakmaty::Role> {
 /// Consume held Escape before Rune dismisses another layer. Promotion
 /// digits belong to the dialog even before its first button gains focus.
 pub fn capture(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    // A finished board takes no presses, so Enter on it still goes on.
+    if key.key == rune::Key::Enter
+        && s.page == Page::Puzzles
+        && s.puzzles.training()
+        && s.puzzles.round.done()
+        && !layer_open(s)
+        && !tx.key_repeat()
+        && tx.focused().is_some_and(|key| key.starts_with("square-"))
+    {
+        return s.puzzles.key(&key.key, s.preferences.reduced_motion);
+    }
     let rune::Key::Text(text) = &key.key else {
         return key.key == rune::Key::Escape && tx.key_repeat();
     };
@@ -53,6 +64,7 @@ pub fn capture(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
 pub fn layer_open(s: &State) -> bool {
     s.palette.open
         || s.sessions.folder_editor.is_some()
+        || s.sessions.closing.is_some()
         || s.sessions.menu.is_some()
         || s.sessions.folder_menu.is_some()
         || s.sessions.list_menu.is_some()
@@ -66,7 +78,8 @@ pub fn layer_open(s: &State) -> bool {
             Page::Home | Page::Start => {
                 s.import.profile_open || s.import.chess.speed_open || s.import.chess.outcome_open
             }
-            Page::Configure | Page::Play => false,
+            Page::Play => s.resign_pending(),
+            Page::Configure => false,
         }
 }
 
@@ -80,9 +93,16 @@ pub fn escape(s: &mut State, tx: &mut rune::Tx) -> bool {
         Page::Settings => s.navigate(s.previous_page),
         Page::Configure => s.navigate(Page::Home),
         Page::Puzzles => {
-            return s
+            let from = s.puzzles.screen;
+            let asking = s.puzzles.round.promotion.is_some();
+            let used = s
                 .puzzles
                 .key(&rune::Key::Escape, s.preferences.reduced_motion);
+            components::puzzles::land(s, tx, from);
+            if asking {
+                components::puzzles::promoted(s, tx);
+            }
+            return used;
         }
         Page::Play if s.play.game().is_none() => {
             s.play.setup = match s.play.setup {

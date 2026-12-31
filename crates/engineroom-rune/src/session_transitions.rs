@@ -27,7 +27,15 @@ impl State {
     /// overlays close, Play parks, the review is deselected where the target
     /// page never shows one and pending history loads are invalidated.
     pub(super) fn begin_transition(&mut self, to: Page, cause: Cause) -> Transition {
-        let plan = Transition::plan(self.page, to, cause);
+        // Leaving the settings overlay for another destination exits its origin.
+        let from = if self.page == Page::Settings {
+            self.previous_page
+        } else {
+            self.page
+        };
+        let plan = Transition::plan(from, to, cause);
+        self.board_drag = None;
+        self.cancel_resign();
         // Training and the annotation preview belong to the visible review;
         // any page change or session selection ends them.
         self.exit_training();
@@ -82,6 +90,27 @@ impl State {
     }
 
     pub fn navigate(&mut self, page: Page) {
+        // Settings covers the current page. Returning must not restart a
+        // listing, clear a match selection or discard a review exercise.
+        if page == Page::Settings || (self.page == Page::Settings && page == self.previous_page) {
+            if self.page != Page::Settings {
+                self.previous_page = self.page;
+                self.board_drag = None;
+                self.sessions.dismiss();
+                self.cancel_resign();
+                if matches!(
+                    self.history.operation,
+                    Some(super::HistoryOperation::Open { .. })
+                ) {
+                    self.invalidate_history_load();
+                }
+            }
+            self.review.leave();
+            self.storage.confirm_clear_history = false;
+            self.icon_hover.page_changed();
+            self.page = page;
+            return;
+        }
         let plan = self.begin_transition(page, Cause::Navigate);
         self.finish_transition(plan);
     }
@@ -156,6 +185,9 @@ impl State {
     fn forget_session(&mut self, key: SessionKey) {
         self.sessions.cancel_drag_of(key);
         self.sessions.menu = None;
+        if self.sessions.closing == Some(key) {
+            self.sessions.closing = None;
+        }
         // Keys are handed out again after a restart.
         if self.sessions.last_visited == Some(key) {
             self.sessions.last_visited = None;
@@ -223,10 +255,13 @@ impl State {
             self.play.active = None;
         }
         self.forget_session(SessionKey::Play(key));
-        if let Some(index) = self.play.session_index(key) {
-            self.play.sessions.remove(index, |entry| entry.key);
-        }
-        if visible && let Some(next) = self.play.sessions.last() {
+        let Some(index) = self.play.session_index(key) else {
+            return;
+        };
+        self.play.sessions.remove(index, |entry| entry.key);
+        // As with reviews: the next match takes the place, or the new last one.
+        let last = self.play.sessions.len().saturating_sub(1);
+        if visible && let Some(next) = self.play.sessions.get(index.min(last)) {
             self.activate_play(next.key);
         }
     }
@@ -241,5 +276,75 @@ impl State {
         self.play.draw_show_eval = false;
         self.play.draw_show_feedback = false;
         self.navigate(Page::Play);
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+    use crate::{
+        features::{
+            export::{PolicyChoice, PreviewStatus},
+            training::Phase,
+        },
+        fixtures,
+    };
+    use engineroom_backend::db::games::GamePage;
+
+    #[test]
+    fn settings_preserve_training_until_leaving_the_review() {
+        for phase in [Phase::Concealed, Phase::Feedback, Phase::Revealed] {
+            let mut s = fixtures::training_scene(phase);
+            s.page = Page::Review;
+            s.open_settings();
+            s.navigate(s.previous_page);
+            assert_eq!(s.training.phase, phase);
+            s.open_settings();
+            s.navigate(Page::Home);
+            assert_eq!(s.training.phase, Phase::Inactive);
+        }
+    }
+
+    #[test]
+    fn settings_preserve_preview_and_play_selection() {
+        let mut s = fixtures::preview_scene(PolicyChoice::Coach, PreviewStatus::Ready);
+        s.export.preview.as_mut().unwrap().flipped = true;
+        s.open_settings();
+        s.navigate(s.previous_page);
+        assert!(s.preview().unwrap().flipped);
+        let mut s = fixtures::play_scene(1);
+        s.update_match_board(BoardIntent::Select(Some(59)));
+        assert_eq!(s.selected_square(), Some(59));
+        s.open_settings();
+        s.navigate(s.previous_page);
+        assert_eq!(s.selected_square(), Some(59));
+    }
+
+    #[test]
+    fn settings_keep_appended_history_pages() {
+        let mut s = State::fixture();
+        s.navigate(Page::History);
+        let mut games = fixtures::saved_reviews();
+        let second = games.split_off(1);
+        let id = s.history.list_id;
+        for (games, append) in [(games, false), (second, true)] {
+            s.history.apply_listing(
+                id,
+                Ok(GamePage {
+                    games,
+                    total: 3,
+                    next_cursor: None,
+                }),
+                append,
+            );
+        }
+        assert_eq!(s.history.items.len(), 3);
+        s.open_settings();
+        s.navigate(s.previous_page);
+        assert_eq!(
+            s.history.list_id, id,
+            "must not request the first page again"
+        );
+        assert_eq!(s.history.items.len(), 3);
     }
 }

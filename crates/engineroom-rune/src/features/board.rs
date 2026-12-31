@@ -17,6 +17,32 @@ pub(crate) struct BoardView {
     pub compact_panel: bool,
 }
 
+/// A piece held by the pointer. It is never saved and only lives as long as
+/// the gesture, so it stays out of [`BoardView`].
+#[derive(Clone, Debug)]
+pub(crate) struct BoardDrag {
+    /// Square the piece left, and still belongs to until a legal drop.
+    pub from: usize,
+    /// Pointer position in squares from the top-left corner of the board.
+    pub point: [f32; 2],
+    /// What the piece was picked up from. Another position or orientation
+    /// under the pointer ends the gesture without a move.
+    pub position: shakmaty::Chess,
+    pub flipped: bool,
+}
+
+impl BoardDrag {
+    /// Square under the pointer, if it is still over the board.
+    pub fn over(&self) -> Option<usize> {
+        let [file, rank] = self.point.map(f32::floor);
+        if !(0.0..8.0).contains(&file) || !(0.0..8.0).contains(&rank) {
+            return None;
+        }
+        let display = rank as usize * 8 + file as usize;
+        Some(if self.flipped { 63 - display } else { display })
+    }
+}
+
 /// Fields of a [`BoardView`] that a session kind writes to disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Persisted {

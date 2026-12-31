@@ -172,26 +172,85 @@ fn glyph(body: &'static rune::Icon, lines: &'static rune::Icon, white: bool, sz:
         .a11y_hidden()
 }
 
-fn drop_target(source: usize, flipped: bool, size: f32, x: f32, y: f32) -> Option<usize> {
+/// Travel before a press picks up its piece instead of clicking the square.
+const DRAG_START: f32 = 6.0;
+
+/// Pointer position of a gesture that began on `source`, in squares from the
+/// top-left corner of the board.
+fn board_point(source: usize, flipped: bool, size: f32, x: f32, y: f32) -> [f32; 2] {
     let display = if flipped { 63 - source } else { source };
-    let file = (display % 8) as f32 + (x / size).floor();
-    let rank = (display / 8) as f32 + (y / size).floor();
-    if !(0.0..8.0).contains(&file) || !(0.0..8.0).contains(&rank) {
-        return None;
+    [
+        (display % 8) as f32 + x / size,
+        (display / 8) as f32 + y / size,
+    ]
+}
+
+/// Turns the board in one step. Every square is rebuilt on the other side, so
+/// an animated change would fade both positions over each other.
+pub(crate) fn flip(s: &mut State, tx: &mut rune::Tx) {
+    tx.settle();
+    s.flip_board();
+}
+
+fn square_name(index: usize) -> String {
+    format!("{}{}", (b'a' + (index % 8) as u8) as char, 8 - index / 8)
+}
+
+/// The one square of the puzzle board in the Tab order. It starts in the
+/// middle, at most four squares from any other line.
+fn tab_square(s: &State) -> usize {
+    s.board_cursor.or(s.selected_square()).unwrap_or(36)
+}
+
+/// Focuses the puzzle board, now or as soon as its puzzle shows.
+pub(crate) fn focus(s: &State, tx: &mut rune::Tx) {
+    tx.focus_when_shown(format!("square-{}", square_name(tab_square(s))), true);
+}
+
+/// The square an arrow, Home or End leads to, as the board is seen. The edges
+/// stop it.
+fn step(index: usize, flipped: bool, key: &rune::Key) -> Option<usize> {
+    let display = if flipped { 63 - index } else { index };
+    let (rank, file) = (display / 8, display % 8);
+    let (rank, file) = match key {
+        rune::Key::Left => (rank, file.saturating_sub(1)),
+        rune::Key::Right => (rank, (file + 1).min(7)),
+        rune::Key::Up => (rank.saturating_sub(1), file),
+        rune::Key::Down => ((rank + 1).min(7), file),
+        rune::Key::Home => (rank, 0),
+        rune::Key::End => (rank, 7),
+        _ => return None,
+    };
+    let display = rank * 8 + file;
+    Some(if flipped { 63 - display } else { display })
+}
+
+/// Arrows walk the squares of the puzzle board from the focused one.
+fn walk(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    if key.mods != rune::Mods::default()
+        || !tx.focused().is_some_and(|key| key.starts_with("square-"))
+    {
+        return false;
     }
-    let target = rank as usize * 8 + file as usize;
-    (target != display).then_some(if flipped { 63 - target } else { target })
+    let Some(square) = step(tab_square(s), s.flipped(), &key.key) else {
+        return false;
+    };
+    s.board_cursor = Some(square);
+    focus(s, tx);
+    true
 }
 
 pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     let move_ink = move_ink();
     let square_size = size / 8.0;
     let puzzle = s.page == crate::state::Page::Puzzles;
-    let motion = if puzzle && !s.preferences.reduced_motion {
-        s.puzzles.round.motion.frame()
-    } else {
-        None
-    };
+    // A held step is a still position, so reduced motion shows it too.
+    let motion =
+        if puzzle && (!s.preferences.reduced_motion || s.puzzles.round.motion.held().is_some()) {
+            s.puzzles.round.motion.frame()
+        } else {
+            None
+        };
     let mut moving = Vec::new();
     let training = s.training_active();
     let animation = training.then_some(s.training.animation.as_ref()).flatten();
@@ -227,8 +286,11 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     } else {
         frame.last_move()
     };
+    let drag = s.dragged_piece();
+    // The held piece is the one being played, whatever was selected before.
+    let selected = drag.map(|drag| drag.from).or(s.selected_square());
     let mut targets = [false; 64];
-    if let Some(source) = s.selected_square() {
+    if let Some(source) = selected {
         for m in s.board_position().legal_moves() {
             if m.from().is_some_and(|from| from.to_usize() ^ 56 == source) {
                 targets[review_data::squares(m).1] = true;
@@ -242,7 +304,7 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         .size(size, size);
     // Piece positions already follow the playback clock. Avoid Rune fading out old squares.
     if puzzle {
-        board = board.instant_changes();
+        board = board.instant_changes().on_key(walk);
     }
     for rank in 0..8 {
         let mut line = row().h(square_size);
@@ -255,12 +317,12 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             let piece = pieces[index];
             let piece_icon = piece_style(piece);
             let piece_name = piece_name(piece);
-            let square = format!("{}{}", (b'a' + (index % 8) as u8) as char, 8 - index / 8);
+            let square = square_name(index);
             let mut tile = el()
                 .key(format!("square-{square}"))
                 .label(format!(
                     "{square} {piece_name}{}{}",
-                    if s.selected_square() == Some(index) {
+                    if selected == Some(index) {
                         ", selecionada"
                     } else {
                         ""
@@ -287,33 +349,55 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 .focusable(true)
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.click_square(index);
+                    if puzzle && s.puzzles.round.promotion.is_some() && tx.focus_visible() {
+                        tx.focus("Dama", true);
+                    }
                     crate::reveal_move(s, tx);
                 })
                 .on_drag(move |s: &mut State, d, tx| match d.phase {
-                    Phase::Up if !d.cancelled() && d.dx.hypot(d.dy) > 6.0 => {
-                        let position = s.board_position();
-                        let source = shakmaty::Square::new((index ^ 56) as u32);
-                        // An empty or opposing square may be a legal destination
-                        // for the current selection. Never click it as a source.
-                        if position.board().color_at(source) != Some(position.turn()) {
-                            return;
-                        }
-                        if let Some(target) = drop_target(index, s.flipped(), square_size, d.x, d.y)
-                        {
-                            // A second press would deselect the piece being dragged.
-                            if s.selected_square() != Some(index) {
-                                s.click_square(index);
+                    Phase::Move | Phase::Up
+                        if !d.cancelled()
+                            && (s.board_drag.is_some() || d.dx.hypot(d.dy) > DRAG_START) =>
+                    {
+                        let point = board_point(index, s.flipped(), square_size, d.x, d.y);
+                        s.drag_square(index, point);
+                        if d.phase == Phase::Up {
+                            // The piece is already where it was dropped, or
+                            // back home: nothing is left to animate.
+                            tx.instant();
+                            if s.drop_square() {
+                                crate::reveal_move(s, tx);
                             }
-                            s.click_square(target);
-                            crate::reveal_move(s, tx);
                         }
                     }
-                    _ => {}
+                    Phase::Up if s.board_drag.take().is_some() => tx.instant(),
+                    Phase::Down => s.board_drag = None,
+                    Phase::Move | Phase::Up => {}
                 });
+            if puzzle {
+                tile = tile
+                    .tab_index(if index == tab_square(s) { 0 } else { -1 })
+                    // Inside the square: its neighbours cover an outer ring.
+                    .child(
+                        el().key("focus-ring")
+                            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                            .border(4.0, oklch(0.55, 0.19, 255.0).alpha(0.0))
+                            .focus_border(oklch(0.55, 0.19, 255.0))
+                            .inert()
+                            .a11y_hidden(),
+                    )
+                    .on_focus_change(move |s: &mut State, focused, _| {
+                        if focused {
+                            s.board_cursor = Some(index);
+                        }
+                    });
+            }
             if last.is_some_and(|(from, to)| from == index || to == index) {
                 tile = tile.fill(moved_fill());
             }
-            if s.selected_square() == Some(index) {
+            if selected == Some(index)
+                || (targets[index] && drag.is_some_and(|drag| drag.over() == Some(index)))
+            {
                 tile = tile.border(3.0, move_ink);
             }
             if puzzle {
@@ -332,7 +416,8 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 let inset = square_size * 0.04;
                 let diameter = square_size - 2.0 * inset;
                 tile = tile.child(
-                    el().size(diameter, diameter)
+                    el().key("target")
+                        .size(diameter, diameter)
                         .radius(diameter / 2.0)
                         .absolute(inset, inset)
                         .border(3.0, move_ink)
@@ -343,19 +428,28 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             if let Some((body, lines, white)) = piece_icon {
                 let sz = (square_size * 0.78).round();
                 let piece = glyph(body, lines, white, sz);
-                if let Some((dx, dy)) = motion.and_then(|step| step.offset(index, s.flipped())) {
+                if let Some(drag) = drag.filter(|drag| drag.from == index) {
+                    // Held whole over the board: a piece hanging off its edge
+                    // would grow the page's scroll range.
+                    let place = |at: f32| (at * square_size - sz / 2.0).clamp(0.0, size - sz);
+                    let [x, y] = drag.point.map(place);
+                    moving.push(piece.key("dragged-piece").absolute(x, y));
+                } else if let Some((dx, dy)) =
+                    motion.and_then(|step| step.offset(index, s.flipped()))
+                {
                     let inset = (square_size - sz) * 0.5;
                     moving.push(piece.key(format!("moving-{index}")).absolute(
                         (file as f32 + dx) * square_size + inset,
                         (rank as f32 + dy) * square_size + inset,
                     ));
                 } else {
-                    tile = tile.child(piece);
+                    tile = tile.child(piece.key("piece"));
                 }
             }
             if targets[index] && piece_icon.is_none() {
                 tile = tile.child(
-                    el().size(square_size * 0.2, square_size * 0.2)
+                    el().key("target")
+                        .size(square_size * 0.2, square_size * 0.2)
                         .radius(square_size * 0.1)
                         .absolute(square_size * 0.4, square_size * 0.4)
                         .fill(move_ink)
@@ -608,6 +702,8 @@ fn position(
         }
     }
     el().key("preview-chessboard")
+        // Each preview is a complete position. Never blend pieces from different snapshots.
+        .instant_changes()
         .role("group")
         .label(board_label)
         .size(size, size)
@@ -698,6 +794,7 @@ pub fn player_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::board::BoardDrag;
 
     #[test]
     fn only_moves_along_one_line_share_a_ray() {
@@ -748,15 +845,239 @@ mod tests {
     }
 
     #[test]
-    fn drops_respect_orientation_and_ignore_same_square_or_outside() {
+    fn drops_respect_orientation_and_ignore_outside() {
         for size in [28.0, 96.0] {
             let half = size / 2.0;
-            assert_eq!(drop_target(52, false, size, half, -1.5 * size), Some(36));
-            assert_eq!(drop_target(52, true, size, half, 2.5 * size), Some(36));
-            assert_eq!(drop_target(52, false, size, half, half), None);
-            assert_eq!(drop_target(0, false, size, -0.1, half), None);
-            assert_eq!(drop_target(0, true, size, size, half), None);
+            let over = |source, flipped, x, y| {
+                BoardDrag {
+                    from: source,
+                    point: board_point(source, flipped, size, x, y),
+                    position: shakmaty::Chess::default(),
+                    flipped,
+                }
+                .over()
+            };
+            assert_eq!(over(52, false, half, -1.5 * size), Some(36));
+            assert_eq!(over(52, true, half, 2.5 * size), Some(36));
+            assert_eq!(over(52, false, half, half), Some(52));
+            assert_eq!(over(0, false, -0.5, half), None);
+            assert_eq!(over(0, true, size + 0.5, half), None);
         }
+    }
+
+    fn play_runtime(size: (f32, f32), flipped: bool) -> rune::Runtime<State> {
+        let mut rt = crate::app().headless_runtime(
+            size,
+            rune::Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.state = crate::fixtures::play_scene(1);
+        if flipped {
+            rt.state.flip_board();
+        }
+        rt.invalidate();
+        settle(&mut rt);
+        rt
+    }
+
+    fn settle(rt: &mut rune::Runtime<State>) {
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn moves(rt: &rune::Runtime<State>) -> usize {
+        rt.state.play.game().expect("match").moves.len()
+    }
+
+    /// Picks up `from` and holds it over `to`.
+    fn hold(rt: &mut rune::Runtime<State>, from: &str, to: &str) -> (f32, f32) {
+        let from = rt.find(from).expect("source");
+        let to = rt.find(to).expect("destination");
+        rt.pointer_down(from.0, from.1);
+        rt.pointer_move(from.0 + 10.0, from.1);
+        rt.pointer_move(to.0, to.1);
+        rt.frame(1.0 / 60.0);
+        to
+    }
+
+    /// Centre and opacity of the held piece.
+    fn held(rt: &rune::Runtime<State>) -> Option<([f32; 2], f32)> {
+        rt.presented("dragged-piece")
+            .map(|([x, y, w, h], opacity)| ([x + w / 2.0, y + h / 2.0], opacity))
+    }
+
+    #[test]
+    fn a_held_piece_follows_the_pointer_once_and_shows_its_destinations() {
+        for size in [(720.0, 560.0), (1440.0, 1080.0)] {
+            for flipped in [false, true] {
+                let mut rt = play_runtime(size, flipped);
+                let to = hold(&mut rt, "square-g1", "square-f3");
+                let (centre, opacity) = held(&rt).expect("held piece");
+                assert!((centre[0] - to.0).hypot(centre[1] - to.1) < 1.5);
+                assert_eq!(opacity, 1.0);
+                // It left its square, so it is never drawn twice.
+                assert!(rt.presented("square-g1/piece").is_none());
+                assert!(rt.presented("square-f1/piece").is_some());
+                assert_eq!(rt.state.dragged_piece().unwrap().over(), Some(45));
+                assert!(rt.presented("square-f3/target").is_some());
+                assert!(rt.presented("square-h3/target").is_some());
+                assert!(rt.presented("square-g4/target").is_none());
+                assert_eq!(moves(&rt), 8, "nothing plays before the release");
+                rt.pointer_up(to.0, to.1);
+                rt.frame(1.0 / 60.0);
+                assert_eq!(moves(&rt), 9);
+                assert!(held(&rt).is_none());
+                assert!(rt.presented("square-g1/piece").is_none());
+                let (_, opacity) = rt.presented("square-f3/piece").expect("landed");
+                assert_eq!(opacity, 1.0, "the dropped piece does not fade in");
+            }
+        }
+    }
+
+    #[test]
+    fn an_invalid_or_cancelled_drop_sends_the_piece_home() {
+        let escape = rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: Default::default(),
+        };
+        for to in ["square-g4", "square-g1", "square-f1", "flip"] {
+            let mut rt = play_runtime((1440.0, 1080.0), false);
+            let to = hold(&mut rt, "square-g1", to);
+            assert!(held(&rt).is_some());
+            rt.pointer_up(to.0, to.1);
+            rt.frame(1.0 / 60.0);
+            assert!(held(&rt).is_none());
+            assert!(rt.presented("square-g1/piece").is_some());
+            assert_eq!(moves(&rt), 8);
+            assert_eq!(rt.state.selected_square(), None);
+            assert!(rt.presented("square-f3/target").is_none());
+            assert!(!rt.state.flipped());
+        }
+        let mut rt = play_runtime((1440.0, 1080.0), false);
+        let to = hold(&mut rt, "square-g1", "square-f3");
+        rt.key(escape);
+        rt.frame(1.0 / 60.0);
+        assert!(held(&rt).is_none());
+        rt.pointer_up(to.0, to.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(moves(&rt), 8);
+        assert!(rt.presented("square-g1/piece").is_some());
+    }
+
+    #[test]
+    fn a_board_that_changes_under_the_pointer_ends_the_drag() {
+        for key in [rune::Key::Text("f".into()), rune::Key::Left] {
+            let mut rt = play_runtime((1440.0, 1080.0), false);
+            let to = hold(&mut rt, "square-g1", "square-f3");
+            rt.key(rune::KeyEvent {
+                key: key.clone(),
+                mods: Default::default(),
+            });
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.dragged_piece().is_none(), "{key:?}");
+            rt.pointer_move(to.0 + 5.0, to.1);
+            rt.pointer_up(to.0, to.1);
+            settle(&mut rt);
+            assert!(rt.state.board_drag.is_none());
+            assert_eq!(moves(&rt), 8);
+        }
+    }
+
+    #[test]
+    fn only_movable_pieces_are_picked_up_and_clicks_still_play() {
+        let mut rt = play_runtime((1440.0, 1080.0), false);
+        for from in ["square-g8", "square-e4"] {
+            let to = hold(&mut rt, from, "square-f6");
+            assert!(held(&rt).is_none(), "{from}");
+            rt.pointer_up(to.0, to.1);
+        }
+        for key in ["square-g1", "square-f3"] {
+            let (x, y) = rt.find(key).expect("square");
+            rt.pointer_down(x, y);
+            rt.pointer_move(x + 2.0, y);
+            rt.frame(1.0 / 60.0);
+            assert!(held(&rt).is_none(), "a click never lifts the piece");
+            rt.pointer_up(x + 2.0, y);
+            settle(&mut rt);
+        }
+        assert_eq!(moves(&rt), 9);
+        // It is the engine's turn now.
+        let to = hold(&mut rt, "square-b1", "square-c3");
+        assert!(held(&rt).is_none());
+        rt.pointer_up(to.0, to.1);
+    }
+
+    #[test]
+    fn flipping_never_shows_two_positions_at_once() {
+        let press = |rt: &mut rune::Runtime<State>, key, ctrl| {
+            rt.key(rune::KeyEvent {
+                key,
+                mods: rune::Mods {
+                    ctrl,
+                    cmd: ctrl,
+                    ..Default::default()
+                },
+            });
+        };
+        for by in ["button", "key", "palette"] {
+            let mut rt = play_runtime((1440.0, 1080.0), false);
+            let home = |rt: &rune::Runtime<State>, key: &str| rt.presented(key).expect("square").0;
+            let (first, last) = (home(&rt, "square-a8"), home(&rt, "square-h1"));
+            match by {
+                "button" => {
+                    let (x, y) = rt.find("flip").expect("flip");
+                    rt.pointer_down(x, y);
+                    rt.pointer_up(x, y);
+                }
+                "key" => press(&mut rt, rune::Key::Text("f".into()), false),
+                _ => {
+                    press(&mut rt, rune::Key::Command('k'), true);
+                    settle(&mut rt);
+                    rt.state.palette.query.replace_text("virar tabuleiro");
+                    rt.state.palette_edited();
+                    rt.invalidate();
+                    settle(&mut rt);
+                    press(&mut rt, rune::Key::Enter, false);
+                }
+            }
+            for _ in 0..12 {
+                rt.frame(1.0 / 60.0);
+                assert!(rt.state.flipped(), "{by}");
+                for index in 0..64 {
+                    let key = format!("square-{}{}", (b'a' + index % 8) as char, 8 - index / 8);
+                    let (_, opacity) = rt.presented(&key).expect("square");
+                    assert_eq!(opacity, 1.0, "{key} by {by}");
+                }
+                assert_eq!(home(&rt, "square-a8"), last, "{by}");
+                assert_eq!(home(&rt, "square-h1"), first, "{by}");
+            }
+        }
+    }
+
+    #[test]
+    fn arrows_follow_the_board_as_it_is_seen_and_stop_at_its_edges() {
+        use rune::Key;
+        for flipped in [false, true] {
+            let place = |display: usize| if flipped { 63 - display } else { display };
+            for (key, from, to) in [
+                (Key::Left, 36, 35),
+                (Key::Right, 36, 37),
+                (Key::Up, 36, 28),
+                (Key::Down, 36, 44),
+                (Key::Home, 36, 32),
+                (Key::End, 36, 39),
+                (Key::Left, 8, 8),
+                (Key::Right, 15, 15),
+                (Key::Up, 3, 3),
+                (Key::Down, 60, 60),
+            ] {
+                assert_eq!(step(place(from), flipped, &key), Some(place(to)), "{key:?}");
+            }
+        }
+        assert_eq!(step(0, false, &Key::Enter), None);
     }
 
     #[test]

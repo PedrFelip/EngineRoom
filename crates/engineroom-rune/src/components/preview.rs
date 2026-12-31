@@ -15,6 +15,7 @@ use crate::{
 use engineroom_backend::export::luau::PlyPreview;
 use rune::{El, ScrollSpec, Tx, col, el, row};
 use rune_kit::Kit;
+use shakmaty::Position;
 
 /// Leaves preview in a single frame so no review surface crossfades back in.
 fn exit_button(key: &str, title: &str, k: &Kit) -> El {
@@ -133,11 +134,14 @@ fn board_area(s: &State, k: &Kit, size: f32, compact: bool) -> El {
 }
 
 fn move_label(ply: &PlyPreview) -> String {
-    let number = ply.ply / 2 + usize::from(ply.ply % 2 == 1);
     format!(
         "{}{} {}",
-        number,
-        if ply.ply % 2 == 1 { "." } else { "..." },
+        ply.before.fullmoves(),
+        if ply.before.turn().is_black() {
+            "..."
+        } else {
+            "."
+        },
         ply.played_san
     )
 }
@@ -469,4 +473,38 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 .stacked_review()
                 .then(|| ui::foot(k).px(16.0).child(preview_actions(s, k))),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::move_label;
+    use engineroom_backend::{
+        export::{LuauPolicy, luau},
+        review::types::FocusSide,
+    };
+
+    fn labels(pgn: &str) -> Vec<String> {
+        luau::produce(
+            pgn,
+            &crate::fixtures::result_for(pgn),
+            FocusSide::White,
+            &LuauPolicy::Coach,
+        )
+        .unwrap()
+        .plies
+        .iter()
+        .map(move_label)
+        .collect()
+    }
+
+    #[test]
+    fn move_labels_follow_the_fen_turn_and_counter() {
+        let pgn = "[SetUp \"1\"]\n[FEN \"7k/8/8/8/8/8/8/R6K b - - 0 17\"]\n\n17... Kh7 18. Ra2 *";
+        assert_eq!(labels(pgn), ["17... Kh7", "18. Ra2"]);
+    }
+
+    #[test]
+    fn move_labels_from_the_initial_position() {
+        assert_eq!(labels("1. e4 e5 2. Nf3 *"), ["1. e4", "1... e5", "2. Nf3"]);
+    }
 }

@@ -17,6 +17,10 @@ pub(crate) fn open(s: &mut State, _: &mut Tx) {
 
 fn run(s: &mut State, action: PaletteAction, tx: &mut Tx) {
     let moves = matches!(action, PaletteAction::NextMistake);
+    if action == PaletteAction::Flip {
+        // As `board::flip`: the two positions never fade over each other.
+        tx.settle();
+    }
     s.run_palette(action);
     if moves {
         crate::reveal_move(s, tx);

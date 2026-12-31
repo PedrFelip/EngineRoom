@@ -406,6 +406,77 @@ impl State {
         self.review.next_step = now + 0.65;
         true
     }
+    /// Whether the piece on `index` can be picked up now.
+    fn can_drag_square(&self, index: usize) -> bool {
+        let ready = if self.page == Page::Puzzles {
+            self.puzzles
+                .round
+                .current
+                .as_ref()
+                .is_some_and(|puzzle| !puzzle.line.is_empty())
+        } else if self.training_active() {
+            self.training.can_attempt()
+                && !self.training.animation_running()
+                && self.promotion_pending().is_none()
+        } else {
+            (self.page != Page::Play || self.play_can_move()) && self.promotion_pending().is_none()
+        };
+        let position = self.board_position();
+        let source = Square::new((index ^ 56) as u32);
+        ready && position.board().color_at(source) == Some(position.turn())
+    }
+    /// Moves the held piece to `point`, picking it up from `from` first.
+    pub(crate) fn drag_square(&mut self, from: usize, point: [f32; 2]) {
+        if let Some(drag) = &mut self.board_drag {
+            drag.point = point;
+        } else if self.can_drag_square(from) {
+            if self.page == Page::Puzzles {
+                self.puzzles.round.motion.clear();
+            } else {
+                self.review.playing = false;
+            }
+            self.board_drag = Some(BoardDrag {
+                from,
+                point,
+                position: self.board_position().clone(),
+                flipped: self.flipped(),
+            });
+        }
+    }
+    /// The held piece, while the board is still the one it was taken from.
+    pub(crate) fn dragged_piece(&self) -> Option<&BoardDrag> {
+        self.board_drag.as_ref().filter(|drag| {
+            drag.flipped == self.flipped()
+                && drag.position == *self.board_position()
+                && self.can_drag_square(drag.from)
+        })
+    }
+    /// Releases the held piece. Only a legal destination plays; anywhere else
+    /// the piece goes home and the selection stays as it was.
+    pub(crate) fn drop_square(&mut self) -> bool {
+        let drop = self.dragged_piece().and_then(|drag| {
+            let to = drag.over()?;
+            let source = Square::new((drag.from ^ 56) as u32);
+            drag.position
+                .legal_moves()
+                .into_iter()
+                .any(|m| m.from() == Some(source) && review_data::squares(m).1 == to)
+                .then_some((drag.from, to))
+        });
+        self.board_drag = None;
+        let Some((from, to)) = drop else {
+            return false;
+        };
+        // A second press would deselect the piece being dragged, unless a
+        // puzzle still offers a promotion: there it takes that offer back.
+        if self.selected_square() != Some(from)
+            || (self.page == Page::Puzzles && self.puzzles.round.promotion.is_some())
+        {
+            self.click_square(from);
+        }
+        self.click_square(to);
+        true
+    }
     pub fn click_square(&mut self, index: usize) {
         if self.page == Page::Puzzles {
             return self.puzzles.click(index, None);
