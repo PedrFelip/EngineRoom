@@ -1042,7 +1042,9 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
         return;
     };
     let trimmed = s.sessions.folder_name.text.trim();
-    let valid = !trimmed.is_empty() && trimmed.chars().count() <= 80;
+    let length = trimmed.chars().count();
+    let long = length > 80;
+    let valid = !trimmed.is_empty() && !long;
     let mut content = col()
         .gap(16.0)
         .padding(20.0)
@@ -1052,10 +1054,22 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
                 .label("Nome da pasta")
                 .placeholder("Ex.: Aberturas")
                 .width(None)
+                .invalid(long)
+                .autofocus()
                 .on_edit(|s: &mut State| &mut s.sessions.folder_name)
+                .on_submit(|s: &mut State, _: &mut rune::Tx| s.save_folder())
                 .build(&ui::field_kit(k))
                 .key("folder-name"),
-        );
+        )
+        .children(long.then(|| {
+            ui::label(
+                format!("Use até 80 caracteres. O nome tem {length}."),
+                12.0,
+                k.c.danger.fg,
+            )
+            .key("folder-name-limit")
+            .role("alert")
+        }));
     let mut colors = row()
         .gap(8.0)
         .role("radiogroup")

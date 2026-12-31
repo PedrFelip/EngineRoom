@@ -79,6 +79,31 @@ fn closing_a_match_in_the_middle_shows_its_neighbour() {
 }
 
 #[test]
+fn a_new_folder_is_named_and_saved_from_the_keyboard() {
+    let mut rt = runtime(State::fixture(), WIDE);
+    rt.secondary_down(40.0, 700.0);
+    rt.secondary_up(40.0, 700.0);
+    settle(&mut rt);
+    tap(&mut rt, "sidebar-menu-item0");
+    assert_eq!(focused(&rt).as_deref(), Some("input"), "the name is ready");
+    for _ in 0..81 {
+        rt.key(KeyEvent {
+            key: Key::Text("a".into()),
+            mods: Mods::default(),
+        });
+    }
+    settle(&mut rt);
+    assert!(rt.presented("folder-name-limit").is_some());
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.sessions.folder_editor.is_some());
+    press(&mut rt, Key::Backspace);
+    assert!(rt.presented("folder-name-limit").is_none());
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.sessions.folder_editor.is_none());
+    assert_eq!(rt.state.preferences.sessions.folders[0].name.len(), 80);
+}
+
+#[test]
 fn held_commands_toggle_once() {
     let mut rt = runtime(State::fixture(), WIDE);
     for (letter, on) in [
