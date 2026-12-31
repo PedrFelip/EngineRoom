@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { validatePullRequest, checkPullRequest, checkReleasePRs, selectDraft, publish, syncDevelop, updateNix } = require('./automation.cjs');
+const { validatePullRequest, checkPullRequest, isCompletedFallback, checkReleasePRs, selectDraft, publish, syncDevelop, updateNix } = require('./automation.cjs');
 const { PRODUCTS } = require('./product.cjs');
 PRODUCTS.rune.readVersion = () => '1.0.0';
 
@@ -91,7 +91,7 @@ test('dispatched PR CI refuses conflicting, pending, closed or external PRs', as
   ]) {
     const f = fixture();
     f.github.rest.pulls.get = async () => ({ data: pr(overrides) });
-    await assert.rejects(checkPullRequest({ ...f, context: dispatchedContext }), /conflitos|interno e aberto/);
+    await assert.rejects(checkPullRequest({ ...f, context: dispatchedContext }), /conflitos|interno e aberto|PR aberto/);
   }
 });
 
@@ -104,42 +104,87 @@ test('dispatched PR CI rejects a stale merge from either branch', async () => {
   }
 });
 
-test('push and regular pull request runs retain the event commit', async () => {
+test('push retains the event SHA and regular PR checks the exact integration parents', async () => {
   const f = fixture();
   assert.equal(await checkPullRequest(f), sha);
   f.github.rest.pulls.get = async () => ({ data: pr({ mergeable: null }) });
-  assert.equal(await checkPullRequest({ ...f, context: { ...context, eventName: 'pull_request', payload: { pull_request: { number: 12 } } } }), sha);
+  const event = { ...context, sha: mergeSha, eventName: 'pull_request', payload: { pull_request: pr() } };
+  assert.equal(await checkPullRequest({ ...f, context: event }), mergeSha);
+  assert.equal(f.outputs.base_ref, baseSha);
+  f.github.rest.git.getCommit = async () => ({ data: { parents: [{ sha: 'f'.repeat(40) }, { sha }] } });
+  await assert.rejects(checkPullRequest({ ...f, context: event }), /desatualizado/);
+  f.github.rest.pulls.get = async () => ({ data: pr({ base: { ...pr().base, sha: 'f'.repeat(40) } }) });
+  await assert.rejects(checkPullRequest({ ...f, context: event }), /PR mudou/);
+});
+
+test('automatic dispatch fails if its expected base or head is stale', async () => {
+  const f = fixture();
+  f.github.rest.pulls.get = async () => ({ data: pr() });
+  for (const inputs of [{ base_sha: 'f'.repeat(40), head_sha: sha }, { base_sha: baseSha, head_sha: 'f'.repeat(40) }]) {
+    await assert.rejects(checkPullRequest({ ...f, context: {
+      ...dispatchedContext, payload: { inputs: { pr_number: '12', ...inputs } },
+    } }), /PR mudou/);
+  }
 });
 
 test('bot PR CI dispatch works even if the version PR was not updated', async () => {
   const f = fixture();
-  f.github.paginate = async () => [pr({ user: { login: 'github-actions[bot]' }, head: { ref: 'release-please--branches--main', repo: { full_name: 'owner/app' } } })];
+  f.github.paginate = async () => [pr({ user: { login: 'github-actions[bot]' }, head: { ref: 'release-please--branches--main', sha, repo: { full_name: 'owner/app' } } })];
   await checkReleasePRs(f);
   assert.equal(f.calls[0][0], 'ci');
-  assert.equal(f.calls[0][1].inputs.pr_number, '12');
+  assert.deepEqual(f.calls[0][1].inputs, { pr_number: '12', base_sha: baseSha, head_sha: sha });
 });
 
 test('bot PR CI dispatch is skipped when the head already has a live or successful run', async () => {
   for (const status of ['queued', 'in_progress']) {
     const f = fixture();
-    f.github.paginate = async () => [pr({ user: { login: 'github-actions[bot]' }, head: { ref: 'release-please--branches--main', repo: { full_name: 'owner/app' } } })];
-    f.github.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [{ status, conclusion: null }] } });
+    f.github.paginate = async () => [pr({ user: { login: 'github-actions[bot]' }, head: { ref: 'release-please--branches--main', sha, repo: { full_name: 'owner/app' } } })];
+    f.github.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [{ display_title: `CI PR #12 ${baseSha} ${sha}`, status, conclusion: null }] } });
     await checkReleasePRs(f);
     assert.equal(f.calls.length, 0, status);
   }
   const passed = fixture();
-  passed.github.paginate = async () => [pr({ user: { login: 'github-actions[bot]' }, head: { ref: 'release-please--branches--main', repo: { full_name: 'owner/app' } } })];
-  passed.github.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [{ status: 'completed', conclusion: 'success' }] } });
+  passed.github.paginate = async () => [pr({ user: { login: 'github-actions[bot]' }, head: { ref: 'release-please--branches--main', sha, repo: { full_name: 'owner/app' } } })];
+  passed.github.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [{ display_title: `CI PR #12 ${baseSha} ${sha}`, status: 'completed', conclusion: 'success' }] } });
   await checkReleasePRs(passed);
   assert.equal(passed.calls.length, 0, 'successful run already covers this head');
 });
 
 test('bot PR CI dispatch retries when every previous run failed', async () => {
   const f = fixture();
-  f.github.paginate = async () => [pr({ user: { login: 'github-actions[bot]' }, head: { ref: 'release-please--branches--main', repo: { full_name: 'owner/app' } } })];
-  f.github.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [{ status: 'completed', conclusion: 'failure' }] } });
+  f.github.paginate = async () => [pr({ user: { login: 'github-actions[bot]' }, head: { ref: 'release-please--branches--main', sha, repo: { full_name: 'owner/app' } } })];
+  f.github.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [{ display_title: `CI PR #12 ${baseSha} ${sha}`, status: 'completed', conclusion: 'failure' }] } });
   await checkReleasePRs(f);
   assert.equal(f.calls[0][0], 'ci');
+});
+
+test('same head but old base does not suppress bot dispatch', async () => {
+  const f = fixture();
+  f.github.paginate = async () => [pr({ user: { login: 'github-actions[bot]' }, head: { ref: 'release-please--branches--main', sha, repo: { full_name: 'owner/app' } } })];
+  f.github.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [{
+    display_title: `CI PR #12 ${'f'.repeat(40)} ${sha}`, status: 'completed', conclusion: 'success',
+  }] } });
+  await checkReleasePRs(f);
+  assert.equal(f.calls[0][0], 'ci');
+});
+
+test('queued fallback reuses only an exact successful natural PR run', async () => {
+  const f = fixture();
+  const ctx = { ...dispatchedContext, payload: { inputs: { pr_number: '12', base_sha: baseSha, head_sha: sha } } };
+  const exact = `CI PR #12 ${baseSha} ${sha}`;
+  for (const run of [
+    { display_title: exact, event: 'workflow_dispatch', conclusion: 'success' },
+    { display_title: exact, event: 'pull_request', conclusion: 'failure' },
+    { display_title: `CI PR #12 ${'f'.repeat(40)} ${sha}`, event: 'pull_request', conclusion: 'success' },
+  ]) {
+    f.github.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [run] } });
+    assert.equal(await isCompletedFallback({ ...f, context: ctx }), false);
+  }
+  f.github.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [{
+    display_title: exact, event: 'pull_request', conclusion: 'success',
+  }] } });
+  assert.equal(await isCompletedFallback({ ...f, context: ctx }), true);
+  assert.equal(await isCompletedFallback({ ...f, context: dispatchedContext }), false);
 });
 
 test('draft creates its tag once and retains the exact release commit', async () => {

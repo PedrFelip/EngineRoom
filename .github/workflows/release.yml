@@ -91,6 +91,16 @@ jobs:
     with:
       ref: ${{ needs.prepare.outputs.sha }}
 
+  # Every main push still gets checks on its exact SHA. Release checks own
+  # that work when the draft targets this push; otherwise check the push
+  # independently, even if preparing a release failed.
+  main_checks:
+    needs: prepare
+    if: always() && github.event_name == 'push' && (needs.prepare.result != 'success' || needs.prepare.outputs.should_release != 'true' || needs.prepare.outputs.sha != github.sha)
+    uses: ./.github/workflows/checks.yml
+    with:
+      ref: ${{ github.sha }}
+
   build:
     needs: [prepare, checks]
     if: needs.prepare.outputs.should_release == 'true'
