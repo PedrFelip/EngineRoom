@@ -87,11 +87,7 @@ fn session(s: &State, key: SessionKey, k: &Kit) -> Option<Session> {
                     RenderStatus::Error => k.c.danger.fg,
                     _ => k.c.text_muted,
                 },
-                detail: format!(
-                    "Revisão · {} de {} meios-lances",
-                    data.ply,
-                    data.game.moves.len()
-                ),
+                detail: review_position(data.ply, data.game.moves.len()),
                 action: "Continuar revisão",
                 progress,
                 pieces: data.game.board(data.ply),
@@ -99,6 +95,14 @@ fn session(s: &State, key: SessionKey, k: &Kit) -> Option<Session> {
                 flipped: data.board.flipped,
             })
         }
+    }
+}
+
+fn review_position(ply: usize, total: usize) -> String {
+    if ply == 0 {
+        "Revisão não iniciada".into()
+    } else {
+        format!("Revisão · Lance {ply} de {total}")
     }
 }
 
@@ -553,6 +557,12 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_position_distinguishes_the_start_from_a_move() {
+        assert_eq!(review_position(0, 16), "Revisão não iniciada");
+        assert_eq!(review_position(3, 16), "Revisão · Lance 3 de 16");
+    }
 
     #[test]
     fn a_card_counts_the_lessons_of_the_person_when_it_knows_them() {
