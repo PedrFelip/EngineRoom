@@ -101,7 +101,7 @@ pub struct Round {
     day: Option<i64>,
 }
 impl Round {
-    fn new(p: Puzzle, day: Option<i64>) -> Self {
+    pub(crate) fn new(p: Puzzle, day: Option<i64>) -> Self {
         let mut round = Self {
             flipped: p.position.turn().is_black(),
             target: 15 * p.line.len().div_ceil(2) as u64,

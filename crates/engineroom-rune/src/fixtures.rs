@@ -385,15 +385,16 @@ pub fn promotion_puzzle(s: &mut State) {
     s.page = crate::state::Page::Puzzles;
     s.puzzles = crate::puzzles::Training::fixture();
     s.puzzles.open_adaptive();
-    let round = &mut s.puzzles.round;
-    round.flipped = false;
-    round.current = engineroom_backend::puzzles::Puzzle::parse(
+    let puzzle = engineroom_backend::puzzles::Puzzle::parse(
         "0000P".into(),
         1200,
         "promotion endgame".into(),
         "8/k3P3/8/8/8/8/8/4K3 b - - 0 1",
         "a7b7 e7e8q",
-    );
+    )
+    .expect("valid promotion puzzle");
+    s.puzzles.round = crate::puzzles::Round::new(puzzle, None);
+    s.puzzles.round.motion.clear();
 }
 
 /// Deterministic training scene at `phase`, settled with no running motion.

@@ -1869,6 +1869,7 @@ mod tests {
             let mut rt = hub(false);
             rt.set_viewport(size, 1.0);
             crate::fixtures::promotion_puzzle(&mut rt.state);
+            assert!(!rt.state.puzzles.round.plays_black());
             rt.invalidate();
             settle(&mut rt);
             let board = |rt: &rune::Runtime<State>| rt.presented("chessboard").expect("board").0;
