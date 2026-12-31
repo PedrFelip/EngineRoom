@@ -57,6 +57,9 @@ pub fn dialog(s: &State, k: &Kit, size: [f32; 2], layers: &mut Vec<El>) {
         .on_close(|s: &mut State| {
             if s.storage.confirm_clear_history {
                 s.cancel_clear_history();
+            } else if s.section == SettingsSection::Shortcuts && !s.shortcut_filter.text.is_empty()
+            {
+                s.shortcut_filter.replace_text("");
             } else {
                 s.navigate(s.previous_page);
             }
@@ -211,5 +214,49 @@ fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
             .child(header)
             .child(nav)
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Key, KeyEvent, Runtime};
+
+    fn dialog_at(section: SettingsSection) -> Runtime<State> {
+        let mut rt = crate::app().headless_runtime(
+            (1220., 900.),
+            rune::Env {
+                system_dark: true,
+                scale: 1.,
+            },
+        );
+        rt.state = State::fixture();
+        rt.state.show_settings(section);
+        rt.invalidate();
+        rt.frame(0.);
+        rt
+    }
+
+    fn press(rt: &mut Runtime<State>, key: Key) {
+        let event = KeyEvent {
+            key,
+            mods: Default::default(),
+        };
+        rt.key(event.clone());
+        rt.key_up(event);
+        rt.frame(0.);
+    }
+
+    #[test]
+    fn escape_clears_shortcut_search_before_closing() {
+        let mut rt = dialog_at(SettingsSection::Shortcuts);
+        rt.state.shortcut_filter.replace_text("virar");
+        rt.update(|_, tx| tx.focus("shortcut-search", true));
+        rt.frame(0.);
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.page, crate::Page::Settings);
+        assert!(rt.state.shortcut_filter.text.is_empty());
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.page, rt.state.previous_page);
     }
 }
