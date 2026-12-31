@@ -61,7 +61,7 @@ impl State {
             // would swallow review shortcuts.
             self.review.blur_focus_after_enter = true;
         }
-        self.icon_hover.clear();
+        self.icon_hover.leave_page();
         self.page = plan.to;
         let visited = match plan.to {
             Page::Review => self.workspace.active.map(SessionKey::Review),
