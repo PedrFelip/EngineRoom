@@ -32,6 +32,9 @@ macro_rules! family {
     };
 }
 
+/// Interior of the home glyph; the outline stays mounted above this ink.
+pub static HOME_FILL: &Icon = glyph!("home-fill");
+
 family!(
     HOME,
     "home-outline",
