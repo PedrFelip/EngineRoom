@@ -12,22 +12,22 @@ use shakmaty::Position;
 
 /// Shared vector styling for a board glyph, reused by static squares, the
 /// read-only preview board and the moving-piece overlay so a piece looks
-/// identical before, during and after a move.
+/// identical before, during and after a move. Returns the lower layer, the
+/// upper one and whether the piece is white.
 fn piece_style(piece: char) -> Option<(&'static rune::Icon, &'static rune::Icon, bool)> {
-    Some(match piece {
-        'K' => (&pieces::KING_BODY, &pieces::KING_LINES, true),
-        'Q' => (&pieces::QUEEN_BODY, &pieces::QUEEN_LINES, true),
-        'R' => (&pieces::ROOK_BODY, &pieces::ROOK_LINES, true),
-        'B' => (&pieces::BISHOP_BODY, &pieces::BISHOP_LINES, true),
-        'N' => (&pieces::KNIGHT_BODY, &pieces::KNIGHT_LINES, true),
-        'P' => (&pieces::PAWN_BODY, &pieces::PAWN_LINES, true),
-        'k' => (&pieces::KING_BODY, &pieces::KING_LINES, false),
-        'q' => (&pieces::QUEEN_BODY, &pieces::QUEEN_LINES, false),
-        'r' => (&pieces::ROOK_BODY, &pieces::ROOK_LINES, false),
-        'b' => (&pieces::BISHOP_BODY, &pieces::BISHOP_LINES, false),
-        'n' => (&pieces::KNIGHT_BODY, &pieces::KNIGHT_LINES, false),
-        'p' => (&pieces::PAWN_BODY, &pieces::PAWN_LINES, false),
+    let art = match piece.to_ascii_lowercase() {
+        'k' => &pieces::KING,
+        'q' => &pieces::QUEEN,
+        'r' => &pieces::ROOK,
+        'b' => &pieces::BISHOP,
+        'n' => &pieces::KNIGHT,
+        'p' => &pieces::PAWN,
         _ => return None,
+    };
+    Some(if piece.is_ascii_uppercase() {
+        (&art.body, &art.lines, true)
+    } else {
+        (&art.solid, &art.inlay, false)
     })
 }
 
@@ -54,6 +54,7 @@ fn move_ink() -> rune::Color {
     rune::color::hex("#292722").unwrap_or(oklch(0.25, 0.01, 80.0))
 }
 
+/// Colours of the lower and upper layers of [`piece_style`].
 fn piece_colors(white: bool) -> (rune::Color, rune::Color) {
     if white {
         (

@@ -1210,31 +1210,37 @@ pub(super) fn promotion_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
     let mut choices = col().gap(8.0);
     let mut choice_row = row().gap(8.0);
     for (index, (name, role, icon)) in [
-        ("Dama", shakmaty::Role::Queen, &super::pieces::QUEEN_BODY),
-        ("Torre", shakmaty::Role::Rook, &super::pieces::ROOK_BODY),
-        ("Bispo", shakmaty::Role::Bishop, &super::pieces::BISHOP_BODY),
+        ("Dama", shakmaty::Role::Queen, &super::pieces::QUEEN.solid),
+        ("Torre", shakmaty::Role::Rook, &super::pieces::ROOK.solid),
+        (
+            "Bispo",
+            shakmaty::Role::Bishop,
+            &super::pieces::BISHOP.solid,
+        ),
         (
             "Cavalo",
             shakmaty::Role::Knight,
-            &super::pieces::KNIGHT_BODY,
+            &super::pieces::KNIGHT.solid,
         ),
     ]
     .into_iter()
     .enumerate()
     {
         choice_row = choice_row.child(
-            Button::new(name)
-                .shortcut((index + 1).to_string())
-                .show_shortcut()
-                .icon(icon)
-                .control_size(ControlSize::ExtraLarge)
-                .build(k)
-                .key(format!("promote-{name}"))
-                .grow(1.0)
-                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                    s.promote(role);
-                    crate::reveal_move(s, tx);
-                }),
+            ui::action(
+                &format!("promote-{name}"),
+                Button::new(name)
+                    .shortcut((index + 1).to_string())
+                    .show_shortcut()
+                    .icon(icon)
+                    .control_size(ControlSize::ExtraLarge),
+                k,
+            )
+            .grow(1.0)
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                s.promote(role);
+                crate::reveal_move(s, tx);
+            }),
         );
         if index % 2 == 1 {
             choices = choices.child(choice_row);
