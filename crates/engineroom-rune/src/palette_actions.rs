@@ -74,7 +74,19 @@ impl State {
                     .unwrap_or_default(),
                 words: "",
             })
-            .filter(|entry| entry.matches(&mut search))
+            .filter(|entry| {
+                let Action::Session(key) = entry.action else {
+                    return false;
+                };
+                search.is_empty()
+                    || search.matches(&[
+                        &entry.title,
+                        &entry.detail,
+                        &self.session_title(key).unwrap_or_default(),
+                        self.session_folder(key)
+                            .map_or("", |folder| folder.name.as_str()),
+                    ])
+            })
             .collect();
         let saved = |game: &GameSummary| PaletteEntry {
             group: PaletteGroup::Reviews,
@@ -294,6 +306,26 @@ mod tests {
         state.palette.query.replace_text(text);
         state.palette_edited();
         state.palette_entries()
+    }
+
+    #[test]
+    fn sessions_match_full_names_and_folders_together() {
+        let mut s = State::fixture();
+        let review = &mut s.workspace.reviews[0];
+        review.title = "José Silva × Ana Costa".into();
+        let key = crate::session_style::SessionKey::Review(review.key);
+        s.edit_folder(None, Some(key));
+        s.sessions.folder_name.replace_text("Preparação");
+        s.save_folder();
+        s.open_palette();
+        for text in ["jose", "ana", "preparacao", "ana preparacao"] {
+            assert!(
+                typed(&mut s, text)
+                    .iter()
+                    .any(|e| e.action == Action::Session(key)),
+                "{text}"
+            );
+        }
     }
 
     #[test]
