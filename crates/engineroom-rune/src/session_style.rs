@@ -796,6 +796,15 @@ impl State {
         self.sessions.list_menu = None;
         self.sessions.menu = Some((key, press));
     }
+    /// Whether closing the session would drop a match or an analysis midway.
+    pub(crate) fn session_unfinished(&self, key: SessionKey) -> bool {
+        let unmoved = matches!(key, SessionKey::Play(key)
+            if self.play.session(key).is_some_and(|entry| entry.game.moves.is_empty()));
+        !unmoved
+            && self
+                .session_state(key)
+                .is_some_and(|state| state != SessionState::Ready)
+    }
     /// Closes whichever kind of session the sidebar menu targets.
     pub fn close_session(&mut self, key: SessionKey) {
         match key {

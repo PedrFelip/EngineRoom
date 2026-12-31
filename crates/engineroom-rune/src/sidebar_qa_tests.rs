@@ -1,7 +1,7 @@
 //! Keyboard, focus and data-loss checks of the sidebar and its sessions.
 use super::*;
 use rune::{Key, KeyEvent, Mods, Runtime};
-use session_style::SessionColor;
+use session_style::{SessionColor, SessionKey};
 
 fn runtime(state: State, size: (f32, f32)) -> Runtime<State> {
     let mut rt = tests::runtime();
@@ -65,6 +65,55 @@ fn tab_to(rt: &mut Runtime<State>, key: &str) {
 }
 
 const WIDE: (f32, f32) = (1220.0, 900.0);
+
+#[test]
+fn an_unfinished_match_asks_before_closing() {
+    let mut rt = runtime(fixtures::play_scene(3), WIDE);
+    let keys: Vec<u64> = rt.state.play.sessions.iter().map(|e| e.key).collect();
+    for entry in keys.iter() {
+        assert!(rt.state.session_unfinished(SessionKey::Play(*entry)));
+    }
+    let close = format!("close-play-{}", keys[1]);
+    tab_to(&mut rt, &close);
+    letter(&mut rt, " ");
+    assert!(rt.presented("close-session-confirm").is_some());
+    assert_eq!(focused(&rt).as_deref(), Some("close-session-cancel"));
+    // The page behind hears nothing.
+    let flipped = rt.state.flipped();
+    letter(&mut rt, "f");
+    assert_eq!(rt.state.flipped(), flipped);
+    for key in [Key::Enter, Key::Escape] {
+        press(&mut rt, key);
+        assert_eq!(rt.state.sessions.closing, None);
+        assert_eq!(rt.state.play.sessions.len(), 3);
+        assert_eq!(focused(&rt), Some(close.clone()));
+        letter(&mut rt, " ");
+    }
+    tab_to(&mut rt, "close-session-confirm");
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.play.sessions.iter().all(|e| e.key != keys[1]));
+    assert_eq!(rt.state.sessions.closing, None);
+    let row = focused(&rt).expect("focus stays in the list");
+    assert!(row.starts_with("play-session-"), "{row}");
+}
+
+#[test]
+fn an_analysis_asks_and_a_finished_review_closes_at_once() {
+    let mut rt = runtime(fixtures::workspace_scene(), WIDE);
+    let running = rt.state.workspace.reviews[1].key;
+    assert!(rt.state.workspace.reviews[1].progress().is_some());
+    let count = rt.state.workspace.reviews.len();
+    tap(&mut rt, &format!("close-session-{running}"));
+    assert_eq!(rt.state.workspace.reviews.len(), count);
+    tap(&mut rt, "close-session-confirm");
+    assert_eq!(rt.state.workspace.reviews.len(), count - 1);
+
+    let mut rt = runtime(State::fixture(), WIDE);
+    let done = rt.state.workspace.reviews[0].key;
+    assert!(!rt.state.session_unfinished(SessionKey::Review(done)));
+    tap(&mut rt, &format!("close-session-{done}"));
+    assert!(rt.state.workspace.reviews.is_empty());
+}
 
 #[test]
 fn closing_a_match_in_the_middle_shows_its_neighbour() {

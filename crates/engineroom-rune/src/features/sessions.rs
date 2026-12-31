@@ -18,6 +18,8 @@ pub struct SessionSidebar {
     pub folder_menu: Option<(String, PointerPress)>,
     /// Anchor of the sidebar's own menu, opened away from any session.
     pub list_menu: Option<PointerPress>,
+    /// The unfinished session whose closing waits for an answer.
+    pub closing: Option<SessionKey>,
     pub folder_editor: Option<FolderEditor>,
     pub folder_name: TextEdit,
 }
@@ -34,6 +36,7 @@ impl Default for SessionSidebar {
             menu: None,
             folder_menu: None,
             list_menu: None,
+            closing: None,
             folder_editor: None,
             folder_name: TextEdit::new(""),
         }
@@ -54,6 +57,7 @@ impl SessionSidebar {
     pub(crate) fn dismiss(&mut self) {
         self.drag = None;
         self.menu = None;
+        self.closing = None;
         self.folder_editor = None;
         self.folder_menu = None;
         self.list_menu = None;

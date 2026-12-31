@@ -93,10 +93,99 @@ fn session_menu(key: SessionKey, trigger: El, s: &State, k: &Kit, layers: &mut V
             MenuItem::new("Fechar sessão")
                 .icon(&icons::CLOSE)
                 .danger(true)
-                .on_select(move |s: &mut State| s.close_session(key)),
+                .on_select_tx(move |s: &mut State, tx: &mut rune::Tx| close_session(s, key, tx)),
         )
         .on_close(|s: &mut State| s.close_session_menu());
     menu.build(k, layers)
+}
+
+/// Closes a session, asking first while a match or an analysis is unfinished.
+fn close_session(s: &mut State, key: SessionKey, tx: &mut rune::Tx) {
+    if s.session_unfinished(key) {
+        s.sessions.menu = None;
+        s.sessions.closing = Some(key);
+    } else {
+        finish_close(s, key, tx);
+    }
+}
+
+/// Closes a session and, for the keyboard, moves on to the row beside it.
+fn finish_close(s: &mut State, key: SessionKey, tx: &mut rune::Tx) {
+    let rows: Vec<SessionKey> = s
+        .session_groups()
+        .into_iter()
+        .filter(|group| {
+            group.folder.is_none_or(|folder| {
+                !s.preferences
+                    .sessions
+                    .collapsed_folders
+                    .contains(&folder.id)
+            })
+        })
+        .flat_map(|group| group.entries)
+        .collect();
+    let at = rows.iter().position(|row| *row == key);
+    let beside = at.and_then(|at| rows.get(at + 1).or_else(|| rows.get(at.checked_sub(1)?)));
+    let beside = beside.map_or_else(|| "start-nav".into(), |row| row_key(*row));
+    s.close_session(key);
+    if tx.focus_visible() {
+        tx.focus(beside, true);
+    }
+}
+
+fn row_key(session: SessionKey) -> String {
+    match session {
+        SessionKey::Review(key) => format!("session-{key}"),
+        SessionKey::Play(key) => format!("play-session-{key}"),
+    }
+}
+
+/// Asks before an unfinished session closes. It opens on the answer that
+/// keeps the session, so neither Enter nor Escape can lose it by accident.
+fn close_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
+    let Some(session) = s.sessions.closing else {
+        return;
+    };
+    let (title, description) = match session {
+        SessionKey::Play(_) => (
+            "Fechar a partida?",
+            "A partida ainda não terminou. Depois de fechada, não dá para retomá-la.",
+        ),
+        SessionKey::Review(_) => (
+            "Fechar a revisão?",
+            "A análise ainda não terminou. Fechar interrompe a análise e tira a revisão da lista.",
+        ),
+    };
+    let answers = row()
+        .flex_wrap()
+        .justify_end()
+        .w_full()
+        .gap(8.0)
+        .child(
+            ui::action(
+                "close-session-cancel",
+                ui::escape_button("Manter aberta").control_size(ControlSize::ExtraLarge),
+                k,
+            )
+            .autofocus()
+            .press_on_return()
+            .on_press(|s: &mut State| s.sessions.closing = None),
+        )
+        .child(
+            ui::danger_button("close-session-confirm", "Fechar sessão", k)
+                .press_on_return()
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| finish_close(s, session, tx)),
+        );
+    Dialog::new("close-session-dialog", title)
+        .description(description)
+        .open(true)
+        .width(420.0)
+        .fit()
+        .body_padded(true)
+        .close_label("Fechar")
+        .on_close(|s: &mut State| s.sessions.closing = None)
+        .child(answers)
+        .build(k, layers);
 }
 
 /// Collapses or expands the sidebar. Focus inside it would leave with its
@@ -242,7 +331,7 @@ fn session_row(
     )
     .group_opacity(0.0, 1.0)
     .key(close_key)
-    .on_press(move |s: &mut State| s.close_session(session));
+    .on_press(move |s: &mut State, tx: &mut rune::Tx| close_session(s, session, tx));
     let trailing = row()
         .key("session-end")
         .role("group")
@@ -351,10 +440,7 @@ pub(crate) fn reveal_session(s: &mut State, tx: &mut rune::Tx) {
             {
                 format!("folder-toggle-{}", folder.id)
             }
-            _ => match session {
-                SessionKey::Play(id) => format!("play-session-{id}"),
-                SessionKey::Review(id) => format!("session-{id}"),
-            },
+            _ => row_key(session),
         };
         tx.scroll_into_view(key);
     }
@@ -851,6 +937,7 @@ pub fn view(
         );
     }
     folder_dialog(s, k, layers);
+    close_dialog(s, k, layers);
     let open = s.sidebar.is_open();
     let mut shell = row().key("shell").w_full().h_full().fill(k.c.bg_deep);
     if open {
@@ -1913,6 +2000,9 @@ mod tests {
             .expect("close menu item");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert_eq!(rt.state.sessions.closing, Some(SessionKey::Play(key)));
+        tap(&mut rt, "close-session-confirm");
         settle(&mut rt);
         assert!(rt.state.play.sessions.iter().all(|entry| entry.key != key));
         assert!(rt.find(&row).is_none());

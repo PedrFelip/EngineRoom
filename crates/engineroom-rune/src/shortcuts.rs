@@ -64,6 +64,7 @@ pub fn capture(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
 pub fn layer_open(s: &State) -> bool {
     s.palette.open
         || s.sessions.folder_editor.is_some()
+        || s.sessions.closing.is_some()
         || s.sessions.menu.is_some()
         || s.sessions.folder_menu.is_some()
         || s.sessions.list_menu.is_some()

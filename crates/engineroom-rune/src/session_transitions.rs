@@ -185,6 +185,9 @@ impl State {
     fn forget_session(&mut self, key: SessionKey) {
         self.sessions.cancel_drag_of(key);
         self.sessions.menu = None;
+        if self.sessions.closing == Some(key) {
+            self.sessions.closing = None;
+        }
         // Keys are handed out again after a restart.
         if self.sessions.last_visited == Some(key) {
             self.sessions.last_visited = None;
