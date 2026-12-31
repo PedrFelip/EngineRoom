@@ -62,6 +62,7 @@ pub(crate) struct ReviewData {
     training_counts: [std::cell::OnceCell<usize>; 2],
     mistake_counts: [std::cell::OnceCell<usize>; 2],
     pub real_progress: Option<(usize, usize)>,
+    pub partial: Partial,
     pub bridge_error: Option<String>,
     pub session: crate::review_session::ReviewSession,
     pub live_results: LiveResults,
@@ -74,6 +75,29 @@ pub(crate) struct ReviewData {
     pub manual_time: bool,
     /// Player whose moves the critical list, training and Luau exports use.
     pub focus: LearningFocus,
+}
+
+/// What a running analysis has found so far, replaced by its result.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Partial {
+    /// White's winning chances by position; `None` until it is analysed.
+    win_pct: Vec<Option<f32>>,
+    /// The whole game was read once and its critical moves are being searched
+    /// again. Progress counts from zero in this second stage.
+    pub refining: bool,
+}
+
+impl Partial {
+    pub(crate) fn win_pct(&self, position: usize) -> Option<f32> {
+        self.win_pct.get(position).copied().flatten()
+    }
+
+    pub(crate) fn record(&mut self, position: usize, positions: usize, win_pct: f32) {
+        if position < positions {
+            self.win_pct.resize(positions, None);
+            self.win_pct[position] = Some(win_pct);
+        }
+    }
 }
 
 impl Default for ReviewData {
@@ -90,6 +114,7 @@ impl Default for ReviewData {
             training_counts: Default::default(),
             mistake_counts: Default::default(),
             real_progress: None,
+            partial: Partial::default(),
             bridge_error: None,
             session: Default::default(),
             live_results: Default::default(),
@@ -248,6 +273,8 @@ impl ReviewData {
         (
             self.real_result.is_some(),
             self.real_progress,
+            self.partial.refining,
+            self.partial.win_pct.iter().flatten().count(),
             self.profile as u8,
             self.depth,
             self.manual_time,
@@ -333,7 +360,18 @@ impl WorkspaceReview {
         match envelope.event {
             Event::Progress { progress } => {
                 let resumed = self.data.real_progress.is_none() && self.data.bridge_error.is_none();
-                self.data.real_progress = Some((progress.completed, progress.total));
+                // Wrapping up counts every position again: keep the last stage
+                // on screen instead of going back to the first one.
+                if progress.stage != "finalizing" || self.data.real_progress.is_none() {
+                    self.data.real_progress = Some((progress.completed, progress.total));
+                    self.data.partial.refining = progress.stage == "refinement";
+                }
+                if let Some(update) = progress.update {
+                    let positions = self.data.game.positions().len();
+                    self.data
+                        .partial
+                        .record(update.index, positions, update.win_pct as f32);
+                }
                 (false, resumed)
             }
             Event::Completed { result } => {
@@ -348,6 +386,7 @@ impl WorkspaceReview {
                 }
                 self.data.set_result(Some(result));
                 self.data.real_progress = None;
+                self.data.partial = Partial::default();
                 if !std::mem::take(&mut self.data.live_during_review) {
                     self.data.live_key = None;
                 }
@@ -799,6 +838,7 @@ impl State {
         match opened {
             Ok(()) => {
                 data.session.open(id);
+                data.partial = Partial::default();
                 data.bridge_error = None;
                 data.live_during_review = live_during_review;
                 if data.real_result.is_none() {
@@ -930,6 +970,7 @@ impl WorkspaceReview {
                 training_counts: Default::default(),
                 mistake_counts: Default::default(),
                 real_progress: progress,
+                partial: Partial::default(),
                 bridge_error: None,
                 session: Default::default(),
                 live_results: Default::default(),
@@ -970,7 +1011,10 @@ impl State {
                 id: id.clone(),
                 config,
             }) {
-                Ok(()) => entry.data.session.open(id),
+                Ok(()) => {
+                    entry.data.session.open(id);
+                    entry.data.partial = Partial::default();
+                }
                 Err(error) => {
                     entry.data.bridge_error = Some(error.to_string());
                     entry.data.real_progress = None;
@@ -1230,5 +1274,63 @@ mod tests {
             Some(keys[1]),
             "removing an earlier entry keeps the cached slot on the same key"
         );
+    }
+
+    #[test]
+    fn partial_evaluations_follow_the_analysis_until_its_result() {
+        use super::{Partial, State, WorkspaceReview};
+        use engineroom_backend::review::types::{Envelope, Event, Progress, WinPctUpdate};
+        let mut state = State::fixture();
+        let result = state.data().result().clone().expect("fixture result");
+        let data = state.data_mut();
+        data.set_result(None);
+        data.session.open("first".into());
+        let entry = state.workspace.active.expect("active review");
+        let entry = state.review_mut_by_key(entry).expect("open review");
+        let mut sequence = 0;
+        let mut send = |entry: &mut WorkspaceReview, event| {
+            sequence += 1;
+            entry.apply_envelope(Envelope {
+                session_id: "first".into(),
+                sequence,
+                request_id: None,
+                event,
+            });
+        };
+        let progress = |stage: &str, index, win_pct| Event::Progress {
+            progress: Progress {
+                stage: stage.into(),
+                completed: 1,
+                total: 17,
+                current_ply: index,
+                phase: None,
+                cached_positions: 0,
+                engine_positions: 1,
+                remaining_budget_ms: None,
+                update: Some(WinPctUpdate { index, win_pct }),
+            },
+        };
+        send(entry, progress("triage", 3, 60.0));
+        assert_eq!(entry.data.partial.win_pct(3), Some(60.0));
+        assert_eq!(entry.data.partial.win_pct(2), None);
+        assert!(!entry.data.partial.refining);
+        // A position outside the game is ignored.
+        send(entry, progress("triage", 999, 60.0));
+        assert_eq!(entry.data.partial.win_pct(999), None);
+        send(entry, progress("refinement", 3, 40.0));
+        assert_eq!(entry.data.partial.win_pct(3), Some(40.0));
+        assert!(entry.data.partial.refining);
+        // Wrapping up keeps the last stage on screen instead of going back.
+        let refined = entry.data.real_progress;
+        let mut finalizing = progress("finalizing", 3, 40.0);
+        if let Event::Progress { progress } = &mut finalizing {
+            progress.completed = 17;
+            progress.update = None;
+        }
+        send(entry, finalizing);
+        assert!(entry.data.partial.refining);
+        assert_eq!(entry.data.real_progress, refined);
+        send(entry, Event::Completed { result });
+        assert_eq!(entry.data.partial, Partial::default());
     }
 }

@@ -288,6 +288,13 @@ impl State {
     pub fn real_result(&self) -> &Option<engineroom_backend::review::types::ReviewResult> {
         self.data().result()
     }
+    /// Whether the move at `ply` still waits for the running first analysis.
+    pub fn awaits_analysis(&self, ply: usize) -> bool {
+        let data = self.data();
+        data.real_progress.is_some()
+            && data.result().is_none()
+            && data.partial.win_pct(ply).is_none()
+    }
     pub fn real_progress(&self) -> Option<(usize, usize)> {
         self.data().real_progress
     }

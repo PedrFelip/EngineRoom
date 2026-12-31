@@ -339,6 +339,21 @@ fn panel_body(s: &State, k: &Kit, stacked: bool) -> El {
                         )
                         .wrap()
                         .w_full(),
+                    )
+                    .child(
+                        // The chosen script was already read: the same text
+                        // would fail again, so that way out is another script.
+                        row().child(if preview.policy == PolicyChoice::Custom {
+                            ui::button("preview-script", "Trocar script", k).on_press(
+                                |s: &mut State| {
+                                    s.close_annotation_preview();
+                                    s.review.export_open = true;
+                                },
+                            )
+                        } else {
+                            ui::button("preview-retry", "Tentar de novo", k)
+                                .on_press(State::open_annotation_preview)
+                        }),
                     ),
             );
         }

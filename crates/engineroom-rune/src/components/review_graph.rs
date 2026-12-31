@@ -299,6 +299,13 @@ fn meter_score(evaluation: Evaluation) -> String {
 
 pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     let evaluation = evaluation_with(s, frame);
+    // The running analysis already knows who is ahead here, not yet by how much.
+    let data = s.data();
+    let partial = (s.page == crate::state::Page::Review
+        && matches!(evaluation, Evaluation::Loading)
+        && data.active_variation.is_none())
+    .then(|| data.partial.win_pct(data.ply))
+    .flatten();
     let value = if s.page == crate::state::Page::Play {
         match evaluation {
             Evaluation::Scored { white_cp, .. } => {
@@ -307,7 +314,9 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             _ => 50.0,
         }
     } else {
-        frame.position().map_or(50.0, |p| p.win_pct as f32)
+        partial
+            .or(frame.position().map(|p| p.win_pct as f32))
+            .unwrap_or(50.0)
     };
     const PAD: f32 = 1.0;
     const W: f32 = METER_WIDTH;
@@ -348,10 +357,12 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         );
     // Without a settled score the rail stays neutral instead of implying a
     // 50/50 position, and the advantage marker is omitted.
-    if matches!(evaluation, Evaluation::Scored { .. }) {
+    let scored = partial.is_some() || matches!(evaluation, Evaluation::Scored { .. });
+    if scored {
         track = track
             .child(
-                el().size(track_w, white_h)
+                el().key("evaluation-fill")
+                    .size(track_w, white_h)
                     .absolute(0.0, white_top)
                     .linear_gradient(
                         std::f32::consts::FRAC_PI_2,
@@ -382,8 +393,10 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             );
     }
     // Written on the side that is ahead, whose half always holds the text.
-    let black_ahead = matches!(evaluation, Evaluation::Scored { white_cp, .. } if white_cp < 0);
-    let scored = matches!(evaluation, Evaluation::Scored { .. });
+    let black_ahead = match evaluation {
+        Evaluation::Scored { white_cp, .. } => white_cp < 0,
+        _ => partial.is_some_and(|value| value < 50.0),
+    };
     const SCORE_HEIGHT: f32 = 20.0;
     let at_top = black_ahead != s.flipped();
     let track = track.child(
@@ -430,11 +443,13 @@ pub fn meter(s: &State, _k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
         .child(track)
 }
 
-pub(super) struct Chart<'a> {
-    pub positions: &'a [engineroom_backend::review::types::PositionAnalysis],
+pub(super) struct Chart {
+    /// White's winning chances after each move, `None` while not analysed.
+    pub win_pct: Vec<Option<f32>>,
+    /// Score of the current position, shown in the legend.
+    pub score: Option<String>,
     pub count: usize,
     pub ply: usize,
-    pub turn: Side,
     pub dark: bool,
     /// Drawn size: the shape stretches to its box, so round marks need both.
     pub width: f32,
@@ -445,13 +460,18 @@ pub(super) struct Chart<'a> {
     pub marks: Vec<(usize, Color)>,
 }
 
-/// The chart of an analyzed review, marking both players' mistakes.
+/// The chart of a review, marking both players' mistakes. While the first
+/// analysis runs, the curve grows with every position it finishes.
 pub(super) fn timeline(s: &State, [width, height]: [f32; 2], legend: bool, k: &Kit) -> Option<El> {
     let data = s.data();
-    let result = data.result().as_ref()?;
+    let count = data.game.moves.len();
+    let result = data.result().as_ref();
+    if result.is_none() && data.real_progress.is_none() {
+        return None;
+    }
     let marks = result
-        .moves
-        .iter()
+        .into_iter()
+        .flat_map(|result| &result.moves)
         .map(|m| {
             (
                 m.played.ply,
@@ -463,10 +483,19 @@ pub(super) fn timeline(s: &State, [width, height]: [f32; 2], legend: bool, k: &K
         .collect();
     Some(chart(
         Chart {
-            positions: &result.positions,
-            count: data.game.moves.len(),
+            win_pct: (0..=count)
+                .map(|i| match result {
+                    Some(result) => {
+                        Some(result.positions.get(i).map_or(50.0, |p| p.win_pct as f32))
+                    }
+                    None => data.partial.win_pct(i),
+                })
+                .collect(),
+            score: result
+                .and_then(|result| result.positions.get(data.ply))
+                .map(|p| score(white_cp(data.game.positions()[data.ply].turn(), p.cp))),
+            count,
             ply: data.ply,
-            turn: data.game.positions()[data.ply].turn(),
             dark: s.preferences.appearance == Appearance::Dark,
             width,
             height,
@@ -477,28 +506,32 @@ pub(super) fn timeline(s: &State, [width, height]: [f32; 2], legend: bool, k: &K
     ))
 }
 
-fn chart(model: Chart<'_>, k: &Kit) -> El {
+fn chart(model: Chart, k: &Kit) -> El {
     let Chart {
-        positions,
+        win_pct,
+        score,
         count,
         ply,
-        turn,
         dark,
         width,
         height,
         legend: with_legend,
         marks,
     } = model;
-    let win_pct = |i: usize| positions.get(i).map_or(50.0, |p| p.win_pct as f32);
-    let samples: Vec<[f32; 2]> = (0..=count)
-        .map(|i| {
-            [
-                i as f32 / count.max(1) as f32 * width,
-                height * (1.0 - win_pct(i) / 100.0),
-            ]
+    let known = |i: usize| win_pct.get(i).copied().flatten();
+    let height_at = |i: usize| height * (1.0 - known(i).unwrap_or(50.0) / 100.0);
+    let samples: Vec<Option<[f32; 2]>> = (0..=count)
+        .map(|i| known(i).map(|_| [i as f32 / count.max(1) as f32 * width, height_at(i)]))
+        .collect();
+    // Positions can finish out of order: a gap splits the curve, never bridges it.
+    let curves: Vec<Curve> = samples
+        .split(Option::is_none)
+        .filter(|run| run.len() > 1)
+        .map(|run| {
+            let run: Vec<[f32; 2]> = run.iter().copied().flatten().collect();
+            Curve::new(&run, height / 2.0)
         })
         .collect();
-    let curve = Curve::new(&samples, height / 2.0);
     drop(samples);
     let white_line = if dark {
         oklch(0.967, 0.001, 286.4)
@@ -517,7 +550,7 @@ fn chart(model: Chart<'_>, k: &Kit) -> El {
         black_line.alpha(0.12)
     };
     let x = ply as f32 / count.max(1) as f32 * width;
-    let y = height * (1.0 - win_pct(ply) / 100.0);
+    let y = height_at(ply);
     let mut shape = phases(Shape::new(), count, width, height, k.c.text_base);
     for y in [height / 4.0, height * 3.0 / 4.0] {
         shape = dashed(shape, [0.0, y], [width, y], k.c.border_base);
@@ -533,7 +566,7 @@ fn chart(model: Chart<'_>, k: &Kit) -> El {
         let x = boundary as f32 / count.max(1) as f32 * width;
         shape = dashed(shape, [x, 0.0], [x, height], k.c.border_base);
     }
-    for (above, line) in curve.parts() {
+    for (above, line) in curves.iter().flat_map(Curve::parts) {
         if line.len() >= 2 {
             let mut area = Vec::with_capacity(line.len() + 2);
             area.extend_from_slice(line);
@@ -542,38 +575,41 @@ fn chart(model: Chart<'_>, k: &Kit) -> El {
             shape = shape.fill(area, if above { white_fill } else { black_fill });
         }
     }
-    for (above, line) in curve.parts() {
+    for (above, line) in curves.iter().flat_map(Curve::parts) {
         shape = shape.stroke(line, 2.0, if above { white_line } else { black_line });
     }
     for (ply, color) in marks {
         let x = (ply as f32 / count.max(1) as f32 * width).clamp(5.0, width - 5.0);
-        let y = (height * (1.0 - win_pct(ply) / 100.0)).clamp(5.0, height - 5.0);
+        let y = height_at(ply).clamp(5.0, height - 5.0);
         shape = shape
             .fill(circle_pts(x, y, 5.0), k.c.bg_deep)
             .fill(circle_pts(x, y, 3.5), color);
     }
-    let marker_x = x.clamp(9.0, width - 9.0);
-    let marker_y = y.clamp(9.0, height - 9.0);
-    let tip = circle_pts(marker_x, marker_y, 4.0);
-    shape = shape
-        .line([x, 0.0], [x, height], 1.0, LineCap::Butt, k.c.bg_accent)
-        .fill(
-            circle_pts(marker_x, marker_y, 9.0),
-            k.c.text_base.alpha(0.08),
-        )
-        .fill(tip.clone(), k.c.bg_base)
-        .stroke_with(
-            tip,
-            true,
-            1.75,
-            LineCap::Round,
-            if y <= height / 2.0 {
-                white_line
-            } else {
-                black_line
-            },
-        )
-        .view_box(width, height);
+    shape = shape.line([x, 0.0], [x, height], 1.0, LineCap::Butt, k.c.bg_accent);
+    // Without an evaluation there is no height to mark, only the move.
+    if known(ply).is_some() {
+        let marker_x = x.clamp(9.0, width - 9.0);
+        let marker_y = y.clamp(9.0, height - 9.0);
+        let tip = circle_pts(marker_x, marker_y, 4.0);
+        shape = shape
+            .fill(
+                circle_pts(marker_x, marker_y, 9.0),
+                k.c.text_base.alpha(0.08),
+            )
+            .fill(tip.clone(), k.c.bg_base)
+            .stroke_with(
+                tip,
+                true,
+                1.75,
+                LineCap::Round,
+                if y <= height / 2.0 {
+                    white_line
+                } else {
+                    black_line
+                },
+            );
+    }
+    shape = shape.view_box(width, height);
     let legend = |label, fill| {
         row()
             .center_y()
@@ -604,9 +640,7 @@ fn chart(model: Chart<'_>, k: &Kit) -> El {
                         .child(legend("Pretas", Color::BLACK)),
                 )
                 .child(ui::mono(
-                    positions
-                        .get(ply)
-                        .map_or_else(|| "—".into(), |p| score(white_cp(turn, p.cp))),
+                    score.unwrap_or_else(|| "—".into()),
                     13.0,
                     k.c.text_base,
                 ))

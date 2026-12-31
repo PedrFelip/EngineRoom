@@ -98,7 +98,7 @@ def tree(phase, wide=True):
                 control("training-controls"),
                 control("training-open-0"),
                 element("summary-title", [100, 320, 320, 20], text="Resultado do treino"),
-                element("summary-white", [100, 340, 320, 20], text="Brancas: 1 resolvidos"),
+                element("summary-white", [100, 340, 320, 20], text="Brancas: 1 resolvido"),
                 element("summary-solved", [100, 360, 320, 20], text="Resolvidos"),
             ],
             "accessibility": {"children": [ax_node("training-exit"), ax_node("training-open-0")]},

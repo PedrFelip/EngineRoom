@@ -310,8 +310,9 @@ fn progress(s: &State, k: &Kit) -> El {
         .key("training-progress")
         .role("group")
         .label(format!(
-            "Desafio {} de {total}, {solved} resolvidos",
-            current + 1
+            "Desafio {} de {total}, {}",
+            current + 1,
+            counted(solved, "resolvido")
         ))
         .gap(4.0)
         .w_full();
@@ -348,7 +349,7 @@ fn progress(s: &State, k: &Kit) -> El {
                     .grow(1.0),
                 )
                 .child(ui::label(
-                    format!("{solved} resolvidos"),
+                    counted(solved, "resolvido"),
                     12.0,
                     k.c.text_muted,
                 )),
@@ -858,6 +859,11 @@ fn stat(label: &str, value: usize, color: rune::Color, k: &Kit) -> El {
         .child(ui::label(label, 12.0, k.c.text_muted))
 }
 
+/// `1 resolvido`, `2 resolvidos`: Portuguese also takes the plural for zero.
+fn counted(count: usize, one: &str) -> String {
+    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
+}
+
 fn summary(s: &State, k: &Kit, stacked: bool) -> El {
     let counts = s.side_counts();
     let total = s.training.challenges.len();
@@ -876,8 +882,10 @@ fn summary(s: &State, k: &Kit, stacked: bool) -> El {
         .map(|(name, side)| {
             muted(
                 format!(
-                    "{name}: {} resolvidos · {} revelados · {} pulados",
-                    counts[side][3], counts[side][2], counts[side][1]
+                    "{name}: {} · {} · {}",
+                    counted(counts[side][3], "resolvido"),
+                    counted(counts[side][2], "revelado"),
+                    counted(counts[side][1], "pulado")
                 ),
                 k,
             )

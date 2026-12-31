@@ -709,13 +709,30 @@ fn review_settings_and_analysis_states_work() {
     tap(&mut rt, "dialog-lines/segment2");
     assert_eq!(rt.state.preferences.lines, 3);
     tap(&mut rt, "close");
-    rt.state.data_mut().set_result(None);
-    rt.state.data_mut().real_progress = Some((2, 17));
+    fixtures::analysing(&mut rt.state, 2);
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.presented("analysis-progress").is_some());
+    // The curve grows where the finished graph will be.
+    assert!(rt.presented("evaluation-graph").is_some());
+    assert!(!rt.state.awaits_analysis(1));
+    assert!(rt.state.awaits_analysis(2));
+    // So does the evaluation bar, on positions already read only.
+    rt.state.go_to(1);
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.presented("evaluation-fill").is_some());
+    rt.state.go_to(2);
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.presented("evaluation-fill").is_none());
     tap(&mut rt, "cancel-analysis");
     assert!(rt.state.real_progress().is_none());
+    assert!(!rt.state.awaits_analysis(2));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.presented("resume-analysis").is_some());
+    assert!(rt.presented("evaluation-graph").is_none());
     rt.state.bridge_error = Some("Falha de teste".into());
     rt.invalidate();
     rt.frame(0.0);
@@ -2386,4 +2403,55 @@ fn return_analyses_the_selected_game_and_only_selects_another() {
     enter(&mut rt);
     assert_eq!(rt.state.page, Page::Review);
     assert_eq!(rt.state.game().black, "Torre-Quieta");
+}
+
+#[test]
+fn an_invalid_game_is_reported_once_until_it_changes() {
+    let mut rt = runtime();
+    rt.state.navigate(Page::Home);
+    rt.state.import.pgn.replace_text("1. e4 e5 2. Invalid");
+    rt.invalidate();
+    tap(&mut rt, "start-review");
+    assert!(rt.state.import.error.is_some());
+    // The button is off now: pressing it does not touch the message.
+    rt.state.import.error = Some("lido".into());
+    rt.invalidate();
+    rt.frame(0.0);
+    let (x, y) = rt
+        .presented("start-review")
+        .map(|([x, y, w, h], _)| (x + w / 2.0, y + h / 2.0))
+        .expect("start button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    assert_eq!(rt.state.import.error.as_deref(), Some("lido"));
+}
+
+#[test]
+fn a_first_chesscom_search_has_a_single_way_out() {
+    let mut rt = runtime();
+    rt.state.navigate(Page::Home);
+    rt.state.import.chess.searched_username = "jogador".into();
+    rt.state.import.chess.loading = true;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.presented("chess-cancel").is_some());
+    assert!(rt.presented("chess-forget").is_none());
+}
+
+#[test]
+fn a_failed_annotation_preview_offers_a_way_on() {
+    use crate::features::export::{PolicyChoice, PreviewStatus};
+    let mut rt = runtime();
+    rt.state = fixtures::preview_scene(PolicyChoice::Coach, PreviewStatus::Error);
+    rt.state.export_select_policy(PolicyChoice::Coach);
+    rt.invalidate();
+    let before = rt.state.preview().expect("preview").error.clone();
+    tap(&mut rt, "preview-retry");
+    // Without a backend the new request fails too, with its own reason.
+    assert_ne!(rt.state.preview().expect("preview").error, before);
+    rt.state = fixtures::preview_scene(PolicyChoice::Custom, PreviewStatus::Error);
+    rt.invalidate();
+    tap(&mut rt, "preview-script");
+    assert!(rt.state.preview().is_none());
+    assert!(rt.state.review.export_open);
 }
