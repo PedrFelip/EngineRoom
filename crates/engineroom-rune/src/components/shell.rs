@@ -883,6 +883,13 @@ pub fn view(
             .on_double_press(|s: &mut State| s.sidebar.reset_width())
             .on_step(|s: &mut State, steps, _| {
                 s.sidebar.set_width(s.sidebar.width() + steps as f32 * 8.0)
+            })
+            .on_step_limit(|s: &mut State, end, _| {
+                s.sidebar.set_width(if end {
+                    s.sidebar.max_width()
+                } else {
+                    s.sidebar.min_width()
+                })
             });
         shell = shell.child(
             row()

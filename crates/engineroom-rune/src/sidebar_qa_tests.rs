@@ -119,3 +119,12 @@ fn collapsing_the_sidebar_moves_focus_to_its_button_only_from_inside() {
     assert_eq!(focused(&rt), before);
 }
 
+#[test]
+fn home_and_end_take_the_divider_to_its_limits() {
+    let mut rt = runtime(State::fixture(), WIDE);
+    tab_to(&mut rt, "sidebar-grip");
+    press(&mut rt, Key::End);
+    assert_eq!(rt.state.sidebar.width(), rt.state.sidebar.max_width());
+    press(&mut rt, Key::Home);
+    assert_eq!(rt.state.sidebar.width(), rt.state.sidebar.min_width());
+}
