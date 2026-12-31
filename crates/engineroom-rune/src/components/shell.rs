@@ -1272,6 +1272,36 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_reveals_the_active_game_after_reopening() {
+        let mut rt = crate::tests::runtime();
+        rt.set_viewport((720., 560.), 1.);
+        rt.state = crate::fixtures::play_scene(15);
+        let active = rt.state.play.active.unwrap();
+        let target = format!("play-session-{active}");
+        for open in [true, false, true] {
+            rt.state.sidebar.set_open(open);
+            rt.invalidate();
+            settle(&mut rt);
+            if open {
+                let rect = rt.presented(&target).expect("active game").0;
+                assert!(rect[1] >= 48. && rect[1] + rect[3] <= 512., "{rect:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn settings_keyboard_changes_sections_and_returns_to_trigger() {
+        let mut rt = crate::tests::runtime();
+        tap(&mut rt, "settings-nav");
+        tap(&mut rt, "settings-tabs/segment0");
+        key(&mut rt, Key::Down, false);
+        assert_eq!(focused(&rt).as_deref(), Some("settings-tabs/segment1"));
+        assert!(rt.presented("settings-analysis").is_some());
+        key(&mut rt, Key::Escape, false);
+        assert_eq!(focused(&rt).as_deref(), Some("settings-nav"));
+    }
+
+    #[test]
     fn collapsed_rail_navigates_without_sessions() {
         let mut rt = rune::App::new(crate::spec()).headless_runtime(
             (720.0, 560.0),
@@ -1288,6 +1318,7 @@ mod tests {
         assert_eq!(rt.state.page, Page::History);
         tap(&mut rt, "rail-settings");
         assert_eq!(rt.state.page, Page::Settings);
+        tap(&mut rt, "settings-close");
         tap(&mut rt, "rail-home");
         assert_eq!(rt.state.page, Page::Home);
         assert!(

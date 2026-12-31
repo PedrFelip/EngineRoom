@@ -18,6 +18,11 @@ for scene, selected in [('start', 'start-nav'), ('home-light', 'home-nav'), ('co
         assert not tree['warnings'], (path.name, tree['warnings'])
         assert not any(e.get('text') == 'ESPAÇO DE TRABALHO' for e in tree['elements']), path.name
         nodes = {n.get('key'): n for n in walk(tree['accessibility']) if n.get('key')}
+        if scene in ('settings', 'settings-light'):
+            assert nodes['settings-dialog']['role'] == 'dialog', path.name
+            assert 'click' in nodes['settings-close']['actions'], path.name
+            assert 'sidebar-list' not in nodes, 'modal must isolate background navigation'
+            continue
         if scene == 'demo-collapsed':
             assert 'sidebar-list' not in nodes or nodes['sidebar-list']['bounds'][2] == 0, path.name
             assert 'sidebar-logo' not in nodes, path.name

@@ -90,6 +90,10 @@ fn settings_change_theme_and_remember_preferences_across_navigation() {
     assert_eq!(rt.state.page, Page::Home);
     tap(&mut rt, "settings-nav");
     assert!(!rt.state.preferences.sound);
+    // The modal shields the session list until explicitly dismissed.
+    tap(&mut rt, "history-nav");
+    assert_eq!(rt.state.page, Page::Settings);
+    leave_settings(&mut rt);
     tap(&mut rt, "history-nav");
     assert_eq!(rt.state.page, Page::History);
     tap(&mut rt, "session-1");
@@ -1863,6 +1867,7 @@ fn pages_and_switchable_panels_have_stable_identities() {
     let about = present(&rt, "settings-about");
     let update = present(&rt, "update-check");
     assert!(contains(about, update), "settings-about keys the whole tab");
+    tap(&mut rt, "settings-close");
     tap(&mut rt, "play-nav");
     present(&rt, "play-setup-page");
     tap(&mut rt, "play-special-modes");
@@ -2454,4 +2459,50 @@ fn a_failed_annotation_preview_offers_a_way_on() {
     tap(&mut rt, "preview-script");
     assert!(rt.state.preview().is_none());
     assert!(rt.state.review.export_open);
+}
+
+#[test]
+fn settings_sections_search_and_close_at_both_widths() {
+    for size in [(720., 560.), (1220., 900.)] {
+        let mut rt = runtime();
+        let origin = rt.state.page;
+        rt.set_viewport(size, 1.);
+        rt.state.open_settings();
+        rt.invalidate();
+        for (idx, key) in ["preferences", "analysis", "shortcuts", "storage", "about"]
+            .iter()
+            .enumerate()
+        {
+            tap(&mut rt, &format!("settings-tabs/segment{idx}"));
+            assert!(
+                rt.presented(&format!("settings-{key}")).is_some(),
+                "{size:?} {key}"
+            );
+            if *key == "shortcuts" {
+                rt.state.shortcut_filter.replace_text("zzzzzz");
+                rt.invalidate();
+                rt.frame(0.);
+                assert!(rt.presented("shortcut-empty").is_some());
+                let clear = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.label.as_deref() == Some("Limpar busca"))
+                    .expect("search clear action");
+                let [x, y, w, h] = clear.rect;
+                rt.pointer_down(x + w / 2., y + h / 2.);
+                rt.pointer_up(x + w / 2., y + h / 2.);
+                for _ in 0..60 {
+                    rt.frame(1. / 60.);
+                }
+                assert!(rt.state.shortcut_filter.text.is_empty());
+                assert!(rt.presented("shortcut-empty").is_none());
+                rt.state.shortcut_filter.replace_text("Esc");
+                rt.invalidate();
+                rt.frame(0.);
+                assert!(rt.presented("shortcut-empty").is_none());
+            }
+        }
+        tap(&mut rt, "settings-close");
+        assert_eq!(rt.state.page, origin);
+    }
 }

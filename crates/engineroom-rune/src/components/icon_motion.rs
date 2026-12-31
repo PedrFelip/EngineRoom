@@ -337,4 +337,45 @@ mod tests {
         assert!(rt.state.icon_hover.hovered(Spot::Puzzle));
         assert!(rt.state.icon_hover.epoch > token);
     }
+
+    #[test]
+    fn settings_categories_play_on_hover_and_keep_the_clip_when_chosen() {
+        for reduced in [false, true] {
+            let mut rt = rune::App::new(crate::spec()).headless_runtime(
+                (1220., 900.),
+                rune::Env {
+                    system_dark: true,
+                    scale: 1.,
+                },
+            );
+            rt.state = State::fixture();
+            rt.state.preferences.reduced_motion = reduced;
+            rt.state.open_settings();
+            rt.invalidate();
+            for _ in 0..30 {
+                rt.frame(1. / 60.);
+            }
+            let spots = [
+                Spot::Preferences,
+                Spot::Analysis,
+                Spot::Shortcuts,
+                Spot::Data,
+                Spot::About,
+            ];
+            for (i, spot) in spots.into_iter().enumerate() {
+                let key = format!("settings-tabs/segment{i}");
+                let (x, y) = rt.find(&key).expect("settings category");
+                rt.pointer_move(x, y);
+                rt.frame(1. / 60.);
+                assert!(rt.state.icon_hover.hovered(spot), "{key}");
+                let clip = rt.state.icon_hover.playback(spot, !reduced);
+                assert_eq!(clip == AnimPlayback::progress(0.), reduced, "{key}");
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(1. / 60.);
+                assert_eq!(rt.state.icon_hover.playback(spot, !reduced), clip, "{key}");
+            }
+            assert_eq!(rt.state.section, crate::state::SettingsSection::About);
+        }
+    }
 }
