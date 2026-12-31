@@ -26,6 +26,10 @@ todos os jobs passarem. O AppImage também é executado em Ubuntu 24.04 depois
 do build no Ubuntu 22.04. A publicação é seguida pela sincronização de branches.
 O gate terminal `CI passed` exige sucesso de todos os checks.
 
+Depois da publicação, o workflow também abre um PR `hotfix/nix-v*` para `main`
+com a versão e o SHA-256 do novo AppImage. O Nix só passa a instalar a nova
+versão após o merge desse PR.
+
 Para retomar uma release interrompida, execute o workflow Release manualmente
 em `main`, informando uma tag existente. Tags avulsas e mudanças manuais de
 versão não publicam uma release.

@@ -100,6 +100,8 @@ Mantenha `engineroom-metrics` como dependência de desenvolvimento.
   ter `[[patch.unused]]`).
 - O sidecar baixado fica em `binaries/stockfish-<triple>`. Os pacotes o
   colocam ao lado do executável. Não inclua binários baixados no Git.
+- O pacote Nix (`flake.nix` e `nix/`) extrai o AppImage publicado. O workflow
+  Release abre um PR que atualiza `nix/release.json`; não edite a versão à mão.
 - Preserve `LICENSE`, `RUNE-LICENSE.txt` e avisos de terceiros nos pacotes.
 
 ## Releases

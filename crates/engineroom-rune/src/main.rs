@@ -1103,7 +1103,7 @@ fn spec() -> AppSpec<State> {
             }
             review_shortcut(s, key, tx)
         }),
-        ..AppSpec::new("EngineRoom · Rune", (1220.0, 900.0), initial_state, view)
+        ..AppSpec::new("EngineRoom", (1220.0, 900.0), initial_state, view)
     }
 }
 fn app() -> rune::App<State> {

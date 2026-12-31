@@ -127,6 +127,45 @@ exige também o patch de `sctk-adwaita`, que fica fora do grafo com
 `wayland-csd-frame` desativada. Valide as revisões com
 `cargo test --locked -p engineroom-rune rune_pin_and_patches_stay_consistent_and_used`.
 
+### Instalar com Nix
+
+O repositório é um flake para Linux x86_64. Com `nix-command` e `flakes`
+habilitados, execute sem instalar ou adicione ao seu perfil:
+
+```sh
+nix run github:PedrFelip/EngineRoom
+nix profile install github:PedrFelip/EngineRoom
+```
+
+O Nix baixa o AppImage da última release e extrai o aplicativo e o Stockfish 19,
+sem compilar. Atualize com `nix profile upgrade engineroom`; a atualização
+interna do app fica desativada.
+
+No NixOS, adicione o flake às entradas e o pacote à configuração:
+
+```nix
+{
+  inputs.engineroom.url = "github:PedrFelip/EngineRoom";
+
+  outputs = { nixpkgs, engineroom, ... }: {
+    nixosConfigurations.meu-host = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        ({ pkgs, ... }: {
+          environment.systemPackages = [
+            engineroom.packages.${pkgs.stdenv.hostPlatform.system}.default
+          ];
+        })
+      ];
+    };
+  };
+}
+```
+
+O app desenha com Vulkan. No NixOS, mantenha `hardware.graphics.enable = true`.
+Em outras distribuições, se o driver do sistema não carregar, use
+[nixGL](https://github.com/nix-community/nixGL).
+
 ## Começar um estudo e buscar
 
 **Início** retoma a última sessão, mostra a meta e o puzzle do dia e as três revisões
