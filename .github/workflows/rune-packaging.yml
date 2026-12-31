@@ -9,6 +9,13 @@ on:
 permissions:
   contents: read
 
+# Supersede an older preview on every relevant PR update, even if the new
+# scope chooses not to build an installer. Unrelated labels and manual runs
+# use independent groups; tagged releases call the reusable workflow directly.
+concurrency:
+  group: rune-preview-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'test-installers') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'test-installers') }}
+
 jobs:
   scope:
     name: Installer scope
@@ -46,11 +53,6 @@ jobs:
   installers:
     needs: scope
     if: needs.scope.outputs.build == 'true'
-    # Only preview builds share a PR group. Release and manual invocations
-    # must never be cancelled by a new PR commit.
-    concurrency:
-      group: rune-preview-${{ github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     uses: ./.github/workflows/rune-installers.yml
     with:
       ref: ${{ github.sha }}
