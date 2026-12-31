@@ -32,6 +32,10 @@ use rune::{AppSpec, Cx, El};
 use state::{Appearance, FrameAnalysis, Page, Profile, SettingsSection, State};
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.reduced_motion(s.preferences.reduced_motion);
+    if s.page == Page::Puzzles {
+        // Enter is also a shortcut of the page: a focused control goes first.
+        cx.press_on_return();
+    }
     let k = &theme::kit(s.preferences.appearance);
     if s.startup.enabled() && !s.startup.loaded {
         return components::ui::label("Restaurando sessões…", 14.0, k.c.text_muted).padding(16.0);
@@ -130,7 +134,8 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
     // Puzzles use no arrows, so a focused grip keeps its keys. Rune moves focus
     // there when the pressed button leaves the page.
     if s.page == Page::Puzzles {
-        if tx.key_repeat() {
+        // This handler hears a key before the focused control presses.
+        if tx.key_repeat() || (key.key == rune::Key::Enter && tx.focused().is_some()) {
             return false;
         }
         let flipped = s.puzzles.round.flipped;

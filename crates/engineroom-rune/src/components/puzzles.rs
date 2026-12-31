@@ -1430,7 +1430,7 @@ mod tests {
     use crate::state::Page;
 
     fn hub(reduced: bool) -> rune::Runtime<State> {
-        let mut rt = rune::App::new(crate::spec()).headless_runtime(
+        let mut rt = crate::app().headless_runtime(
             (1220.0, 900.0),
             rune::Env {
                 system_dark: true,
@@ -1500,6 +1500,82 @@ mod tests {
             }
             assert!(rt.find("puzzle-library-retry").is_none());
         }
+    }
+
+    fn settle(rt: &mut rune::Runtime<State>) {
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn press(rt: &mut rune::Runtime<State>, key: rune::Key) {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        settle(rt);
+    }
+
+    fn focused(rt: &rune::Runtime<State>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.key)
+    }
+
+    /// Walks the window with Tab, as a keyboard user reaches a control.
+    fn tab_to(rt: &mut rune::Runtime<State>, key: &str) {
+        for _ in 0..100 {
+            press(rt, rune::Key::Tab);
+            if focused(rt).as_deref() == Some(key) {
+                return;
+            }
+        }
+        panic!("Tab never reaches {key}");
+    }
+
+    #[test]
+    fn enter_presses_the_focused_control_before_the_page_shortcut() {
+        let mut rt = hub(false);
+        press(&mut rt, rune::Key::Enter);
+        assert!(rt.state.puzzles.training(), "nothing focused: it trains");
+
+        for (key, screen) in [
+            ("puzzle-library", Screen::Library),
+            ("puzzle-history", Screen::History),
+        ] {
+            let mut rt = hub(false);
+            tab_to(&mut rt, key);
+            press(&mut rt, rune::Key::Enter);
+            assert_eq!(rt.state.puzzles.screen, screen);
+        }
+        let mut rt = hub(false);
+        tab_to(&mut rt, "puzzle-records");
+        press(&mut rt, rune::Key::Enter);
+        assert!(rt.state.puzzles.records_open && !rt.state.puzzles.training());
+        tab_to(&mut rt, "close-session-1");
+        press(&mut rt, rune::Key::Enter);
+        assert!(rt.state.workspace.reviews.is_empty());
+        assert!(!rt.state.puzzles.training());
+
+        let mut rt = hub(false);
+        rt.state.puzzles = Training::fixture_celebrating();
+        rt.invalidate();
+        settle(&mut rt);
+        tab_to(&mut rt, "puzzle-flip");
+        let flipped = rt.state.puzzles.round.flipped;
+        press(&mut rt, rune::Key::Enter);
+        assert_ne!(rt.state.puzzles.round.flipped, flipped);
+        assert!(rt.state.puzzles.round.done(), "the puzzle stays");
+        // A square of a finished board has nothing to press.
+        let (x, y) = rt.find("square-e4").expect("square");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert_eq!(focused(&rt).as_deref(), Some("square-e4"));
+        press(&mut rt, rune::Key::Enter);
+        assert!(!rt.state.puzzles.round.done(), "it brings the next one");
+        assert!(rt.state.puzzles.training());
     }
 
     #[test]

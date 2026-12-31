@@ -24,6 +24,17 @@ pub fn promotion(key: &str) -> Option<shakmaty::Role> {
 /// Consume held Escape before Rune dismisses another layer. Promotion
 /// digits belong to the dialog even before its first button gains focus.
 pub fn capture(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    // A finished board takes no presses, so Enter on it still goes on.
+    if key.key == rune::Key::Enter
+        && s.page == Page::Puzzles
+        && s.puzzles.training()
+        && s.puzzles.round.done()
+        && !layer_open(s)
+        && !tx.key_repeat()
+        && tx.focused().is_some_and(|key| key.starts_with("square-"))
+    {
+        return s.puzzles.key(&key.key, s.preferences.reduced_motion);
+    }
     let rune::Key::Text(text) = &key.key else {
         return key.key == rune::Key::Escape && tx.key_repeat();
     };
