@@ -99,10 +99,7 @@ fn preferences(s: &State, k: &Kit) -> El {
                     "reduce-motion",
                     "Reduzir animações",
                     s.preferences.reduced_motion,
-                    |s| {
-                        s.preferences.reduced_motion = !s.preferences.reduced_motion;
-                        s.icon_hover.clear();
-                    },
+                    |s| s.preferences.reduced_motion = !s.preferences.reduced_motion,
                     k,
                 ),
                 k,
