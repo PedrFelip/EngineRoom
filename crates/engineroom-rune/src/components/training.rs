@@ -1011,7 +1011,7 @@ pub fn view(
             ui::label(header_status(s, docked), 12.0, k.c.text_muted)
                 .key("training-header-status")
                 .role("status"),
-            true,
+            None,
             k,
         ),
         Some(actions),

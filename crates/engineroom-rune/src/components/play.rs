@@ -627,7 +627,7 @@ pub fn view(
         )
         .children((!docked).then(|| review::panel_toggle(s, k)));
     let header = ui::bar_with(
-        review::players_title(s, ui::label(detail, 12.0, k.c.text_muted), true, k),
+        review::players_title(s, ui::label(detail, 12.0, k.c.text_muted), None, k),
         Some(bar),
     );
     let size = layout.play_board_size(docked, compact);

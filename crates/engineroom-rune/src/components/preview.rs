@@ -429,7 +429,8 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 12.0,
                 k.c.text_muted,
             ),
-            false,
+            // The bar also holds its margins and the way back.
+            Some(layout.width - 200.0),
             k,
         ),
         Some(exit_button("preview-exit", "Voltar à revisão", k)),

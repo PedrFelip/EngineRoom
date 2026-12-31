@@ -220,12 +220,19 @@ pub(super) fn flip_button(s: &State, k: &Kit) -> El {
 
 /// The bar's lead over a board: who plays, then the quieter detail. A short
 /// bar cuts the detail first, or the names when the detail is `news`.
-pub(super) fn players_title(s: &State, detail: El, news: bool, k: &Kit) -> El {
+///
+/// News always shows whole. Other details have `room` for the title and
+/// themselves, and leave when only a scrap of them would fit.
+pub(super) fn players_title(s: &State, detail: El, room: Option<f32>, k: &Kit) -> El {
+    const SCRAP: f32 = 120.0;
     let game = s.displayed_game();
-    let detail = if news {
-        row().child(detail)
-    } else {
-        col().grow(1.0).w(0.0).child(detail.truncate())
+    let title = format!("{} × {}", game.white, game.black);
+    let detail = match room {
+        None => Some(row().child(detail)),
+        Some(room) => {
+            let (taken, _) = rune::text::measure(&title, &[], k.ty.ui_medium, None);
+            (room - taken >= SCRAP).then(|| col().grow(1.0).w(0.0).child(detail.truncate()))
+        }
     };
     row()
         .key("players-title")
@@ -234,7 +241,7 @@ pub(super) fn players_title(s: &State, detail: El, news: bool, k: &Kit) -> El {
         .gap(10.0)
         .center_y()
         .child(
-            rune::text(format!("{} × {}", game.white, game.black))
+            rune::text(title)
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base)
                 .truncate()
@@ -242,7 +249,7 @@ pub(super) fn players_title(s: &State, detail: El, news: bool, k: &Kit) -> El {
                 .shrink()
                 .key("bar-title"),
         )
-        .child(detail.key("bar-detail"))
+        .children(detail.map(|detail| detail.key("bar-detail")))
 }
 
 pub(super) fn playback(s: &State, k: &Kit) -> El {
@@ -263,29 +270,13 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
         || format!("{position:02} / {total}"),
         |i| format!("V{} {position}/{total}", i + 1),
     );
-    let nav = |key: &str,
-               label: &str,
-               shortcut: &str,
-               icon: &'static Icon,
-               disabled: bool,
-               action: fn(&mut State)| {
-        ui::icon_feedback(
-            IconButton::new(icon)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Large)
-                .label(label)
-                .help(label)
-                .shortcut(shortcut)
-                .disabled(disabled)
-                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                    action(s);
-                    crate::reveal_move(s, tx);
-                })
-                .build(k),
-            k,
+    let step = |key: &str, name: &str, shortcut, glyph, disabled, action: fn(&mut State)| {
+        ui::step_button(key, name, Some(shortcut), glyph, disabled, k).on_press(
+            move |s: &mut State, tx: &mut rune::Tx| {
+                action(s);
+                crate::reveal_move(s, tx);
+            },
         )
-        .key(key)
-        .size(32.0, 32.0)
     };
     row()
         .key("playback")
@@ -295,16 +286,8 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
         .center_y()
         .h(36.0)
         .child(
-            row()
-                .key("move-navigation")
-                .role("group")
-                .label("Navegar pelos lances")
-                .gap(0.0)
-                .padding(1.0)
-                .center_y()
-                .radius(k.radius.md)
-                .fill(ui::well(k))
-                .child(nav(
+            ui::stepper("move-navigation", "Navegar pelos lances", k)
+                .child(step(
                     "first",
                     "Primeiro lance",
                     "Home",
@@ -312,7 +295,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                     position == 0,
                     State::first,
                 ))
-                .child(nav(
+                .child(step(
                     "previous",
                     "Lance anterior",
                     "←",
@@ -331,7 +314,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                         .w(72.0)
                         .center(),
                 )
-                .child(nav(
+                .child(step(
                     "next",
                     "Próximo lance",
                     "→",
@@ -339,7 +322,7 @@ pub(super) fn playback(s: &State, k: &Kit) -> El {
                     position >= total,
                     State::next,
                 ))
-                .child(nav(
+                .child(step(
                     "last",
                     "Último lance",
                     "End",
@@ -528,21 +511,23 @@ fn branches_at(s: &State, k: &Kit, root_ply: usize, indices: &[usize]) -> Option
                     Color::TRANSPARENT
                 });
             move_cell = move_cell.child(
-                Button::new(&caption)
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Large)
-                    .build(k)
-                    .key(format!("variation-{i}-move-{}", offset + 1))
-                    .label(format!(
-                        "Variação {}, {caption}{}",
-                        i + 1,
-                        if selected { ", lance atual" } else { "" }
-                    ))
-                    .fill(Color::TRANSPARENT)
-                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                        s.go_to_variation(i, offset + 1);
-                        crate::reveal_move(s, tx);
-                    }),
+                ui::action(
+                    &format!("variation-{i}-move-{}", offset + 1),
+                    Button::new(&caption)
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Large),
+                    k,
+                )
+                .label(format!(
+                    "Variação {}, {caption}{}",
+                    i + 1,
+                    if selected { ", lance atual" } else { "" }
+                ))
+                .fill(Color::TRANSPARENT)
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.go_to_variation(i, offset + 1);
+                    crate::reveal_move(s, tx);
+                }),
             );
             if s.preferences.feedback
                 && let Some(class) = &node.class
@@ -652,13 +637,8 @@ impl Branches {
 pub(crate) enum MoveRow {
     /// The variations rooted at this ply.
     Branches(usize),
-    /// Moves `start + 1 ..= start + len`; `split` when a branch cut a white
-    /// line after its first move (a spacer keeps the columns aligned).
-    Line {
-        start: usize,
-        len: usize,
-        split: bool,
-    },
+    /// Moves `start + 1 ..= start + len`.
+    Line { start: usize, len: usize },
 }
 
 impl MoveRow {
@@ -684,21 +664,18 @@ fn build_rows(s: &State) -> Vec<MoveRow> {
     while index < game.moves.len() {
         let start = index;
         let black = game.positions()[index].turn().is_black();
-        let mut split = false;
         for _ in 0..if black { 1 } else { 2 } {
             if index >= game.moves.len() {
                 break;
             }
             index += 1;
             if branches.any_at(index) {
-                split = game.positions()[index - 1].turn().is_white();
                 break;
             }
         }
         rows.push(MoveRow::Line {
             start,
             len: index - start,
-            split,
         });
         if branches.any_at(index) {
             branches.take_at(index);
@@ -798,7 +775,7 @@ pub(super) fn move_list(s: &State, k: &Kit) -> El {
             },
             move |s: &State, i| match index.rows.get(i) {
                 Some(&MoveRow::Branches(root)) => branch_row(s, &kit, root),
-                Some(&MoveRow::Line { start, len, split }) => move_line(s, &kit, start, len, split),
+                Some(&MoveRow::Line { start, len }) => move_line(s, &kit, start, len),
                 None => el(),
             },
         )
@@ -817,7 +794,7 @@ fn branch_row(s: &State, k: &Kit, root: usize) -> El {
     branches_at(s, k, root, &indices).unwrap_or_else(el)
 }
 
-fn move_line(s: &State, k: &Kit, start: usize, len: usize, split: bool) -> El {
+fn move_line(s: &State, k: &Kit, start: usize, len: usize) -> El {
     let game = s.displayed_game();
     let playing = s.page == Page::Play;
     let cursor = if playing { s.play.cursor() } else { s.ply() };
@@ -841,7 +818,7 @@ fn move_line(s: &State, k: &Kit, start: usize, len: usize, split: bool) -> El {
         .w(32.0),
     );
     if position.turn().is_black() {
-        line = line.child(el().grow(1.0));
+        line = line.child(el().w(0.0).grow(1.0));
     }
     for index in start..(start + len).min(game.moves.len()) {
         let position = &game.positions()[index];
@@ -866,6 +843,7 @@ fn move_line(s: &State, k: &Kit, start: usize, len: usize, split: bool) -> El {
                 notation,
                 if selected { ", lance atual" } else { "" }
             ))
+            .w(0.0)
             .grow(1.0)
             .min_w(0.0)
             .h(32.0)
@@ -911,8 +889,9 @@ fn move_line(s: &State, k: &Kit, start: usize, len: usize, split: bool) -> El {
         }
         line = line.child(cell);
     }
-    if split {
-        line = line.child(el().grow(1.0));
+    // Keep White in its column while waiting for Black or before a branch.
+    if len == 1 && position.turn().is_white() {
+        line = line.child(el().w(0.0).grow(1.0));
     }
     line
 }
@@ -1293,13 +1272,16 @@ pub fn view(
         .child(
             Menu::new(MENU)
                 .trigger(
-                    IconButton::new(&super::icons::MORE)
-                        .variant(IconButtonVariant::GhostMuted)
-                        .control_size(ControlSize::Large)
-                        .label("Mais ações da revisão")
-                        .help("Mais ações")
-                        .build(k)
-                        .on_press(|s: &mut State| s.review.menu_open = !s.review.menu_open),
+                    ui::icon_feedback(
+                        IconButton::new(&super::icons::MORE)
+                            .variant(IconButtonVariant::GhostMuted)
+                            .control_size(ControlSize::Large)
+                            .label("Mais ações da revisão")
+                            .help("Mais ações")
+                            .build(k),
+                        k,
+                    )
+                    .on_press(|s: &mut State| s.review.menu_open = !s.review.menu_open),
                 )
                 .open(s.review.menu_open)
                 .build_trigger(k),
@@ -1311,7 +1293,9 @@ pub fn view(
         players_title(
             s,
             subtitle,
-            s.export_in_progress() || s.export_outcome().is_some(),
+            // The bar also holds its margins and up to four icon buttons.
+            (!s.export_in_progress() && s.export_outcome().is_none())
+                .then_some(layout.width - 200.0),
             k,
         ),
         Some(actions),
