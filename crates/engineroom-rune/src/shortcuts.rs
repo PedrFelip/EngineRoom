@@ -66,7 +66,8 @@ pub fn layer_open(s: &State) -> bool {
             Page::Home | Page::Start => {
                 s.import.profile_open || s.import.chess.speed_open || s.import.chess.outcome_open
             }
-            Page::Configure | Page::Play => false,
+            Page::Play => s.resign_pending(),
+            Page::Configure => false,
         }
 }
 

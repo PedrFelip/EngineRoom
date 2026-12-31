@@ -29,6 +29,7 @@ impl State {
     pub(super) fn begin_transition(&mut self, to: Page, cause: Cause) -> Transition {
         let plan = Transition::plan(self.page, to, cause);
         self.board_drag = None;
+        self.cancel_resign();
         // Training and the annotation preview belong to the visible review;
         // any page change or session selection ends them.
         self.exit_training();

@@ -19,6 +19,7 @@ impl State {
             && self.history.menu.is_none()
             && !self.history.delete_pending
             && self.promotion_pending().is_none()
+            && !self.resign_pending()
             && self.puzzles.round.promotion.is_none()
             && !(self.training_active() && self.training.intro_running())
     }

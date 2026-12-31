@@ -178,6 +178,8 @@ pub struct Play {
     /// Last issued engine request id, shared by moves and training aids.
     pub request: u64,
     pub idle: IdleBoard,
+    /// Key of the match whose resignation awaits an answer. Never saved.
+    pub confirm_resign: Option<u64>,
 }
 impl Default for Play {
     fn default() -> Self {
@@ -195,6 +197,7 @@ impl Default for Play {
             side: Side::White,
             request: 0,
             idle: IdleBoard::default(),
+            confirm_resign: None,
         }
     }
 }

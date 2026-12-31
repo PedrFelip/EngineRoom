@@ -1505,6 +1505,7 @@ fn plays_stockfish_and_opens_the_completed_game_for_review_at_minimum_size() {
         "Stockfish opens when human chooses black"
     );
     tap(&mut rt, "play-resign");
+    tap(&mut rt, "play-resign-confirm");
     tap(&mut rt, "play-new");
     tap(&mut rt, "play-color/segment0");
     tap(&mut rt, "play-start");
@@ -1512,6 +1513,7 @@ fn plays_stockfish_and_opens_the_completed_game_for_review_at_minimum_size() {
     tap(&mut rt, "square-e4");
     assert_eq!(rt.state.play.game().expect("match").game.moves, ["e4"]);
     tap(&mut rt, "play-resign");
+    tap(&mut rt, "play-resign-confirm");
     tap(&mut rt, "play-analyze");
     assert_eq!(rt.state.page, Page::Configure);
     assert_eq!(rt.state.game().moves, ["e4"]);
@@ -1650,6 +1652,7 @@ fn resigning_shows_the_result_before_analysis() {
         rt.frame(1.0 / 60.0);
     }
     tap(&mut rt, "play-resign");
+    tap(&mut rt, "play-resign-confirm");
     assert!(rt.presented("play-result-banner").is_some());
     assert!(rt.presented("play-analyze").is_some());
 }

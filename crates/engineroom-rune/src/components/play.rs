@@ -12,7 +12,7 @@ use crate::{
 };
 use rune::{El, ScrollSpec, col, el, row};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, Kit, SegmentedControl,
+    Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, Dialog, Kit, SegmentedControl,
 };
 use shakmaty::Position;
 
@@ -399,6 +399,53 @@ fn outcome(game: &Match) -> &'static str {
     }
 }
 
+/// Asks before a match ends by resignation. It opens on the answer that keeps
+/// the match, so neither Enter nor Escape can end it by accident.
+fn resign_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
+    let answers = row()
+        .flex_wrap()
+        .justify_end()
+        .w_full()
+        .gap(8.0)
+        .child(
+            ui::action(
+                "play-resign-cancel",
+                ui::escape_button("Continuar jogando").control_size(ControlSize::ExtraLarge),
+                k,
+            )
+            .autofocus()
+            .press_on_return()
+            .on_press(State::cancel_resign),
+        )
+        .child(
+            ui::danger_button("play-resign-confirm", "Desistir", k)
+                .press_on_return()
+                .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                    s.resign_play();
+                    // The button that opened the dialog leaves with the match.
+                    let reviewable = s.play.game().is_some_and(|game| !game.moves.is_empty());
+                    tx.focus(
+                        if reviewable {
+                            "play-analyze"
+                        } else {
+                            "play-new"
+                        },
+                        false,
+                    );
+                }),
+        );
+    Dialog::new("play-resign-dialog", "Desistir da partida?")
+        .description("A partida termina agora e conta como derrota.")
+        .open(s.resign_pending())
+        .width(420.0)
+        .fit()
+        .body_padded(true)
+        .close_label("Fechar")
+        .on_close(State::cancel_resign)
+        .child(answers)
+        .build(k, layers);
+}
+
 /// The match's actions: stacked in the panel, side by side under the board.
 fn actions(s: &State, k: &Kit, docked: bool) -> El {
     let mut actions = if docked {
@@ -466,8 +513,7 @@ fn actions(s: &State, k: &Kit, docked: bool) -> El {
                 );
             }
             actions = actions.child(
-                ui::action("play-resign", Button::new("Desistir"), k)
-                    .on_press(|s: &mut State| s.resign_play()),
+                ui::action("play-resign", Button::new("Desistir"), k).on_press(State::ask_resign),
             );
         }
     }
@@ -611,6 +657,7 @@ pub fn view(
         return setup(s, k, layout);
     }
     review::promotion_dialog(s, k, layers);
+    resign_dialog(s, k, layers);
     let compact = layout.stacked_review();
     let open = s.review_sidebar.is_open();
     let docked = open && !compact;
@@ -686,4 +733,118 @@ pub fn view(
     // The caller keys this wrapper `page-body`; keeping `play-page` on the
     // child preserves the page's own identity next to the other page roots.
     col().grow(1.0).min_h(0.0).w_full().child(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Key, KeyEvent, Runtime};
+
+    fn runtime(size: (f32, f32)) -> Runtime<State> {
+        let mut rt = crate::app().headless_runtime(
+            size,
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.state = crate::fixtures::play_scene(1);
+        rt.invalidate();
+        settle(&mut rt);
+        rt
+    }
+
+    fn settle(rt: &mut Runtime<State>) {
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn tap(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt);
+    }
+
+    fn press(rt: &mut Runtime<State>, key: Key) {
+        rt.key(KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        settle(rt);
+    }
+
+    fn result(rt: &Runtime<State>) -> Option<&'static str> {
+        rt.state.play.game().expect("match").result
+    }
+
+    fn focused(rt: &Runtime<State>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.key)
+    }
+
+    #[test]
+    fn resigning_asks_first_and_escape_keeps_the_match_and_the_place_in_it() {
+        for size in [(720.0, 560.0), (1440.0, 1080.0)] {
+            // At the live position, then while reading an earlier move.
+            for cursor in [8, 5] {
+                let mut rt = runtime(size);
+                rt.state.play_go_to(cursor);
+                rt.invalidate();
+                settle(&mut rt);
+                tap(&mut rt, "play-resign");
+                assert!(rt.state.resign_pending());
+                assert!(rt.presented("play-resign-confirm").is_some());
+                assert_eq!(result(&rt), None, "one click never ends the match");
+                assert_eq!(focused(&rt).as_deref(), Some("play-resign-cancel"));
+                // The board's shortcuts wait for the answer.
+                press(&mut rt, Key::Left);
+                press(&mut rt, Key::Text("f".into()));
+                assert_eq!(rt.state.play.cursor(), cursor);
+                assert!(!rt.state.flipped());
+                press(&mut rt, Key::Escape);
+                assert!(!rt.state.resign_pending());
+                assert!(rt.presented("play-resign-confirm").is_none());
+                assert_eq!(result(&rt), None);
+                assert_eq!(rt.state.play.cursor(), cursor, "only the dialog closed");
+                assert_eq!(focused(&rt).as_deref(), Some("play-resign"));
+                // Enter answers with the focused, harmless button.
+                tap(&mut rt, "play-resign");
+                press(&mut rt, Key::Enter);
+                assert!(!rt.state.resign_pending());
+                assert_eq!(result(&rt), None);
+                tap(&mut rt, "play-resign");
+                tap(&mut rt, "play-resign-confirm");
+                assert_eq!(result(&rt), Some("0-1"));
+                assert!(rt.presented("play-resign-confirm").is_none());
+                assert_eq!(focused(&rt).as_deref(), Some("play-analyze"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_pending_resignation_belongs_to_the_visible_match() {
+        let mut state = crate::fixtures::play_scene(2);
+        let key = state.play.active.expect("match");
+        let other = state.play.sessions[0].key;
+        assert_ne!(key, other);
+        state.ask_resign();
+        assert!(state.resign_pending());
+        state.activate_play(other);
+        assert!(!state.resign_pending());
+        state.activate_play(key);
+        assert!(
+            !state.resign_pending(),
+            "leaving the match drops the question"
+        );
+        state.ask_resign();
+        state.play.game_mut().expect("match").resign();
+        assert!(!state.resign_pending(), "a finished match asks nothing");
+        state.cancel_resign();
+        state.ask_resign();
+        assert_eq!(state.play.confirm_resign, None);
+    }
 }
