@@ -1230,3 +1230,5 @@ mod workspace_bench;
 
 #[cfg(test)]
 mod navigation_qa_tests;
+#[cfg(test)]
+mod sidebar_qa_tests;

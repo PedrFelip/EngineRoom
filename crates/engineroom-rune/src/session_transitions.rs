@@ -252,10 +252,13 @@ impl State {
             self.play.active = None;
         }
         self.forget_session(SessionKey::Play(key));
-        if let Some(index) = self.play.session_index(key) {
-            self.play.sessions.remove(index, |entry| entry.key);
-        }
-        if visible && let Some(next) = self.play.sessions.last() {
+        let Some(index) = self.play.session_index(key) else {
+            return;
+        };
+        self.play.sessions.remove(index, |entry| entry.key);
+        // As with reviews: the next match takes the place, or the new last one.
+        let last = self.play.sessions.len().saturating_sub(1);
+        if visible && let Some(next) = self.play.sessions.get(index.min(last)) {
             self.activate_play(next.key);
         }
     }

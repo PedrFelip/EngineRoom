@@ -1,0 +1,79 @@
+//! Keyboard, focus and data-loss checks of the sidebar and its sessions.
+use super::*;
+use rune::{Key, KeyEvent, Mods, Runtime};
+
+fn runtime(state: State, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = tests::runtime();
+    rt.set_viewport(size, 1.0);
+    rt.set_tab_visits_controls(true);
+    rt.state = state;
+    rt.invalidate();
+    settle(&mut rt);
+    rt
+}
+
+fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn tap(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+fn press(rt: &mut Runtime<State>, key: Key) {
+    let mods = Mods::default();
+    rt.key(KeyEvent { key, mods });
+    settle(rt);
+}
+
+fn letter(rt: &mut Runtime<State>, text: &str) {
+    press(rt, Key::Text(text.into()));
+}
+
+fn command(letter: char) -> KeyEvent {
+    KeyEvent {
+        key: Key::Command(letter),
+        mods: Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::default()
+        },
+    }
+}
+
+fn focused(rt: &Runtime<State>) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.focused)
+        .and_then(|e| e.key)
+}
+
+fn tab_to(rt: &mut Runtime<State>, key: &str) {
+    for _ in 0..60 {
+        if focused(rt).as_deref() == Some(key) {
+            return;
+        }
+        press(rt, Key::Tab);
+    }
+    panic!("{key} is out of Tab's reach");
+}
+
+const WIDE: (f32, f32) = (1220.0, 900.0);
+
+#[test]
+fn closing_a_match_in_the_middle_shows_its_neighbour() {
+    let mut s = fixtures::play_scene(4);
+    let keys: Vec<u64> = s.play.sessions.iter().map(|entry| entry.key).collect();
+    s.activate_play(keys[1]);
+    s.close_play(keys[1]);
+    assert_eq!(s.play.active, Some(keys[2]));
+    s.activate_play(keys[3]);
+    s.close_play(keys[3]);
+    assert_eq!(s.play.active, Some(keys[2]), "the last one steps back");
+}
+
