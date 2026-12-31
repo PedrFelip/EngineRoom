@@ -9,7 +9,7 @@ use crate::{
     state::{FrameAnalysis, State},
 };
 use engineroom_backend::puzzles::{Level, Overview, Topics};
-use rune::{Color, El, col, el, row};
+use rune::{Anim, Color, Curve, Easing, El, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Select};
 use shakmaty::Role;
 
@@ -30,26 +30,31 @@ pub fn view(
 
 /// A button that also shows its key.
 fn shortcut_button(key: &str, title: &str, shortcut: &str, primary: bool, k: &Kit) -> El {
-    Button::new(title)
-        .variant(if primary {
-            ButtonVariant::Submit
-        } else {
-            ButtonVariant::Neutral
-        })
-        .control_size(ControlSize::ExtraLarge)
-        .shortcut(shortcut)
-        .show_shortcut()
-        .build(k)
-        .key(key)
+    ui::action(
+        key,
+        Button::new(title)
+            .variant(if primary {
+                ButtonVariant::Submit
+            } else {
+                ButtonVariant::Neutral
+            })
+            .control_size(ControlSize::ExtraLarge)
+            .shortcut(shortcut)
+            .show_shortcut(),
+        k,
+    )
 }
+
 /// The bar of a screen reached from the hub.
 fn inner_bar(title: &str, k: &Kit) -> El {
-    let back = ui::escape_button("Voltar")
-        .variant(ButtonVariant::Ghost)
-        .control_size(ControlSize::Large)
-        .build(k)
-        .key("puzzle-home")
-        .on_press(|s: &mut State| s.puzzles.home());
+    let back = ui::action(
+        "puzzle-home",
+        ui::escape_button("Voltar")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Large),
+        k,
+    )
+    .on_press(|s: &mut State| s.puzzles.home());
     ui::bar(title, Some(back), k)
 }
 pub(super) fn progress_bar(label: &str, value: f32, color: Color, k: &Kit) -> El {
@@ -68,13 +73,6 @@ pub(super) fn progress_line(label: &str, value: f32, height: f32, color: Color, 
         .fill(k.c.layer_03)
         .child(el().h(height).radius(height / 2.).grow(value).fill(color))
         .child(el().grow(1. - value))
-}
-fn metric(label: &str, value: String, k: &Kit) -> El {
-    col()
-        .grow(1.)
-        .gap(4.)
-        .child(ui::label(label, 13., k.c.text_muted))
-        .child(ui::mono(value, 20., k.c.text_base))
 }
 /// Level name and XP inside it, over their bar.
 fn level(t: &Training, k: &Kit) -> El {
@@ -227,7 +225,7 @@ const WIDE: f32 = 860.;
 /// The rating, where it came from and the button that moves it.
 fn rating_card(t: &Training, width: f32, curve: f32, k: &Kit) -> El {
     let inner = width - ui::CARD_PADDING * 2.;
-    let muted = |text: &str| ui::label(text, 13., k.c.text_muted).wrap().w_full();
+    let muted = |text: &str| ui::note(text, k);
     let o = t.overview.as_ref().filter(|o| !o.days.is_empty());
     let change = o.map(|o| t.score.rating - o.rating_before);
     // Until the attempts are read there is no rating to state.
@@ -444,7 +442,7 @@ fn week_card(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
 /// The level as a ring, the run of days and the door to the records.
 fn level_card(s: &State, k: &Kit) -> El {
     let t = &s.puzzles;
-    let muted = |text: String| ui::label(text, 13., k.c.text_muted).wrap().w_full();
+    let muted = |text: String| ui::note(text, k);
     if t.overview.is_none() {
         return ui::card(
             col()
@@ -497,6 +495,8 @@ fn level_card(s: &State, k: &Kit) -> El {
                                 k,
                             )
                             .expanded(t.records_open)
+                            // The longer name would spill while the width caught up.
+                            .frame_motion(Anim::INSTANT)
                             .on_press(|s: &mut State| {
                                 s.puzzles.records_open = !s.puzzles.records_open;
                             }),
@@ -540,8 +540,21 @@ fn level_card(s: &State, k: &Kit) -> El {
     )
 }
 
-/// Best results ever and running totals.
-fn records_card(s: &State, k: &Kit) -> El {
+/// Columns of the records in a card with `inner` width for them: as many as fit,
+/// or fewer when that keeps the last line from holding a single record.
+fn record_columns(inner: f32, count: usize) -> usize {
+    let fit = ((inner + RECORD_GAP) / (RECORD_WIDTH + RECORD_GAP)) as usize;
+    let fit = fit.clamp(1, count.max(1));
+    (2..=fit)
+        .rev()
+        .find(|columns| count % columns != 1)
+        .unwrap_or(fit)
+}
+const RECORD_WIDTH: f32 = 132.;
+const RECORD_GAP: f32 = 20.;
+
+/// Best results ever and running totals, in a card `width` wide.
+fn records_card(s: &State, width: f32, k: &Kit) -> El {
     let t = &s.puzzles;
     let progress = t.overview.as_ref().map(|o| &o.progress);
     let number = |n: Option<u32>| match n {
@@ -560,14 +573,14 @@ fn records_card(s: &State, k: &Kit) -> El {
         ("Dias seguidos", number(progress.map(|p| p.best_days))),
         ("Tentativas com rating", t.score.tries.to_string()),
         ("XP total", t.score.xp.to_string()),
-    ]
-    .map(|(label, value)| {
-        col()
+    ];
+    let inner = width - ui::CARD_PADDING * 2.;
+    let columns = record_columns(inner, records.len()) as f32;
+    let cell = ((inner - RECORD_GAP * (columns - 1.)) / columns).floor();
+    let records = records.map(|(label, value)| {
+        ui::metric(label, value, k.c.text_base, k)
             .key(format!("record-{label}"))
-            .min_w(132.)
-            .gap(4.)
-            .child(ui::label(label, 13., k.c.text_muted))
-            .child(ui::mono(value, 18., k.c.text_base))
+            .w(cell)
     });
     icon_motion::bind(
         ui::card(
@@ -580,7 +593,7 @@ fn records_card(s: &State, k: &Kit) -> El {
                     ui::card_title("Recordes e totais", k),
                     k,
                 ))
-                .child(row().w_full().flex_wrap().gap(20.).children(records)),
+                .child(row().w_full().flex_wrap().gap(RECORD_GAP).children(records)),
             k,
         ),
         Spot::Records,
@@ -650,11 +663,19 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
             .on_press(|s: &mut State| s.puzzles.show_library()),
         );
     let mut content = col().w_full().gap(ui::PANEL_GAP);
-    if !t.status.is_empty() {
+    let failed = t.unread();
+    if failed {
         content = content.child(
-            ui::label(t.status.clone(), 13., k.c.text_muted)
-                .wrap()
-                .w_full()
+            ui::error_callout(
+                &format!("Não foi possível carregar seus puzzles: {}", t.status),
+                k,
+            )
+            .w_full()
+            .key("puzzle-status"),
+        );
+    } else if !t.status.is_empty() {
+        content = content.child(
+            ui::note(t.status.clone(), k)
                 .role("status")
                 .key("puzzle-status"),
         );
@@ -663,8 +684,8 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
         content
             .child(rating_card(t, width, 132., k).key("puzzle-modes"))
             .child(daily_card(s, 160., true, k).key("puzzle-today"))
-            .child(week_card(s, k, layers).key("puzzle-week"))
-            .child(level_card(s, k).key("puzzle-level"))
+            .children((!failed).then(|| week_card(s, k, layers).key("puzzle-week")))
+            .children((!failed).then(|| level_card(s, k).key("puzzle-level")))
     } else {
         // Two rows of panels and the topics fit a window of usual height.
         let board = ((layout.height * 0.25).clamp(160., 232.) / 8.).floor() * 8.;
@@ -683,7 +704,8 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
                 )
                 .key("puzzle-head"),
             )
-            .child(
+            // One message says it all when nothing could be read.
+            .children((!failed).then(|| {
                 ui::split(
                     width,
                     [
@@ -691,11 +713,13 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
                         (level_card(s, k).key("puzzle-level"), 4.),
                     ],
                 )
-                .key("puzzle-progress"),
-            )
+                .key("puzzle-progress")
+            }))
     };
     if t.records_open {
-        content = content.child(records_card(s, k).key("puzzle-records-list"));
+        content = content.child(ui::disclosed(
+            records_card(s, width, k).key("puzzle-records-list"),
+        ));
     }
     if let Some(o) = t.overview.as_ref().filter(|o| !o.topics.is_empty()) {
         content = content.child(topics_card(t, &o.topics, k).key("puzzle-topics"));
@@ -723,14 +747,9 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
     let muted = |text: String| ui::label(text, 14., k.c.text_muted).wrap();
     if let Some(error) = &t.fetch_error {
         content = content.child(
-            col()
-                .gap(10.)
-                .key("puzzle-error")
-                .child(ui::error_callout(
-                    &format!("Não foi possível carregar o próximo puzzle. {error}"),
-                    k,
-                ))
-                .child(
+            ui::failure(
+                &format!("Não foi possível carregar o próximo puzzle. {error}"),
+                Some(
                     row()
                         .gap(8.)
                         .flex_wrap()
@@ -749,6 +768,9 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                                 .on_press(|s: &mut State| s.puzzles.show_library()),
                         ),
                 ),
+                k,
+            )
+            .key("puzzle-error"),
         );
     }
     if let Some(p) = &r.current {
@@ -774,12 +796,11 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
         } else {
             (!r.failed).then(|| rune::icon(&icons::CHECK, 18.).color(k.c.success.fg))
         };
-        let turn =
-            row()
-                .center_y()
-                .gap(10.)
-                .children(marker)
-                .child(ui::label(title, 21., k.c.text_base));
+        let turn = row().center_y().gap(10.).children(marker).child(
+            text(title)
+                .font(TextStyle::new(21., 600.))
+                .color(k.c.text_base),
+        );
         let remaining = 1. - (r.seconds as f32 / r.target.max(1) as f32).min(1.);
         let bar = progress_bar(
             "Tempo para o bônus de velocidade",
@@ -842,6 +863,9 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                     .children((!done && !r.failed).then_some(bar)),
             );
         }
+        // Compact: what is said over the board always takes the same room, so
+        // an answer never moves the position.
+        let mut said = col().w_full().gap(6.).min_h(52.).justify_center();
         if !r.feedback.is_empty() {
             let feedback = ui::label(
                 &r.feedback,
@@ -857,13 +881,13 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             .role("status")
             .wrap()
             .key("puzzle-feedback");
-            if stacked {
-                content = content.child(feedback)
-            } else {
+            if !stacked {
                 panel = panel.child(feedback)
+            } else if r.notice.is_empty() {
+                said = said.child(feedback)
             }
         } else if stacked {
-            content = content.child(
+            said = said.child(
                 ui::label(
                     format!(
                         "Rating {}   ·   Nível {}   ·   Bônus até {}",
@@ -878,25 +902,33 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             );
         }
         if !r.notice.is_empty() {
-            let notice = row()
-                .gap(10.)
-                .center_y()
-                .w_full()
-                .px(12.)
-                .py(10.)
-                .radius(k.radius.md)
-                .fill(k.c.success.fg.alpha(0.13))
-                .child(rune::icon(&icons::STAR, 20.).color(k.c.success.fg))
-                .child(
-                    ui::label(&r.notice, 15., k.c.text_base)
-                        .role("status")
-                        .wrap()
-                        .grow(1.)
-                        .min_w(0.),
+            // Over the board it also carries the result it came with.
+            let result = stacked && !r.feedback.is_empty();
+            let (first, second) = if result {
+                (
+                    ui::notice_title(&r.feedback, k).key("puzzle-feedback"),
+                    Some(ui::note(&r.notice, k).color(k.c.text_base)),
                 )
-                .key("puzzle-notice");
+            } else {
+                (ui::notice_title(&r.notice, k), None)
+            };
+            let notice = ui::notice(
+                ui::Tone::Success,
+                rune::icon(&icons::STAR, 20.).color(k.c.success.fg),
+                first,
+                second,
+                k,
+            )
+            .role("status")
+            .key("puzzle-notice")
+            // A level or a finished goal is rare: it may arrive with some weight.
+            .transition(Transition::scale(0.95).combined(Transition::opacity()))
+            .transition_motion(
+                Curve::tween(0.24, Easing::ENTER),
+                Curve::tween(0.12, Easing::ENTER),
+            );
             if stacked {
-                content = content.child(notice)
+                said = said.child(notice)
             } else {
                 panel = panel.child(notice)
             }
@@ -923,13 +955,14 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                 .child(ui::label("Promover para", 14., k.c.text_base))
                 .child(
                     buttons.child(
-                        ui::escape_button("Cancelar")
-                            .control_size(ControlSize::ExtraLarge)
-                            .build(k)
-                            .key("promotion-cancel")
-                            .on_press(|s: &mut State| {
-                                s.puzzles.key(&rune::Key::Escape, false);
-                            }),
+                        ui::action(
+                            "promotion-cancel",
+                            ui::escape_button("Cancelar").control_size(ControlSize::ExtraLarge),
+                            k,
+                        )
+                        .on_press(|s: &mut State| {
+                            s.puzzles.key(&rune::Key::Escape, false);
+                        }),
                     ),
                 );
             if stacked {
@@ -1011,7 +1044,7 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                 .wrap()
                 .key("puzzle-warning");
                 if stacked {
-                    content = content.child(warning);
+                    said = said.child(warning);
                 } else {
                     panel = panel.child(warning);
                 }
@@ -1045,6 +1078,9 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                     )),
             );
         }
+        if stacked {
+            content = content.child(said.key("puzzle-said"));
+        }
         let mut history = row().gap(5.).w_full();
         for i in 0..10 {
             let color = match t.results.get(i) {
@@ -1060,8 +1096,18 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             .child(
                 row()
                     .gap(12.)
-                    .child(metric("Acertos", format!("{}/{}", t.wins, t.attempts), k))
-                    .child(metric("Sequência", t.streak.to_string(), k)),
+                    .child(
+                        ui::metric(
+                            "Acertos",
+                            format!("{}/{}", t.wins, t.attempts),
+                            k.c.text_base,
+                            k,
+                        )
+                        .grow(1.),
+                    )
+                    .child(
+                        ui::metric("Sequência", t.streak.to_string(), k.c.text_base, k).grow(1.),
+                    ),
             )
             .child(history)
             .child(ui::rule(k))
@@ -1074,8 +1120,14 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             )
             .child(level(t, k))
             .child(goal(t, k));
+        // Stacked, the board ends above the page's lower edge.
+        let above = if stacked {
+            174. + layout.padding()
+        } else {
+            140.
+        };
         let size = (if stacked { width } else { width - 308. })
-            .min((layout.height - if stacked { 185. } else { 140. }).max(300.))
+            .min((layout.height - above).max(300.))
             .max(96.);
         let size = (size / 8.).floor() * 8.;
         let body = if stacked { col().items_center() } else { row() };
@@ -1235,14 +1287,32 @@ fn theme(tag: &str) -> Option<&'static str> {
     })
 }
 
+/// Content width below which an attempt needs a second line.
+const TWO_LINE_ATTEMPTS: f32 = 560.;
+
 fn history(s: &State, k: &Kit, layout: Layout) -> El {
     use engineroom_backend::puzzles::PAGE_SIZE;
     let t = &s.puzzles;
     let mut body = col().gap(ui::PAGE_GAP);
+    let two_lines = layout.width - 2. * layout.padding() < TWO_LINE_ATTEMPTS;
+    let height = if two_lines { 56. } else { ui::ROW_HEIGHT };
     if let Some(error) = &t.history_error {
-        body = body.child(ui::error_callout(error, k));
+        body = body.child(ui::failure(
+            &format!("Não foi possível carregar suas tentativas. {error}"),
+            Some(
+                ui::button("attempts-retry", "Tentar novamente", k)
+                    .on_press(|s: &mut State| s.puzzles.show_history(s.puzzles.page)),
+            ),
+            k,
+        ));
     } else if t.loading_history() {
-        body = body.child(ui::label("Carregando…", 15., k.c.text_muted));
+        body = body.child(
+            col()
+                .w_full()
+                .role("status")
+                .label("Carregando tentativas…")
+                .child(ui::loading_rows(6, height, k)),
+        );
     } else if t.history.is_empty() {
         body = body.child(ui::empty_state(
             "Nenhuma tentativa ainda",
@@ -1264,15 +1334,16 @@ fn history(s: &State, k: &Kit, layout: Layout) -> El {
                 "Erro" => k.c.danger.fg,
                 _ => k.c.text_base,
             };
-            let mut detail = format!(
-                "Dificuldade {} · {} · #{}",
-                a.difficulty,
-                clock(a.seconds),
-                a.id
-            );
+            let mut detail = format!("Dificuldade {} · {}", a.difficulty, clock(a.seconds));
+            if !two_lines {
+                detail.push_str(&format!(" · #{}", a.id));
+            }
             if a.xp > 0 {
                 detail.push_str(&format!(" · +{} XP", a.xp));
             }
+            let second = two_lines.then(|| {
+                ui::label(format!("{} · #{}", a.date, a.id), 12., k.c.text_muted).truncate()
+            });
             list = list.child(
                 ui::line(
                     row()
@@ -1283,16 +1354,30 @@ fn history(s: &State, k: &Kit, layout: Layout) -> El {
                             col()
                                 .w(0.)
                                 .grow(1.)
-                                .child(ui::label(detail, 13., k.c.text_muted).truncate()),
+                                .gap(2.)
+                                .child(
+                                    ui::label(
+                                        detail,
+                                        13.,
+                                        if two_lines {
+                                            k.c.text_base
+                                        } else {
+                                            k.c.text_muted
+                                        },
+                                    )
+                                    .truncate(),
+                                )
+                                .children(second),
                         )
                         .child(
                             ui::mono(signed(a.delta), 14., k.c.text_base)
                                 .label(format!("{} de rating", signed(a.delta))),
                         )
-                        .child(ui::label(&a.date, 12., k.c.text_muted)),
+                        .children((!two_lines).then(|| ui::label(&a.date, 12., k.c.text_muted))),
                     false,
                     k,
                 )
+                .h(height)
                 .key(format!("attempt-{i}")),
             );
         }
@@ -1320,4 +1405,100 @@ fn history(s: &State, k: &Kit, layout: Layout) -> El {
         inner_bar("Tentativas", k),
         ui::page("puzzle-attempts", body, layout.padding(), ui::COLUMN),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Page;
+
+    fn hub(reduced: bool) -> rune::Runtime<State> {
+        let mut rt = rune::App::new(crate::spec()).headless_runtime(
+            (1220.0, 900.0),
+            rune::Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.state = State::fixture();
+        rt.state.puzzles = Training::fixture_with_progress();
+        rt.state.preferences.reduced_motion = reduced;
+        rt.state.page = Page::Puzzles;
+        rt.invalidate();
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn an_answer_over_the_compact_board_never_moves_it() {
+        let top = |size: (f32, f32), solved: bool, notice: bool| {
+            let mut rt = rune::App::new(crate::spec()).headless_runtime(
+                size,
+                rune::Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.state = State::fixture();
+            rt.state.page = Page::Puzzles;
+            rt.state.puzzles = if solved {
+                Training::fixture_celebrating()
+            } else {
+                Training::fixture_with_progress()
+            };
+            if !solved {
+                rt.state.puzzles.open_adaptive();
+            }
+            if !notice {
+                rt.state.puzzles.round.notice.clear();
+            }
+            rt.invalidate();
+            rt.frame(0.0);
+            let ([_, y, _, height], ..) = rt.presented("chessboard").expect("board");
+            assert!(y + height <= size.1 - 8.0, "the whole board is in view");
+            y
+        };
+        for size in [(720.0, 560.0), (900.0, 700.0)] {
+            let playing = top(size, false, false);
+            assert_eq!(top(size, true, false), playing, "a plain result");
+            assert_eq!(top(size, true, true), playing, "a level or a finished goal");
+        }
+    }
+
+    #[test]
+    fn records_avoid_one_alone_on_the_last_line_where_columns_allow() {
+        for inner in [640., 780., 908., 1080.] {
+            let columns = record_columns(inner, 7);
+            assert_ne!(7 % columns, 1, "{inner}: {columns} columns");
+            let used = columns as f32 * (RECORD_WIDTH + RECORD_GAP) - RECORD_GAP;
+            assert!(used <= inner, "{inner}: {columns} columns");
+        }
+        assert_eq!(record_columns(1080., 7), 7);
+        assert_eq!(record_columns(440., 7), 3, "no count from 2 to 3 avoids it");
+        assert_eq!(record_columns(100., 7), 1);
+    }
+
+    #[test]
+    fn records_open_from_their_button_and_only_fade_under_reduced_motion() {
+        for reduced in [false, true] {
+            let mut rt = hub(reduced);
+            let (x, y) = rt.find("puzzle-records").expect("records button");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            let top = |rt: &rune::Runtime<State>| {
+                rt.presented("puzzle-records-list").expect("records").0[1]
+            };
+            let first = top(&rt);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            let settled = top(&rt);
+            if reduced {
+                assert_eq!(first, settled, "nothing moves");
+            } else {
+                assert!(first < settled, "it drops from above: {first} {settled}");
+            }
+        }
+    }
 }
