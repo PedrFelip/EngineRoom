@@ -386,10 +386,19 @@ impl Training {
             .ok_or(BackendError::Unavailable(Service::Puzzles))?
             .query(query)
     }
+    pub fn retry_library(&mut self) {
+        if self.started && self.unread() {
+            self.status.clear();
+            self.load();
+        }
+    }
+    fn load_failed(&mut self) {
+        self.status = "Não foi possível abrir a biblioteca de puzzles.".into();
+    }
     fn load(&mut self) {
         match self.query(Query::LoadPuzzles) {
             Ok(()) => self.loading = true,
-            Err(e) => self.status = e.to_string(),
+            Err(_) => self.load_failed(),
         }
     }
     /// The backend saves in submission order, so the last score always wins.
@@ -787,7 +796,7 @@ impl Training {
                 self.loading = false;
                 match result {
                     Ok(loaded) => self.loaded(*loaded),
-                    Err(e) => self.status = e.to_string(),
+                    Err(_) => self.load_failed(),
                 }
             }
             PuzzleEvent::Next { topic, result } => {

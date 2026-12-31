@@ -28,6 +28,9 @@ impl State {
             .as_ref()
             .is_some_and(|error| self.puzzles.unavailable(error))
     }
+    pub fn retry_puzzle_library(&mut self) {
+        self.puzzles.retry_library();
+    }
     /// Applies one puzzle result. Returns whether it is on screen.
     pub(super) fn apply_puzzle_event(&mut self, event: PuzzleEvent) -> bool {
         self.puzzles.apply(event);
@@ -64,6 +67,21 @@ mod tests {
     }
     fn ready(t: &Training) -> bool {
         !t.busy() && !t.waiting() && t.overview.is_some() && t.round.current.is_some()
+    }
+
+    #[test]
+    fn a_repaired_library_can_be_loaded_without_restarting() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("puzzle-progress.sqlite3");
+        std::fs::write(&db, b"invalid database").unwrap();
+        let mut state = session(dir.path());
+        wait(&mut state, "failed load", Training::unread);
+        assert!(state.puzzles.status.contains("biblioteca"));
+        std::fs::remove_file(db).unwrap();
+        state.retry_puzzle_library();
+        assert!(!state.puzzles.unread());
+        wait(&mut state, "retry", ready);
+        assert!(state.puzzles.status.is_empty());
     }
 
     #[test]
