@@ -139,7 +139,11 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
             return false;
         }
         let flipped = s.puzzles.round.flipped;
+        let asking = s.puzzles.round.promotion.is_some();
         let used = s.puzzles.key(&key.key, s.preferences.reduced_motion);
+        if asking && s.puzzles.round.promotion.is_none() {
+            components::puzzles::promoted(s, tx);
+        }
         // Turning the board rebuilds its rows, so the focused square is asked back.
         if s.puzzles.training()
             && s.puzzles.round.flipped != flipped
@@ -352,6 +356,12 @@ fn spec() -> AppSpec<State> {
                 s.page = Page::Puzzles;
                 s.puzzles = puzzles::Training::fixture();
                 s.puzzles.open_daily();
+            }),
+            ("puzzles-promotion", |s| {
+                fixtures::promotion_puzzle(s);
+                for square in [12, 4] {
+                    s.puzzles.click(square, None);
+                }
             }),
             ("puzzles-progress", |s| {
                 s.page = Page::Puzzles;

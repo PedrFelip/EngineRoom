@@ -79,6 +79,13 @@ pub(crate) fn land(s: &mut State, tx: &mut Tx, from: Screen) {
     tx.focus(key, true);
 }
 
+/// The promotion choice is over: the keyboard goes back to the board with it.
+pub(crate) fn promoted(s: &mut State, tx: &mut Tx) {
+    if tx.focus_visible() {
+        board::focus(s, tx);
+    }
+}
+
 /// Reads the library and the progress again after a failure.
 fn retry_library(k: &Kit) -> El {
     ui::secondary_button("puzzle-library-retry", "Tentar de novo", k)
@@ -987,6 +994,7 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                 panel = panel.child(notice)
             }
         }
+        let mut over = None;
         if let Some(index) = r.promotion {
             let mut buttons = row().gap(6.).flex_wrap();
             for (i, (role, name)) in [
@@ -999,8 +1007,12 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             .enumerate()
             {
                 buttons = buttons.child(
-                    shortcut_button(name, name, &(i + 1).to_string(), false, k)
-                        .on_press(move |s: &mut State| s.puzzles.click(index, Some(role))),
+                    shortcut_button(name, name, &(i + 1).to_string(), false, k).on_press(
+                        move |s: &mut State, tx: &mut Tx| {
+                            s.puzzles.click(index, Some(role));
+                            promoted(s, tx);
+                        },
+                    ),
                 );
             }
             let choice = col()
@@ -1014,13 +1026,14 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                             ui::escape_button("Cancelar").control_size(ControlSize::ExtraLarge),
                             k,
                         )
-                        .on_press(|s: &mut State| {
+                        .on_press(|s: &mut State, tx: &mut Tx| {
                             s.puzzles.key(&rune::Key::Escape, false);
+                            promoted(s, tx);
                         }),
                     ),
                 );
             if stacked {
-                content = content.child(choice)
+                over = Some(choice)
             } else {
                 panel = panel.child(choice);
             }
@@ -1201,7 +1214,18 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                         .w_full()
                         .items_center()
                         .gap(8.)
-                        .child(board::view(s, k, size, frame))
+                        .child(
+                            el().size(size, size)
+                                .child(board::view(s, k, size, frame))
+                                .children(over.map(|choice| {
+                                    // Over the board, so that asking moves nothing.
+                                    ui::group(choice, k)
+                                        .key("puzzle-promotion-over")
+                                        .border(1., k.c.border_base)
+                                        .absolute(8., 8.)
+                                        .w(size - 16.)
+                                })),
+                        )
                         .child(tools)
                 } else {
                     board::view(s, k, size, frame)
@@ -1774,6 +1798,53 @@ mod tests {
                     visible(&rt, &["puzzle-again"]);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_promotion_is_asked_without_moving_the_compact_board() {
+        for size in [(720.0, 560.0), (1220.0, 900.0)] {
+            let mut rt = hub(false);
+            rt.set_viewport(size, 1.0);
+            crate::fixtures::promotion_puzzle(&mut rt.state);
+            rt.invalidate();
+            settle(&mut rt);
+            let board = |rt: &rune::Runtime<State>| rt.presented("chessboard").expect("board").0;
+            let before = board(&rt);
+            tab_to(&mut rt, "square-e4");
+            for key in [
+                rune::Key::Up,
+                rune::Key::Up,
+                rune::Key::Up,
+                rune::Key::Enter,
+                rune::Key::Up,
+                rune::Key::Enter,
+            ] {
+                press(&mut rt, key);
+            }
+            assert!(rt.state.puzzles.round.promotion.is_some());
+            assert_eq!(board(&rt), before);
+            for key in ["Dama", "Torre", "Bispo", "Cavalo", "promotion-cancel"] {
+                let ([x, y, w, h], _) = rt.presented(key).expect("choice");
+                assert!(x + w <= size.0 && y + h <= size.1, "{key} in {size:?}");
+                if size.0 < 800. {
+                    let [left, top, side, _] = before;
+                    assert!(x >= left && x + w <= left + side);
+                    assert!(y >= top && y + h <= top + side);
+                }
+            }
+            // The keyboard chooses there, and Escape returns to the board.
+            assert_eq!(focused(&rt).as_deref(), Some("Dama"));
+            press(&mut rt, rune::Key::Escape);
+            assert!(rt.state.puzzles.round.promotion.is_none());
+            assert_eq!(focused(&rt).as_deref(), Some("square-e8"));
+            press(&mut rt, rune::Key::Down);
+            press(&mut rt, rune::Key::Enter);
+            press(&mut rt, rune::Key::Up);
+            press(&mut rt, rune::Key::Enter);
+            press(&mut rt, rune::Key::Enter);
+            assert!(rt.state.puzzles.round.done());
+            assert_eq!(focused(&rt).as_deref(), Some("puzzle-next"));
         }
     }
 

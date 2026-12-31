@@ -380,6 +380,22 @@ pub fn play_scene(count: usize) -> State {
     s
 }
 
+/// A puzzle that ends when White promotes to a queen on e8.
+pub fn promotion_puzzle(s: &mut State) {
+    s.page = crate::state::Page::Puzzles;
+    s.puzzles = crate::puzzles::Training::fixture();
+    s.puzzles.open_adaptive();
+    let round = &mut s.puzzles.round;
+    round.flipped = false;
+    round.current = engineroom_backend::puzzles::Puzzle::parse(
+        "0000P".into(),
+        1200,
+        "promotion endgame".into(),
+        "8/k3P3/8/8/8/8/8/4K3 b - - 0 1",
+        "a7b7 e7e8q",
+    );
+}
+
 /// Deterministic training scene at `phase`, settled with no running motion.
 pub fn training_scene(phase: crate::features::training::Phase) -> State {
     use crate::features::training::Phase as P;

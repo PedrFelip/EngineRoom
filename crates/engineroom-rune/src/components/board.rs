@@ -347,6 +347,9 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 .focusable(true)
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.click_square(index);
+                    if puzzle && s.puzzles.round.promotion.is_some() && tx.focus_visible() {
+                        tx.focus("Dama", true);
+                    }
                     crate::reveal_move(s, tx);
                 })
                 .on_drag(move |s: &mut State, d, tx| match d.phase {

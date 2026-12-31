@@ -93,10 +93,14 @@ pub fn escape(s: &mut State, tx: &mut rune::Tx) -> bool {
         Page::Configure => s.navigate(Page::Home),
         Page::Puzzles => {
             let from = s.puzzles.screen;
+            let asking = s.puzzles.round.promotion.is_some();
             let used = s
                 .puzzles
                 .key(&rune::Key::Escape, s.preferences.reduced_motion);
             components::puzzles::land(s, tx, from);
+            if asking {
+                components::puzzles::promoted(s, tx);
+            }
             return used;
         }
         Page::Play if s.play.game().is_none() => {
