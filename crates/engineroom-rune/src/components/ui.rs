@@ -2,11 +2,13 @@
 
 pub use engineroom_ui::{
     CARD_PADDING, COLUMN, LIST_OVERSCAN, PAGE_GAP, PANEL_GAP, PANEL_WIDTH, RADIUS_CONTROL,
-    RADIUS_DETAIL, ROW_HEIGHT, WIDE_COLUMN, bar, bar_with, button, card, card_title, chip_button,
-    danger_button, empty_state, error_callout, field_kit, ghost_button, group, heading, icon_size,
-    integer_slider, label, line, list, list_row, mono, page, page_actions, primary_button, rows,
-    rule, screen, secondary_button, section, section_title, segmented_kit, selected, setting,
-    sized_slider, slider, split, success_callout, switch, warning_callout, well,
+    RADIUS_DETAIL, ROW_HEIGHT, Tone, WIDE_COLUMN, action, bar, bar_with, button, card,
+    card_feedback, card_title, chip_button, danger_button, disclosed, empty_state, error_callout,
+    failure, field_kit, foot, ghost_button, group, heading, icon_feedback, icon_size,
+    integer_slider, label, line, list, list_row, loading_rows, metric, mono, note, notice,
+    notice_title, page, page_actions, primary_button, rows, rule, screen, search_field,
+    secondary_button, section, section_title, segmented_kit, selected, setting, setting_list,
+    sized_slider, slider, split, step_button, stepper, success_callout, switch, warning_callout, well,
 };
 
 /// Analysis status with a soft diagonal highlight moving across the glyphs.
@@ -63,14 +65,6 @@ pub fn analysis_label(
         );
     }
     label
-}
-
-/// Adds consistent tactile feedback without changing an icon button's hit area.
-pub fn icon_feedback(button: rune::El, k: &rune_kit::Kit) -> rune::El {
-    button
-        .press_scale(0.92)
-        .motion(k.motion.control)
-        .hover_motion(k.motion.control, k.motion.control)
 }
 
 pub fn escape_button(title: &str) -> rune_kit::Button {
