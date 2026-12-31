@@ -250,6 +250,63 @@ mod tests {
         );
     }
     #[test]
+    fn selection_preserves_the_clip_but_drops_page_local_hover() {
+        let mut motion = HoverMotion::default();
+        for spot in [
+            Spot::Home,
+            Spot::Play,
+            Spot::Settings,
+            Spot::History,
+            Spot::Puzzle,
+            Spot::Review,
+        ] {
+            motion.set(spot, true);
+            let before = motion.playback(spot, true);
+            motion.page_changed();
+            assert_eq!(motion.playback(spot, true), before);
+            assert!(spot.family().solid_motion.is_some());
+        }
+        motion.set(Spot::StartGame, true);
+        motion.page_changed();
+        assert!(!motion.hovered(Spot::StartGame));
+    }
+
+    #[test]
+    fn launch_hover_keeps_button_still_and_respects_reduced_motion() {
+        for reduced in [false, true] {
+            let mut rt = rune::App::new(crate::spec()).headless_runtime(
+                (720., 560.),
+                rune::Env {
+                    system_dark: true,
+                    scale: 1.,
+                },
+            );
+            rt.state = State::fixture();
+            rt.state.preferences.reduced_motion = reduced;
+            rt.state.open_play_setup();
+            rt.invalidate();
+            for _ in 0..60 {
+                rt.frame(1. / 60.);
+            }
+            let before = rt.presented("play-start").unwrap().0;
+            let (x, y) = rt.find("play-start").unwrap();
+            rt.pointer_move(x, y);
+            for _ in 0..25 {
+                rt.frame(1. / 60.);
+                assert_eq!(rt.presented("play-start").unwrap().0, before);
+            }
+            let hover = &rt.state.icon_hover;
+            assert!(hover.hovered(Spot::StartGame));
+            assert_eq!(
+                hover.playback(Spot::StartGame, !reduced) == AnimPlayback::progress(0.),
+                reduced
+            );
+            rt.state.toggle_sidebar();
+            assert!(!rt.state.icon_hover.started(Spot::StartGame));
+        }
+    }
+
+    #[test]
     fn sidebar_hover_replays_without_retriggering_on_stationary_pointer() {
         let mut rt = rune::App::new(crate::spec()).headless_runtime(
             (1220.0, 900.0),

@@ -1,5 +1,10 @@
 //! Games use the review workspace, move list, player rows, and inspector sizing.
-use super::{position_preview, position_preview::Setup, review, ui};
+use super::{
+    icon_motion::{self, Spot},
+    position_preview,
+    position_preview::Setup,
+    review, ui,
+};
 use crate::{
     layout::Layout,
     play::{MAX_ELO, MIN_ELO, Match, PlaySetup, Side},
@@ -225,11 +230,13 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
     let (title, other) = if draw_mode {
         (
             "Busca pelo empate",
-            ui::escape_button("Voltar aos modos especiais")
-                .variant(rune_kit::ButtonVariant::Ghost)
-                .control_size(ControlSize::Large)
-                .build(k)
-                .key("play-special-back"),
+            ui::action(
+                "play-special-back",
+                ui::escape_button("Voltar aos modos especiais")
+                    .variant(rune_kit::ButtonVariant::Ghost)
+                    .control_size(ControlSize::Large),
+                k,
+            ),
         )
     } else {
         (
@@ -242,15 +249,26 @@ fn setup(s: &State, k: &Kit, layout: Layout) -> El {
             ),
         )
     };
-    let other = other.on_press(|s: &mut State| s.play.setup = PlaySetup::SpecialModes);
-    let action = ui::primary_button("play-start", "Iniciar partida", k).on_press(
-        |s: &mut State, tx: &mut rune::Tx| {
+    let other = other.on_press(|s: &mut State| {
+        s.icon_hover.page_changed();
+        s.play.setup = PlaySetup::SpecialModes;
+    });
+    let start = engineroom_ui::button_trailing_icon(
+        "play-start",
+        "Iniciar partida",
+        ButtonVariant::Submit,
+        k,
+        engineroom_ui::icons::engine::LAUNCH,
+        s.icon_hover
+            .playback(Spot::StartGame, !s.preferences.reduced_motion),
+    );
+    let action =
+        icon_motion::bind(start, Spot::StartGame).on_press(|s: &mut State, tx: &mut rune::Tx| {
             s.start_play();
             if let Some(key) = s.play.active {
                 tx.scroll_into_view(format!("play-session-{key}"));
             }
-        },
-    );
+        });
     ui::screen(
         ui::bar(title, Some(other), k),
         Setup {
@@ -285,12 +303,14 @@ fn setup_preview(s: &State, side: Side, draw_mode: bool, size: f32, k: &Kit) -> 
     position_preview::game(&game, black, size, caption, k)
 }
 fn special_modes(k: &Kit, layout: Layout) -> El {
-    let back = ui::escape_button("Voltar à partida normal")
-        .variant(rune_kit::ButtonVariant::Ghost)
-        .control_size(ControlSize::Large)
-        .build(k)
-        .key("play-normal-back")
-        .on_press(|s: &mut State| s.play.setup = PlaySetup::Normal);
+    let back = ui::action(
+        "play-normal-back",
+        ui::escape_button("Voltar à partida normal")
+            .variant(rune_kit::ButtonVariant::Ghost)
+            .control_size(ControlSize::Large),
+        k,
+    )
+    .on_press(|s: &mut State| s.play.setup = PlaySetup::Normal);
     ui::screen(ui::bar("Modos especiais", Some(back), k), ui::page(
         "special-modes-page",
         col()
@@ -394,9 +414,7 @@ fn actions(s: &State, k: &Kit, docked: bool) -> El {
                 Callout::danger()
                     .description(error.as_str())
                     .action(
-                        Button::new("Tentar novamente")
-                            .build(k)
-                            .key("play-retry")
+                        ui::action("play-retry", Button::new("Tentar novamente"), k)
                             .on_press(|s: &mut State| s.retry_play()),
                     )
                     .role("alert")
@@ -409,10 +427,12 @@ fn actions(s: &State, k: &Kit, docked: bool) -> El {
                 Callout::warning()
                     .description("As ajudas estão indisponíveis.")
                     .action(
-                        Button::new("Tentar novamente as ajudas")
-                            .build(k)
-                            .key("play-retry-aids")
-                            .on_press(|s: &mut State| s.retry_play_aids()),
+                        ui::action(
+                            "play-retry-aids",
+                            Button::new("Tentar novamente as ajudas"),
+                            k,
+                        )
+                        .on_press(|s: &mut State| s.retry_play_aids()),
                     )
                     .role("status")
                     .build(k)
@@ -422,32 +442,31 @@ fn actions(s: &State, k: &Kit, docked: bool) -> El {
         if game.result.is_some() {
             if !game.moves.is_empty() {
                 actions = actions.child(
-                    Button::new("Revisar partida")
-                        .variant(ButtonVariant::Submit)
-                        .build(k)
-                        .key("play-analyze")
-                        .on_press(|s: &mut State| s.analyze_play()),
+                    ui::action(
+                        "play-analyze",
+                        Button::new("Revisar partida").variant(ButtonVariant::Submit),
+                        k,
+                    )
+                    .on_press(|s: &mut State| s.analyze_play()),
                 );
             }
             actions = actions.child(
-                Button::new("Nova partida")
-                    .build(k)
-                    .key("play-new")
+                ui::action("play-new", Button::new("Nova partida"), k)
                     .on_press(|s: &mut State| s.open_play_setup()),
             );
         } else {
             if s.play.cursor() < game.moves.len() {
                 actions = actions.child(
-                    ui::escape_button("Voltar à posição atual")
-                        .build(k)
-                        .key("play-current")
-                        .on_press(|s: &mut State| s.last()),
+                    ui::action(
+                        "play-current",
+                        ui::escape_button("Voltar à posição atual"),
+                        k,
+                    )
+                    .on_press(|s: &mut State| s.last()),
                 );
             }
             actions = actions.child(
-                Button::new("Desistir")
-                    .build(k)
-                    .key("play-resign")
+                ui::action("play-resign", Button::new("Desistir"), k)
                     .on_press(|s: &mut State| s.resign_play()),
             );
         }
@@ -494,10 +513,12 @@ pub(super) fn inspector(s: &State, k: &Kit, docked: bool) -> El {
                 Callout::neutral()
                     .description("Consultando um lance anterior.")
                     .action(
-                        ui::escape_button("Voltar ao lance atual")
-                            .build(k)
-                            .key("play-return-live")
-                            .on_press(|s: &mut State| s.last()),
+                        ui::action(
+                            "play-return-live",
+                            ui::escape_button("Voltar ao lance atual"),
+                            k,
+                        )
+                        .on_press(|s: &mut State| s.last()),
                     )
                     .build(k)
                     .key("play-history-banner")
