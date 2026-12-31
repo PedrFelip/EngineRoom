@@ -24,7 +24,7 @@ o changelog. O merge de seu PR cria uma tag e um draft. O workflow executa os
 checks no commit imutável, constrói ambos os instaladores e publica somente se
 todos os jobs passarem. O AppImage também é executado em Ubuntu 24.04 depois
 do build no Ubuntu 22.04. A publicação é seguida pela sincronização de branches.
-O gate terminal `CI passed` exige sucesso de todos os checks.
+O gate terminal `CI passed` exige sucesso de todos os checks de PR.\n\nO workflow CI valida PRs e pushes em `develop`. Em `main`, Release é o único\nworkflow responsável pelos checks pós-merge no SHA exato: se for o commit do\ndraft, os checks da release já cobrem esse push; caso contrário, executa os\nchecks do push mesmo sem draft. A retomada manual de release não perde os\nchecks nem os instaladores obrigatórios.\n\nO fallback de CI dos PRs do bot compartilha concorrência por PR e identifica\nhead e base completos. Métricas comparativas são executadas para mudança de\ncódigo, dependências, assets ou harness; apenas mudanças de CI/Nix/docs ou\nversões locais isoladas omitidas pelo classificador não exigem benchmarks.\nAlterações desconhecidas executam o benchmark.
 
 Depois da publicação, o workflow também abre um PR `hotfix/nix-v*` para `main`
 com a versão e o SHA-256 do novo AppImage. O Nix só passa a instalar a nova
@@ -57,4 +57,4 @@ cópia temporária. O aplicativo requer um driver DirectX 12 ou Vulkan.
 
 Os pacotes ficam em `target/packages/` e incluem Stockfish 19, licença GPL e
 avisos de terceiros. O workflow `Rune installers` permite verificar os dois
-alvos sem publicar uma release.
+alvos sem publicar uma release. Previews são automáticos em promoções de\n`develop` para `main` e mudanças de dependências, de assets e de empacotamento;\npara outras mudanças, adicione o rótulo `test-installers` ao PR ou dispare\nmanualmente. Um preview novo cancela o anterior do mesmo PR; releases e\nexecuções manuais permanecem independentes.

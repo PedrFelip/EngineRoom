@@ -1,8 +1,10 @@
 name: CI
+run-name: >-
+  ${{ github.event.pull_request.number && format('CI PR #{0} {1} {2}', github.event.pull_request.number, github.event.pull_request.base.sha, github.event.pull_request.head.sha) || (inputs.pr_number && inputs.base_sha && inputs.head_sha && format('CI PR #{0} {1} {2}', inputs.pr_number, inputs.base_sha, inputs.head_sha)) || format('CI {0}', github.ref) }}
 
 on:
   push:
-    branches: [main, develop]
+    branches: [develop]
   pull_request:
     branches: [main, develop]
     types: [opened, synchronize, reopened, edited, ready_for_review]
@@ -12,17 +14,29 @@ on:
         description: PR do bot a validar (opcional)
         type: string
         required: false
+      base_sha:
+        description: Base esperada do PR (dispatch automático)
+        type: string
+        required: false
+      head_sha:
+        description: Head esperado do PR (dispatch automático)
+        type: string
+        required: false
 
 permissions:
   contents: read
   pull-requests: read
+  actions: read
 
 env:
   ENGINEROOM_PRODUCT: rune
 
+# A natural PR event cancels superseded work; a fallback dispatch must not
+# cancel a natural run already executing. Pushes/manual runs without a PR
+# retain a separate group.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  group: ci-${{ (github.event.pull_request.number || inputs.pr_number) && format('pr-{0}', github.event.pull_request.number || inputs.pr_number) || format('{0}-{1}', github.ref, github.event_name) }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   policy:
@@ -30,22 +44,46 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       checks_ref: ${{ steps.policy.outputs.checks_ref }}
+      perf_base: ${{ steps.scope.outputs.perf_base }}
+      duplicate: ${{ steps.policy.outputs.duplicate }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/github-script@v7
         id: policy
         with:
           script: |
-            const ref = await require('./.github/scripts/automation.cjs').checkPullRequest({ github, context })
-            core.setOutput('checks_ref', ref)
+            const automation = require('./.github/scripts/automation.cjs');
+            const ref = await automation.checkPullRequest({ github, context, core });
+            core.setOutput('checks_ref', ref);
+            core.setOutput('duplicate', await automation.isCompletedFallback({ github, context }));
+      - uses: actions/setup-python@v5
+        if: steps.policy.outputs.duplicate != 'true' && steps.policy.outputs.base_ref != ''
+        with:
+          python-version: '3.12'
+      - name: Classify benchmark scope
+        id: scope
+        if: steps.policy.outputs.duplicate != 'true'
+        env:
+          BASE: ${{ steps.policy.outputs.base_ref }}
+          HEAD: ${{ steps.policy.outputs.checks_ref }}
+        run: |
+          if [ -n "$BASE" ]; then
+            # The fallback dispatch checks an integration SHA not necessarily
+            # fetched with the branch head. A missing ref is never a reason
+            # to skip the benchmark.
+            git fetch --no-tags origin "$HEAD" "$BASE" || true
+            python3 .github/scripts/ci_scope.py perf "$BASE" "$HEAD" >> "$GITHUB_OUTPUT"
+          fi
   checks:
     needs: policy
+    if: needs.policy.outputs.duplicate != 'true'
     uses: ./.github/workflows/checks.yml
     with:
       ref: ${{ needs.policy.outputs.checks_ref }}
-      base_ref: ${{ github.event.pull_request.base.sha || '' }}
+      base_ref: ${{ needs.policy.outputs.perf_base }}
   required:
     name: CI passed
     if: always()
@@ -56,4 +94,11 @@ jobs:
         env:
           POLICY: ${{ needs.policy.result }}
           CHECKS: ${{ needs.checks.result }}
-        run: test "$POLICY" = success && test "$CHECKS" = success
+          DUPLICATE: ${{ needs.policy.outputs.duplicate }}
+        run: |
+          test "$POLICY" = success
+          if [ "$DUPLICATE" = true ]; then
+            test "$CHECKS" = skipped
+          else
+            test "$CHECKS" = success
+          fi
