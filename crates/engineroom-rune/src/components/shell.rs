@@ -99,6 +99,16 @@ fn session_menu(key: SessionKey, trigger: El, s: &State, k: &Kit, layers: &mut V
     menu.build(k, layers)
 }
 
+/// Collapses or expands the sidebar. Focus inside it would leave with its
+/// control, so it goes to the button that undoes the change.
+pub(crate) fn toggle_sidebar(s: &mut State, tx: &mut rune::Tx) {
+    let inside = tx.focus_within("sidebar-pane") || tx.focus_within("sidebar-rail");
+    s.toggle_sidebar();
+    if inside {
+        tx.focus("sidebar-toggle", tx.focus_visible());
+    }
+}
+
 fn drag_session(s: &mut State, item: DragItem, drag: &mut Drag, tx: &mut rune::Tx) {
     match drag.phase {
         Phase::Move | Phase::Up
@@ -794,7 +804,7 @@ fn toggle(open: bool, k: &Kit) -> El {
     )
     .fill(Color::TRANSPARENT)
     .key("sidebar-toggle")
-    .on_press(|s: &mut State| s.toggle_sidebar())
+    .on_press(toggle_sidebar)
 }
 pub fn view(
     s: &State,

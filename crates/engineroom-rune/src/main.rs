@@ -1123,9 +1123,11 @@ fn spec() -> AppSpec<State> {
                 return false;
             }
             if key.is_command('k') && !key.mods.shift && !key.mods.alt {
-                if s.palette.open {
+                // Holding the keys must not open and close it in turns.
+                if tx.key_repeat() {
+                } else if s.palette.open {
                     s.palette.close();
-                } else if !tx.key_repeat() {
+                } else {
                     s.open_palette();
                 }
                 return true;
@@ -1167,7 +1169,9 @@ fn spec() -> AppSpec<State> {
             if (key.is_command('b') && !key.mods.shift && !key.mods.alt)
                 || rune_kit::shell::is_sidebar_toggle(key)
             {
-                s.toggle_sidebar();
+                if !tx.key_repeat() {
+                    components::shell::toggle_sidebar(s, tx);
+                }
                 return true;
             }
             review_shortcut(s, key, tx)

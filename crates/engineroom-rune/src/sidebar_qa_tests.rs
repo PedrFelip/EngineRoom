@@ -1,6 +1,7 @@
 //! Keyboard, focus and data-loss checks of the sidebar and its sessions.
 use super::*;
 use rune::{Key, KeyEvent, Mods, Runtime};
+use session_style::SessionColor;
 
 fn runtime(state: State, size: (f32, f32)) -> Runtime<State> {
     let mut rt = tests::runtime();
@@ -75,5 +76,46 @@ fn closing_a_match_in_the_middle_shows_its_neighbour() {
     s.activate_play(keys[3]);
     s.close_play(keys[3]);
     assert_eq!(s.play.active, Some(keys[2]), "the last one steps back");
+}
+
+#[test]
+fn held_commands_toggle_once() {
+    let mut rt = runtime(State::fixture(), WIDE);
+    for (letter, on) in [
+        ('k', (|s: &State| s.palette.open) as fn(&State) -> bool),
+        ('b', |s: &State| !s.sidebar.is_open()),
+    ] {
+        rt.key(command(letter));
+        settle(&mut rt);
+        assert!(on(&rt.state));
+        for _ in 0..3 {
+            rt.repeat_key(command(letter));
+            settle(&mut rt);
+            assert!(on(&rt.state), "{letter} held");
+        }
+        rt.key(command(letter));
+        settle(&mut rt);
+        assert!(!on(&rt.state), "{letter} again");
+    }
+}
+
+#[test]
+fn collapsing_the_sidebar_moves_focus_to_its_button_only_from_inside() {
+    let mut s = fixtures::workspace_scene();
+    let key = s.workspace.reviews[0].key;
+    fixtures::file_session(&mut s, key, SessionColor::Blue);
+    let mut rt = runtime(s, WIDE);
+    tap(&mut rt, &format!("session-{key}"));
+    for open in [false, true] {
+        rt.key(command('b'));
+        settle(&mut rt);
+        assert_eq!(rt.state.sidebar.is_open(), open);
+        assert_eq!(focused(&rt).as_deref(), Some("sidebar-toggle"));
+    }
+    tap(&mut rt, "next");
+    let before = focused(&rt);
+    rt.key(command('b'));
+    settle(&mut rt);
+    assert_eq!(focused(&rt), before);
 }
 
