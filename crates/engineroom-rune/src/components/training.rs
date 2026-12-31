@@ -478,7 +478,7 @@ fn details(s: &State, k: &Kit, stacked: bool) -> El {
             ))
             .children(s.training.engine_error.then(|| {
                 ui::note(
-                    "Seu lance continua no tabuleiro. Você pode avaliar o mesmo lance novamente.",
+                    "Você pode avaliar o mesmo lance novamente sem mover a peça.",
                     k,
                 )
             })),
