@@ -151,20 +151,23 @@ pub(crate) fn nav(s: &State, spot: Spot, selected: bool, size: f32, k: &Kit) -> 
     // Keep the SVG source mounted even when idle or when selection changes.
     // Playing a finite clip to its endpoint prevents the jump on hover exit.
     let playback = s.icon_hover.playback(spot, animated);
-    let outline_layer = icon(family.motion, size)
+    // Apply selection motion to stable containers rather than the SVG leaf.
+    // The renderer can then fade the whole glyph as a compositing group,
+    // preserving the source/playhead and the icon's fixed layout throughout.
+    let layer = |glyph: El, key: &'static str, alpha: f32| {
+        el().key(key)
+            .size(size, size)
+            .opacity(alpha)
+            .opacity_motion(fade)
+            .child(glyph.a11y_hidden().inert())
+            .inert()
+            .a11y_hidden()
+    };
+    let outline = icon(family.motion, size)
         .color(color)
         .motion(k.motion.control)
         .icon_playback(playback)
-        .icon_anim_fps(ICON_FPS)
-        .opacity(if selected && spot != Spot::Home {
-            0.
-        } else {
-            1.
-        })
-        .opacity_motion(fade)
-        .key("engine-outline")
-        .inert()
-        .a11y_hidden();
+        .icon_anim_fps(ICON_FPS);
 
     if spot == Spot::Home {
         // The house is a single stable contour. Add only its interior ink,
@@ -172,38 +175,37 @@ pub(crate) fn nav(s: &State, spot: Spot, selected: bool, size: f32, k: &Kit) -> 
         return el()
             .key("engine-glyph")
             .size(size, size)
+            .animated_changes()
             .child(
-                icon(engine::HOME_FILL, size)
-                    .color(color)
-                    .motion(k.motion.control)
-                    .opacity(if selected { 1. } else { 0. })
-                    .opacity_motion(fade)
-                    .key("engine-fill")
-                    .absolute(0., 0.)
-                    .inert()
-                    .a11y_hidden(),
+                layer(
+                    icon(engine::HOME_FILL, size)
+                        .color(color)
+                        .motion(k.motion.control),
+                    "engine-fill",
+                    if selected { 1. } else { 0. },
+                )
+                .absolute(0., 0.),
             )
-            .child(outline_layer)
+            .child(layer(outline, "engine-home-outline", 1.))
             .inert()
             .a11y_hidden();
     }
 
     let solid = family.solid_motion.unwrap_or(family.solid);
-    let solid_layer = icon(solid, size)
+    let solid = icon(solid, size)
         .color(color)
         .motion(k.motion.control)
         .icon_playback(playback)
-        .icon_anim_fps(ICON_FPS)
-        .opacity(if selected { 1. } else { 0. })
-        .opacity_motion(fade)
-        .key("engine-solid")
-        .absolute(0., 0.)
-        .inert()
-        .a11y_hidden();
+        .icon_anim_fps(ICON_FPS);
     el().key("engine-glyph")
         .size(size, size)
-        .child(outline_layer)
-        .child(solid_layer)
+        .animated_changes()
+        .child(layer(
+            outline,
+            "engine-outline",
+            if selected { 0. } else { 1. },
+        ))
+        .child(layer(solid, "engine-solid", if selected { 1. } else { 0. }).absolute(0., 0.))
         .inert()
         .a11y_hidden()
 }
@@ -283,16 +285,6 @@ mod tests {
     #[test]
     fn home_selection_adds_ink_without_moving_the_outline() {
         use crate::state::Page;
-        use rune::{FrameSnapshot, PaintCommand};
-
-        fn glyph(frame: &FrameSnapshot, id: &str) -> Option<([f32; 4], f32)> {
-            frame.commands.iter().find_map(|cmd| match cmd {
-                PaintCommand::Icon {
-                    name, rect, tint, ..
-                } if name == id => Some((*rect, tint.map_or(1., |color| color.a))),
-                _ => None,
-            })
-        }
 
         let mut rt =
             rune::App::new(crate::spec()).headless_runtime((1220., 900.), rune::Env::new(true, 1.));
@@ -300,30 +292,71 @@ mod tests {
         rt.state.page = Page::Home;
         rt.state.preferences.reduced_motion = false;
         rt.invalidate();
-        let before = rt.frame_snapshot(0.).snapshot;
-        let outline = glyph(&before, "engine-home-motion").expect("home contour");
-        assert!(glyph(&before, "engine-home-fill").is_none_or(|(_, alpha)| alpha < 0.01));
-
-        rt.update(|s, _| s.navigate(Page::Start));
-        let _ = rt.frame_snapshot(0.);
-        let mid = rt.frame_snapshot(0.08).snapshot;
-        let (mid_rect, mid_alpha) = glyph(&mid, "engine-home-fill").expect("animating ink");
-        assert_eq!(mid_rect, outline.0);
-        assert_eq!(glyph(&mid, "engine-home-motion").unwrap().0, outline.0);
-        let end = rt.frame_snapshot(0.4).snapshot;
-        let (end_rect, end_alpha) = glyph(&end, "engine-home-fill").expect("selected ink");
-        assert_eq!(end_rect, outline.0);
+        // Finish the initial layout/appearance commits before exercising input.
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        let (outline, outline_alpha) = rt.presented("engine-home-outline").expect("home contour");
+        assert!(outline_alpha > 0.99);
         assert!(
-            mid_alpha > 0. && mid_alpha < end_alpha,
-            "{mid_alpha} -> {end_alpha}"
+            rt.presented("engine-fill")
+                .is_none_or(|(_, alpha)| alpha < 0.01)
         );
+
+        // Exercise the same sidebar action a desktop user clicks.
+        let (x, y) = rt.find("start-nav").expect("home navigation");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        let mut samples = Vec::new();
+        for _ in 0..24 {
+            rt.frame(1. / 60.);
+            let (rect, alpha) = rt.presented("engine-fill").expect("home ink layer");
+            let (contour, contour_alpha) = rt.presented("engine-home-outline").unwrap();
+            assert_eq!(rect, outline);
+            assert_eq!(contour, outline);
+            assert!(contour_alpha > 0.99);
+            samples.push(alpha);
+        }
+        assert_eq!(rt.state.page, Page::Start);
+        // Inspect the effective presented opacity, not the SVG tint inside
+        // an isolated paint group (whose tint may be fully opaque).
+        assert!(samples[0] < 0.5, "must not snap: {samples:?}");
+        assert!(
+            samples.iter().any(|&a| a > 0.1 && a < 0.9),
+            "missing intermediate fill: {samples:?}"
+        );
+        assert!(
+            samples.windows(2).all(|w| w[1] + 0.001 >= w[0]),
+            "non-monotone fill: {samples:?}"
+        );
+        assert!(samples[23] > 0.98, "did not settle: {samples:?}");
+
+        // Deselection must animate in the opposite direction too.
+        let (x, y) = rt.find("home-nav").expect("review navigation");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        let mut reverse = Vec::new();
+        for _ in 0..24 {
+            rt.frame(1. / 60.);
+            reverse.push(rt.presented("engine-fill").map_or(0., |(_, alpha)| alpha));
+        }
+        assert_eq!(rt.state.page, Page::Home);
+        assert!(reverse[0] > 0.5, "must not snap: {reverse:?}");
+        assert!(
+            reverse.iter().any(|&a| a > 0.1 && a < 0.9),
+            "missing intermediate deselection: {reverse:?}"
+        );
+        assert!(reverse[23] < 0.01, "did not settle: {reverse:?}");
 
         rt.update(|s, _| {
             s.preferences.reduced_motion = true;
-            s.navigate(Page::Home);
+            s.navigate(Page::Start);
         });
-        let reduced = rt.frame_snapshot(0.).snapshot;
-        assert!(glyph(&reduced, "engine-home-fill").is_none_or(|(_, alpha)| alpha < 0.01));
+        rt.frame(0.);
+        assert!(
+            rt.presented("engine-fill")
+                .is_some_and(|(_, alpha)| alpha > 0.99)
+        );
     }
 
     #[test]
