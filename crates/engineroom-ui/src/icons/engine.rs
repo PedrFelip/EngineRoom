@@ -12,7 +12,7 @@ pub struct Family {
 }
 
 macro_rules! glyph {
-    ($name:literal) => {
+    ($name:expr) => {
         &Icon::svg(
             concat!("engine-", $name),
             include_str!(concat!("../../../../assets/engine-icons/", $name, ".svg")),
@@ -20,7 +20,7 @@ macro_rules! glyph {
     };
 }
 macro_rules! family {
-    ($name:ident, $outline:literal, $solid:literal, $duo:literal, $motion:literal, $duo_motion:expr, $solid_motion:expr) => {
+    ($name:ident, $outline:expr, $solid:expr, $duo:expr, $motion:expr, $duo_motion:expr, $solid_motion:expr) => {
         pub static $name: Family = Family {
             outline: glyph!($outline),
             solid: glyph!($solid),
@@ -32,6 +32,25 @@ macro_rules! family {
     };
 }
 
+/// A glyph used only by navigation rows, which never draw the two-tone layer.
+macro_rules! nav_family {
+    ($name:ident, $base:literal) => {
+        family!(
+            $name,
+            concat!($base, "-outline"),
+            concat!($base, "-solid"),
+            concat!($base, "-outline"),
+            concat!($base, "-motion"),
+            None,
+            Some(glyph!(concat!($base, "-solid-motion")))
+        );
+    };
+}
+
+pub const GESTURE_DURATION: std::time::Duration = std::time::Duration::from_millis(400);
+
+pub static LAUNCH: &Icon = glyph!("launch-motion");
+
 family!(
     HOME,
     "home-outline",
@@ -39,7 +58,7 @@ family!(
     "home-two-tone",
     "home-motion",
     None,
-    None
+    Some(glyph!("home-solid-motion"))
 );
 family!(
     PLAY,
@@ -48,7 +67,7 @@ family!(
     "play-two-tone",
     "play-motion",
     None,
-    None
+    Some(glyph!("play-solid-motion"))
 );
 family!(
     REVIEW,
@@ -57,7 +76,7 @@ family!(
     "review-two-tone",
     "review-motion",
     None,
-    None
+    Some(glyph!("review-solid-motion"))
 );
 family!(
     PUZZLE,
@@ -66,7 +85,7 @@ family!(
     "puzzle-two-tone",
     "puzzle-motion",
     None,
-    None
+    Some(glyph!("puzzle-solid-motion"))
 );
 family!(
     HISTORY,
@@ -75,7 +94,7 @@ family!(
     "history-two-tone",
     "history-motion",
     None,
-    None
+    Some(glyph!("history-solid-motion"))
 );
 family!(
     DAILY,
@@ -113,18 +132,77 @@ family!(
     None,
     Some(glyph!("settings-solid-motion"))
 );
+nav_family!(PREFERENCES, "preferences");
+nav_family!(PROCESSOR, "processor");
+nav_family!(KEYBOARD, "keyboard");
+nav_family!(DATA, "data");
+nav_family!(ABOUT, "about");
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rune::text::{IconKind, TextSystem, icon::icon_coverage};
 
+    static ALL: [&Family; 14] = [
+        &HOME,
+        &PLAY,
+        &REVIEW,
+        &PUZZLE,
+        &HISTORY,
+        &DAILY,
+        &TARGET,
+        &TROPHY,
+        &SETTINGS,
+        &PREFERENCES,
+        &PROCESSOR,
+        &KEYBOARD,
+        &DATA,
+        &ABOUT,
+    ];
+
+    #[test]
+    fn gestures_change_pixels_at_sidebar_size() {
+        let mut text = TextSystem::default();
+        let clips = ALL
+            .into_iter()
+            .flat_map(|f| {
+                [Some(f.motion), f.solid_motion, f.two_tone_motion]
+                    .into_iter()
+                    .flatten()
+            })
+            .chain([LAUNCH]);
+        for (id, clip) in clips.enumerate() {
+            assert_eq!(text.icon_kind(clip), IconKind::AnimatedMono);
+            let mut changes = 0;
+            for frame in 0..=8 {
+                let sample = text
+                    .animated_icon_quad(
+                        clip,
+                        (16, 16.),
+                        [0., 0.],
+                        rune::text::Facing::Upright,
+                        frame as f64 * 0.05,
+                        0.,
+                        id as u64 + 1,
+                    )
+                    .expect(clip.name);
+                if frame > 0 && sample.changed {
+                    changes += 1;
+                }
+            }
+            assert!(changes >= 3, "{}: {changes} changed frames", clip.name);
+        }
+    }
+
     #[test]
     fn all_engine_icons_render_and_hover_clips_are_finite() {
         let mut text = TextSystem::default();
-        for family in [
-            &HOME, &PLAY, &REVIEW, &PUZZLE, &HISTORY, &DAILY, &TARGET, &TROPHY, &SETTINGS,
-        ] {
+        assert_eq!(text.icon_kind(LAUNCH), IconKind::AnimatedMono);
+        assert_eq!(
+            text.icon_anim_clip_info(LAUNCH),
+            Some((f64::from(GESTURE_DURATION.as_secs_f32()), false))
+        );
+        for family in ALL {
             for icon in [family.outline, family.solid, family.two_tone] {
                 assert_eq!(icon.view_box(), Some([0., 0., 24., 24.]), "{}", icon.name);
                 assert!(
@@ -146,7 +224,7 @@ mod tests {
                 let (duration, indefinite) =
                     text.icon_anim_clip_info(icon).expect("finite SVG clip");
                 assert!(
-                    !indefinite && (0.20..=0.40).contains(&duration),
+                    !indefinite && duration as f32 == GESTURE_DURATION.as_secs_f32(),
                     "{}: {duration}",
                     icon.name
                 );
