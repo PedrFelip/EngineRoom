@@ -375,6 +375,15 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             if puzzle {
                 tile = tile
                     .tab_index(if index == tab_square(s) { 0 } else { -1 })
+                    // Inside the square: its neighbours cover an outer ring.
+                    .child(
+                        el().key("focus-ring")
+                            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                            .border(4.0, oklch(0.55, 0.19, 255.0).alpha(0.0))
+                            .focus_border(oklch(0.55, 0.19, 255.0))
+                            .inert()
+                            .a11y_hidden(),
+                    )
                     .on_focus_change(move |s: &mut State, focused, _| {
                         if focused {
                             s.board_cursor = Some(index);

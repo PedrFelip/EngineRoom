@@ -1218,12 +1218,20 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                             el().size(size, size)
                                 .child(board::view(s, k, size, frame))
                                 .children(over.map(|choice| {
-                                    // Over the board, so that asking moves nothing.
+                                    // Over the board, so that asking moves nothing,
+                                    // and away from the square being reached.
+                                    let top = r.promotion.is_some_and(|to| (to < 8) != r.flipped);
+                                    let edge = Some(8.);
                                     ui::group(choice, k)
                                         .key("puzzle-promotion-over")
-                                        .border(1., k.c.border_base)
-                                        .absolute(8., 8.)
                                         .w(size - 16.)
+                                        .border(1., k.c.border_base)
+                                        .pin(
+                                            edge,
+                                            edge.filter(|_| !top),
+                                            edge,
+                                            edge.filter(|_| top),
+                                        )
                                 })),
                         )
                         .child(tools)
@@ -1832,6 +1840,12 @@ mod tests {
                     assert!(x >= left && x + w <= left + side);
                     assert!(y >= top && y + h <= top + side);
                 }
+            }
+            let ([_, bottom, _, side], _) = rt.presented("square-e8").expect("target");
+            if size.0 < 800. {
+                let ([x, top, w, _], _) = rt.presented("puzzle-promotion-over").expect("choices");
+                assert!(x >= before[0] && x + w <= before[0] + before[2]);
+                assert!(top >= bottom + side, "the target stays in sight");
             }
             // The keyboard chooses there, and Escape returns to the board.
             assert_eq!(focused(&rt).as_deref(), Some("Dama"));
