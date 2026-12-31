@@ -267,7 +267,7 @@ impl State {
             Action::Export => self.review.export_open = true,
             Action::NextMistake => self.cycle_critical(),
             Action::SidePanel => self.review_sidebar.toggle(),
-            Action::Sidebar => self.sidebar.toggle(),
+            Action::Sidebar => self.toggle_sidebar(),
             Action::Appearance(appearance) => self.set_appearance(appearance),
             Action::Sound => self.preferences.sound = !self.preferences.sound,
             Action::Motion => self.preferences.reduced_motion = !self.preferences.reduced_motion,

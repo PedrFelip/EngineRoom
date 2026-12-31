@@ -162,8 +162,8 @@ fn reorder_indicator(s: &State, item: &DragItem, k: &Kit) -> Option<El> {
     )
 }
 
-/// One open session on one line: its short name, then its short status, which
-/// gives way to a close button under the pointer or keyboard focus.
+/// Reserve the full title line for the session. A stable second line keeps
+/// progress updates from moving the truncation point or the close action.
 fn session_row(
     s: &State,
     session: SessionKey,
@@ -221,11 +221,6 @@ fn session_row(
         .as_ref()
         .is_some_and(|drag| drag.item == drag_item);
     let accessible = format!("{title}, {status}, Pasta: {folder_name}");
-    let status = if analysing {
-        ui::analysis_label(&status, k.ty.small, s, k)
-    } else {
-        ui::label(status, 12.0, k.c.text_muted)
-    };
     let close = ui::icon_feedback(
         IconButton::new(&icons::CLOSE)
             .variant(IconButtonVariant::GhostMuted)
@@ -243,26 +238,18 @@ fn session_row(
         .role("group")
         .label("Ações da sessão")
         .focus_group()
-        .min_w(24.0)
-        .h(24.0)
-        .center_y()
-        .justify_end()
-        .child(
-            status
-                .key("session-status")
-                .group_opacity(1.0, 0.0)
-                .a11y_hidden()
-                .inert(),
-        )
-        .child(
-            row()
-                .key("session-close")
-                .pin(None, Some(0.0), Some(0.0), None)
-                .child(close),
-        );
+        .size(24., 24.)
+        .center()
+        .child(close);
     let row = SidebarRow::new(name)
         .selected(current)
-        .height(ROW)
+        .subtitle(status)
+        .subtitle_color(if analysing {
+            k.c.success.fg
+        } else {
+            k.c.text_muted
+        })
+        .height(46.)
         .on_select(move |s: &mut State, _| s.activate_session(session))
         .trailing(trailing)
         .build(k)
@@ -329,6 +316,40 @@ fn list_menu(list: El, s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     .build(k, layers)
 }
 
+fn visible_session(s: &State) -> Option<SessionKey> {
+    match s.page {
+        Page::Play => s.play.active.map(SessionKey::Play),
+        Page::Review => s.workspace.active.map(SessionKey::Review),
+        _ => None,
+    }
+}
+
+// Reveal once per activation, never on progress updates or manual scrolling.
+pub(crate) fn reveal_session(s: &mut State, tx: &mut rune::Tx) {
+    let current = visible_session(s).filter(|_| s.sidebar.is_open());
+    if current == s.sessions.revealed {
+        return;
+    }
+    s.sessions.revealed = current;
+    if let Some(session) = current {
+        let key = match s.session_folder(session) {
+            Some(folder)
+                if s.preferences
+                    .sessions
+                    .collapsed_folders
+                    .contains(&folder.id) =>
+            {
+                format!("folder-toggle-{}", folder.id)
+            }
+            _ => match session {
+                SessionKey::Play(id) => format!("play-session-{id}"),
+                SessionKey::Review(id) => format!("session-{id}"),
+            },
+        };
+        tx.scroll_into_view(key);
+    }
+}
+
 fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     let mark = mark(s.startup.wake.as_ref());
     let nav = |page: Page, key: &str, title: &str, spot: Spot| {
@@ -347,7 +368,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
             })
             .build(k)
             .key(key);
-        icon_motion::feedback(r, spot)
+        icon_motion::feedback(s, r, spot)
     };
     let groups = s.session_groups();
     let mut shell = Sidebar::new()
@@ -391,12 +412,19 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 .on_select(super::palette::open)
                 .trailing(
                     ui::label(SEARCH_KEYS, 12.0, k.c.text_muted)
+                        .px(5.)
+                        .py(2.)
+                        .radius(4.)
+                        .border(1., k.c.border_base)
                         .a11y_hidden()
                         .inert(),
                 )
                 .build(k)
-                .key("search-nav"),
+                .key("search-nav")
+                .radius(8.)
+                .border(1., k.c.border_muted),
         )
+        .child(el().h(4.).a11y_hidden())
         .child(nav(Page::Start, "start-nav", "Início", Spot::Home))
         .child(nav(Page::Play, "play-nav", "Jogar", Spot::Play))
         .child(nav(Page::Home, "home-nav", "Revisar", Spot::Review))
@@ -407,7 +435,14 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
             "Histórico",
             Spot::History,
         ));
-    shell = shell.child(el().key("sidebar-gap").h(8.0).a11y_hidden());
+    shell = shell.child(
+        col()
+            .key("sidebar-gap")
+            .px(8.)
+            .py(8.)
+            .child(ui::rule(k))
+            .a11y_hidden(),
+    );
     let names = s.session_names();
     let mut loose = Vec::new();
     for group in groups {
@@ -465,8 +500,16 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 .child(
                     ui::label(group.entries.len().to_string(), 11.0, k.c.text_faint).a11y_hidden(),
                 );
+            let active_folder =
+                collapsed && visible_session(s).is_some_and(|id| group.entries.contains(&id));
             let header = k
                 .interactive(header)
+                .a11y_selected(active_folder)
+                .fill(if active_folder {
+                    k.c.layer_02
+                } else {
+                    Color::TRANSPARENT
+                })
                 .key(format!("folder-toggle-{}", folder.id))
                 .label(&folder.name)
                 .description(format!("{} sessões", group.entries.len()))
@@ -663,6 +706,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     }
     let list = shell
         .footer(icon_motion::feedback(
+            s,
             settings.build(k).key("settings-nav"),
             Spot::Settings,
         ))
@@ -711,7 +755,7 @@ fn rail_nav(s: &State, spot: Spot, label: &str, selected: bool, k: &Kit) -> El {
         .help(label)
         .build(k)
         .checked(selected);
-    icon_motion::feedback(button, spot)
+    icon_motion::feedback(s, button, spot)
 }
 
 /// Short centered rule separating rail groups (chrome, navigation, sessions, settings).
@@ -750,10 +794,7 @@ fn toggle(open: bool, k: &Kit) -> El {
     )
     .fill(Color::TRANSPARENT)
     .key("sidebar-toggle")
-    .on_press(|s: &mut State| {
-        s.icon_hover.clear();
-        s.sidebar.toggle();
-    })
+    .on_press(|s: &mut State| s.toggle_sidebar())
 }
 pub fn view(
     s: &State,
@@ -1059,20 +1100,21 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
             .w_full()
             .gap(8.0)
             .child(el().grow(1.0))
-            .child(
+            .child(ui::action(
+                "cancel-folder",
                 ui::escape_button("Cancelar")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut State| s.sessions.folder_editor = None)
-                    .build(k),
-            )
-            .child(
+                    .on_press(|s: &mut State| s.sessions.folder_editor = None),
+                k,
+            ))
+            .child(ui::action(
+                "save-folder",
                 Button::new("Salvar")
                     .variant(ButtonVariant::Submit)
                     .disabled(!valid)
-                    .on_press(|s: &mut State| s.save_folder())
-                    .build(k)
-                    .key("save-folder"),
-            ),
+                    .on_press(|s: &mut State| s.save_folder()),
+                k,
+            )),
     );
     Dialog::new(
         "folder-editor",

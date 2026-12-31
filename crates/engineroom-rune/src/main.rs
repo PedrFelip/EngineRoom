@@ -1059,6 +1059,7 @@ fn spec() -> AppSpec<State> {
                 s.review.blur_focus_after_enter = false;
                 tx.blur();
             }
+            components::shell::reveal_session(s, tx);
             let after = cursor(s);
             if before != after {
                 reveal_move(s, tx);
@@ -1119,8 +1120,7 @@ fn spec() -> AppSpec<State> {
             if (key.is_command('b') && !key.mods.shift && !key.mods.alt)
                 || rune_kit::shell::is_sidebar_toggle(key)
             {
-                s.sessions.drag = None;
-                s.sidebar.toggle();
+                s.toggle_sidebar();
                 return true;
             }
             review_shortcut(s, key, tx)
