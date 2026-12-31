@@ -614,14 +614,13 @@ fn found(s: &State, index: usize, game: &RemoteGame, k: &Kit) -> El {
     )
     .key(format!("chess-game-{}", s.import.chess.offset + index))
     .focusable(true)
-    .on_key(move |s: &mut State, event, tx| {
+    .on_key(move |s: &mut State, event, _| {
         if event.key != rune::Key::Enter {
             return false;
         }
         if s.import.chess.selected == Some(index) {
             s.analyze_chesscom(index);
         } else {
-            tx.settle();
             s.import.chess.select(index);
         }
         true
@@ -636,13 +635,7 @@ fn found(s: &State, index: usize, game: &RemoteGame, k: &Kit) -> El {
         k.c.layer_01
     })
     .press_fill(k.c.bg_accent.alpha(0.14))
-    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-        // Crossfading unrelated positions would show pieces from both games.
-        if s.import.chess.selected != Some(index) {
-            tx.settle();
-        }
-        s.press_chesscom(index);
-    })
+    .on_press(move |s: &mut State| s.press_chesscom(index))
 }
 
 /// `2026.11.08`, as PGN writes it, as `08/11/2026`.

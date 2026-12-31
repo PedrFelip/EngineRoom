@@ -157,3 +157,56 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod transitions {
+    use crate::{
+        features::export::{PolicyChoice, PreviewStatus},
+        fixtures,
+        tests::runtime,
+    };
+
+    fn check_change(setup: bool, key: &str) {
+        let mut rt = runtime();
+        if setup {
+            rt.state.open_play_setup();
+        } else {
+            rt.state = fixtures::preview_scene(PolicyChoice::Worksheet, PreviewStatus::Ready);
+        }
+        rt.invalidate();
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        let snapshot = |rt: &rune::Runtime<crate::state::State>| {
+            (0..64)
+                .filter_map(|i| {
+                    rt.presented(&format!("preview-body-{i}"))
+                        .map(|frame| (i, frame))
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = snapshot(&rt);
+        let (x, y) = rt.find(key).expect("control");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        let first = snapshot(&rt);
+        for _ in 0..40 {
+            rt.frame(1. / 60.);
+        }
+        let last = snapshot(&rt);
+        assert!(!last.is_empty());
+        assert_ne!(before, last);
+        assert!(first == last, "preview mixes positions after {key}");
+    }
+
+    #[test]
+    fn worksheet_changes_position_in_one_frame() {
+        check_change(false, "preview-next");
+    }
+
+    #[test]
+    fn choosing_black_flips_preview_in_one_frame() {
+        check_change(true, "play-color/segment1");
+    }
+}

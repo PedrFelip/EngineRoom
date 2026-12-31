@@ -631,6 +631,8 @@ fn position(
         }
     }
     el().key("preview-chessboard")
+        // Each preview is a complete position. Never blend pieces from different snapshots.
+        .instant_changes()
         .role("group")
         .label(board_label)
         .size(size, size)
