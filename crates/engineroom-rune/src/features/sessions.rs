@@ -10,6 +10,7 @@ pub struct SessionSidebar {
     pub(crate) order_dirty: bool,
     /// The session shown last, offered first on the start page.
     pub(crate) last_visited: Option<SessionKey>,
+    pub(crate) revealed: Option<SessionKey>,
     pub(crate) presentation_revision: u64,
     pub drag: Option<SessionDrag>,
     /// Secondary-press target for the sidebar's context menu: session key and anchor point.
@@ -27,6 +28,7 @@ impl Default for SessionSidebar {
             order: Vec::new(),
             order_dirty: false,
             last_visited: None,
+            revealed: None,
             presentation_revision: 0,
             drag: None,
             menu: None,

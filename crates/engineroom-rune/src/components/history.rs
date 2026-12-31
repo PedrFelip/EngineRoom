@@ -7,9 +7,7 @@ use crate::{
 };
 use engineroom_backend::db::games::GameSummary;
 use rune::{El, GrowthSpec, ScrollSpec, col, row};
-use rune_kit::{
-    ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Select, TextInput,
-};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Select};
 use std::rc::Rc;
 
 /// Content width from which the date keeps its own column.
@@ -18,6 +16,8 @@ const DATE_COLUMN: f32 = 760.0;
 const ACCURACY_COLUMNS: f32 = 560.0;
 /// Height of an entry whose details moved to a second line.
 const TWO_LINES: f32 = 56.0;
+/// Placeholders shown while the first page is read.
+const LOADING_ROWS: usize = 6;
 const FILTER_WIDTH: f32 = 176.0;
 
 /// Which details of an entry have a column of their own.
@@ -83,18 +83,15 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
     }
     if let Some(error) = &history.error {
         head = head.child(
-            col()
-                .key("history-error")
-                .w_full()
-                .gap(10.0)
-                .items_start()
-                .child(
-                    ui::error_callout(&format!("{}: {error}", history.error_context()), k).w_full(),
-                )
-                .children((!history.loading).then(|| {
+            ui::failure(
+                &format!("{}: {error}", history.error_context()),
+                (!history.loading).then(|| {
                     ui::button("history-retry", "Tentar novamente", k)
                         .on_press(State::retry_history)
-                })),
+                }),
+                k,
+            )
+            .key("history-error"),
         );
     }
     let body = if !history.items.is_empty() {
@@ -129,7 +126,12 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
             k,
         )
     } else if history.loading {
-        ui::label("Carregando revisões salvas…", 13.0, k.c.text_muted).role("status")
+        head = head.child(titles(columns, k));
+        col()
+            .w_full()
+            .role("status")
+            .label("Carregando revisões salvas…")
+            .child(ui::loading_rows(LOADING_ROWS, columns.row_height(), k))
     } else {
         col()
     };
@@ -162,7 +164,11 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
             .child(
                 head.px(padding)
                     .pt(4.0)
-                    .pb(if history.items.is_empty() { 12.0 } else { 4.0 }),
+                    .pb(if history.items.is_empty() && !history.loading {
+                        12.0
+                    } else {
+                        4.0
+                    }),
             )
             .child(
                 col()
@@ -218,14 +224,15 @@ fn filters(s: &State, columns: Columns, k: &Kit, layers: &mut Vec<El>) -> El {
             }
         })
         .build(k, layers);
-    let name = TextInput::new(&s.history.filter)
-        .label("Buscar jogador")
-        .placeholder("Nome do jogador")
-        .height(32.0)
-        .width(None)
-        .on_edit(|s: &mut State| &mut s.history.filter)
-        .build(&ui::field_kit(k))
-        .key("history-search");
+    let name = ui::search_field(
+        &s.history.filter,
+        "Buscar jogador",
+        "Nome do jogador",
+        |s: &mut State| &mut s.history.filter,
+        |_| {},
+    )
+    .build(&ui::field_kit(k))
+    .key("history-search");
     let name = col().key("history-name").min_w(0.0).child(name);
     let choices = row()
         .key("history-choices")
@@ -264,13 +271,14 @@ fn confirmation(s: &State, game: &GameSummary, k: &Kit) -> El {
             .flex_wrap()
             .gap(8.0)
             .child(
-                ui::escape_button("Cancelar")
-                    .control_size(ControlSize::ExtraLarge)
-                    .build(k)
-                    .key("history-delete-cancel")
-                    .autofocus()
-                    .disabled(pending)
-                    .on_press(cancel_delete),
+                ui::action(
+                    "history-delete-cancel",
+                    ui::escape_button("Cancelar").control_size(ControlSize::ExtraLarge),
+                    k,
+                )
+                .autofocus()
+                .disabled(pending)
+                .on_press(cancel_delete),
             )
             .child(
                 ui::danger_button(

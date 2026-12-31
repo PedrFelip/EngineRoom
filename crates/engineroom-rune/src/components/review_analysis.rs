@@ -161,7 +161,7 @@ pub fn dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
         );
     let switches = switches.child(ui::rule(k)).child(ui::setting(
         "Tempo de busca",
-        &format!("{} s", s.preferences.search_seconds),
+        format!("{} s", s.preferences.search_seconds),
         ui::integer_slider::<State>(
             "dialog-time",
             "Tempo de busca",

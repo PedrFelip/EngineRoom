@@ -18,14 +18,15 @@ use rune_kit::Kit;
 
 /// Leaves preview in a single frame so no review surface crossfades back in.
 fn exit_button(key: &str, title: &str, k: &Kit) -> El {
-    ui::escape_button(title)
-        .control_size(rune_kit::ControlSize::ExtraLarge)
-        .build(k)
-        .key(key)
-        .on_press(|s: &mut State, tx: &mut Tx| {
-            tx.settle();
-            s.close_annotation_preview();
-        })
+    ui::action(
+        key,
+        ui::escape_button(title).control_size(rune_kit::ControlSize::ExtraLarge),
+        k,
+    )
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        tx.settle();
+        s.close_annotation_preview();
+    })
 }
 
 /// Policy name shown in the preview header and panel.
@@ -144,42 +145,37 @@ fn move_label(ply: &PlyPreview) -> String {
 fn navigation(s: &State, k: &Kit) -> El {
     let count = s.preview().map_or(0, |preview| preview.annotation_count());
     let index = s.preview().map_or(0, |preview| preview.annotation_index());
-    row()
-        .key("preview-navigation")
-        .role("group")
-        .label("Navegação das anotações")
-        .gap(8.0)
-        .center_y()
-        .child({
-            let button = ui::button("preview-previous", "← Anterior", k);
-            if index <= 1 {
-                button.disabled(true).opacity(0.5)
-            } else {
-                button.on_press(|s: &mut State| s.preview_step(false))
-            }
-        })
+    ui::stepper("preview-navigation", "Navegação das anotações", k)
         .child(
-            ui::mono(
-                if count == 0 {
-                    "0 / 0".into()
-                } else {
-                    format!("{index} / {count}")
-                },
-                12.0,
-                k.c.text_muted,
+            ui::step_button(
+                "preview-previous",
+                "Anotação anterior",
+                None,
+                &review::PREVIOUS,
+                index <= 1,
+                k,
             )
-            .key("preview-counter")
-            .role("status")
-            .label(format!("Anotação {index} de {count}")),
+            .on_press(|s: &mut State| s.preview_step(false)),
         )
-        .child({
-            let button = ui::button("preview-next", "Próxima →", k);
-            if index >= count {
-                button.disabled(true).opacity(0.5)
-            } else {
-                button.on_press(|s: &mut State| s.preview_step(true))
-            }
-        })
+        .child(
+            ui::mono(format!("{index} / {count}"), 12.0, k.c.text_muted)
+                .key("preview-counter")
+                .role("status")
+                .label(format!("Anotação {index} de {count}"))
+                .w(64.0)
+                .center(),
+        )
+        .child(
+            ui::step_button(
+                "preview-next",
+                "Próxima anotação",
+                None,
+                &review::NEXT,
+                index >= count,
+                k,
+            )
+            .on_press(|s: &mut State| s.preview_step(true)),
+        )
 }
 
 fn annotation_body(s: &State, k: &Kit) -> El {
@@ -190,7 +186,7 @@ fn annotation_body(s: &State, k: &Kit) -> El {
             .child(ui::label("Sem anotação neste lance.", 14.0, k.c.text_base))
             .child(
                 ui::label(
-                    "Use Próxima / Anterior para visitar os lances anotados.",
+                    "Use as setas para visitar os lances anotados.",
                     12.0,
                     k.c.text_muted,
                 )
@@ -232,23 +228,18 @@ fn annotation_body(s: &State, k: &Kit) -> El {
                 .w_full(),
             );
     }
-    let mut body = col().key("preview-annotation").gap(10.0).child(
-        ui::label(
-            format!("Lance anotado · {}", move_label(ply)),
-            15.0,
-            k.c.text_base,
-        )
-        .wrap()
-        .w_full(),
+    let mut body = col().key("preview-annotation").gap(8.0).child(
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(ui::label(move_label(ply), 15.0, k.c.text_base).key("preview-move"))
+            .children(ply.nag.map(|nag| {
+                ui::mono(nag.glyph(), 15.0, k.c.text_base)
+                    .key("preview-nag")
+                    .role("status")
+                    .label(format!("Anotação {}", nag.glyph()))
+            })),
     );
-    if let Some(nag) = ply.nag {
-        body = body.child(
-            ui::mono(nag.glyph(), 18.0, k.c.text_base)
-                .key("preview-nag")
-                .role("status")
-                .label(format!("Anotação {}", nag.glyph())),
-        );
-    }
     if let Some(comment) = ply.comment_before.as_deref() {
         body = body.child(ui::label(comment, 13.0, k.c.text_muted).wrap().w_full());
     }
@@ -278,6 +269,24 @@ fn preview_actions(s: &State, k: &Kit) -> El {
         .preview()
         .is_some_and(|p| p.status == PreviewStatus::Ready);
     let export = ui::button("preview-export", "Exportar PGN anotado", k);
+    // The chosen script was already read: the same text would fail again, so
+    // that way out is another script.
+    let retry = s
+        .preview()
+        .filter(|p| p.status == PreviewStatus::Error)
+        .map(|p| {
+            if p.policy == PolicyChoice::Custom {
+                ui::primary_button("preview-script", "Trocar script", k).on_press(
+                    |s: &mut State| {
+                        s.close_annotation_preview();
+                        s.review.export_open = true;
+                    },
+                )
+            } else {
+                ui::primary_button("preview-retry", "Tentar de novo", k)
+                    .on_press(State::open_annotation_preview)
+            }
+        });
     row()
         .key("preview-actions")
         .gap(8.0)
@@ -287,6 +296,7 @@ fn preview_actions(s: &State, k: &Kit) -> El {
             (ready && s.preview().is_some_and(|p| p.annotation_count() > 0))
                 .then(|| navigation(s, k)),
         )
+        .children(retry)
         .child(if !ready || s.export_busy() || !s.can_export_pgn() {
             export.disabled(true).opacity(0.5)
         } else {
@@ -325,7 +335,7 @@ fn panel_body(s: &State, k: &Kit, stacked: bool) -> El {
                 col()
                     .key("preview-error")
                     .role("alert")
-                    .gap(8.0)
+                    .gap(4.0)
                     .child(ui::label(
                         "Não foi possível gerar as anotações.",
                         14.0,
@@ -339,21 +349,6 @@ fn panel_body(s: &State, k: &Kit, stacked: bool) -> El {
                         )
                         .wrap()
                         .w_full(),
-                    )
-                    .child(
-                        // The chosen script was already read: the same text
-                        // would fail again, so that way out is another script.
-                        row().child(if preview.policy == PolicyChoice::Custom {
-                            ui::button("preview-script", "Trocar script", k).on_press(
-                                |s: &mut State| {
-                                    s.close_annotation_preview();
-                                    s.review.export_open = true;
-                                },
-                            )
-                        } else {
-                            ui::button("preview-retry", "Tentar de novo", k)
-                                .on_press(State::open_annotation_preview)
-                        }),
                     ),
             );
         }
@@ -429,7 +424,8 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
                 12.0,
                 k.c.text_muted,
             ),
-            false,
+            // The bar also holds its margins and the way back.
+            Some(layout.width - 200.0),
             k,
         ),
         Some(exit_button("preview-exit", "Voltar à revisão", k)),
@@ -453,6 +449,7 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
     } else {
         col()
             .key("preview-scroll")
+            .scroll_edge_fade(20.0)
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec {
@@ -470,6 +467,6 @@ pub fn view(s: &State, k: &Kit, layout: Layout) -> El {
         .children(
             layout
                 .stacked_review()
-                .then(|| preview_actions(s, k).px(8.0).py(4.0).fill(k.c.page)),
+                .then(|| ui::foot(k).px(16.0).child(preview_actions(s, k))),
         )
 }

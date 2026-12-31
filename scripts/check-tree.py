@@ -34,6 +34,7 @@ for scene in SCENES:
         x, y, w, h = element["rect"]
         assert x >= -0.5 and x + w <= width + 0.5, (scene, element["path"], "horizontal overflow", element["rect"])
         scroll_keys = {"review-scroll", "review-panel-scroll", "board-scroll", "review-settings-scroll", "move-list", "scroll"}
+        scroll_keys.update(key for key in keyed if key.startswith("settings-scroll-"))
         if "page-content" in keyed:
             scroll_keys.add("page-body")
         scroll_paths = [e["path"] + "/" for e in elements if e.get("key") in scroll_keys]
@@ -53,6 +54,9 @@ for scene in SCENES:
             else:
                 assert keyed[key]["focusable"] and {"click", "focus"}.issubset(node.get("actions", [])), (scene, key)
             assert all(size > 0 for size in keyed[key]["rect"][2:]), (scene, key)
+    elif scene == "palette-run":
+        assert "chessboard" in keyed and "settings-dialog" in keyed
+        assert not any(n.get("key") == "chessboard" for n in walk(tree["accessibility"]))
     else:
         assert "chessboard" not in keyed, scene
     if scene == "home":
@@ -82,7 +86,7 @@ for scene in SCENES:
     if scene == "history":
         assert "open-demo" not in keyed
     if scene.startswith("settings"):
-        assert "settings-tabs" in keyed and "settings-close" not in keyed
+        assert {"settings-dialog", "settings-tabs", "settings-close"} <= keyed.keys()
     if scene in {"settings", "settings-light"}:
         assert keyed["sound"]["role"] == "switch"
         assert keyed["volume"]["role"] == "slider"

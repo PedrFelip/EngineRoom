@@ -90,6 +90,7 @@ pub fn escape(s: &mut State, tx: &mut rune::Tx) -> bool {
                 play::PlaySetup::SpecialModes => play::PlaySetup::Normal,
                 play::PlaySetup::Normal => return false,
             };
+            s.icon_hover.page_changed();
         }
         Page::Review if s.preview_open() => {
             tx.settle();

@@ -17,6 +17,12 @@ use crate::{
 };
 
 impl State {
+    pub(crate) fn toggle_sidebar(&mut self) {
+        self.sessions.drag = None;
+        self.icon_hover.clear();
+        self.sidebar.toggle();
+    }
+
     /// Applies the effects that must happen before the selection changes:
     /// overlays close, Play parks, the review is deselected where the target
     /// page never shows one and pending history loads are invalidated.
@@ -61,7 +67,7 @@ impl State {
             // would swallow review shortcuts.
             self.review.blur_focus_after_enter = true;
         }
-        self.icon_hover.clear();
+        self.icon_hover.page_changed();
         self.page = plan.to;
         let visited = match plan.to {
             Page::Review => self.workspace.active.map(SessionKey::Review),

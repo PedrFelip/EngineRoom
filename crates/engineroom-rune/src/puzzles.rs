@@ -649,6 +649,10 @@ impl Training {
     pub fn busy(&self) -> bool {
         self.loading || self.import.is_some()
     }
+    /// Nothing could be read, and the status says why.
+    pub fn unread(&self) -> bool {
+        self.overview.is_none() && !self.importing() && !self.loading && !self.status.is_empty()
+    }
     pub fn importing(&self) -> bool {
         self.import.is_some()
     }

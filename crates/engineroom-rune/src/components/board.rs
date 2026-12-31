@@ -6,28 +6,28 @@ use crate::{
     state::{FrameAnalysis, State},
     variation,
 };
-use rune::{Easing, El, LineCap, Phase, Shape, col, el, icon, oklch, row};
+use rune::{Easing, El, Phase, Shape, col, el, icon, oklch, row};
 use rune_kit::Kit;
 use shakmaty::Position;
 
 /// Shared vector styling for a board glyph, reused by static squares, the
 /// read-only preview board and the moving-piece overlay so a piece looks
-/// identical before, during and after a move.
+/// identical before, during and after a move. Returns the lower layer, the
+/// upper one and whether the piece is white.
 fn piece_style(piece: char) -> Option<(&'static rune::Icon, &'static rune::Icon, bool)> {
-    Some(match piece {
-        'K' => (&pieces::KING_BODY, &pieces::KING_LINES, true),
-        'Q' => (&pieces::QUEEN_BODY, &pieces::QUEEN_LINES, true),
-        'R' => (&pieces::ROOK_BODY, &pieces::ROOK_LINES, true),
-        'B' => (&pieces::BISHOP_BODY, &pieces::BISHOP_LINES, true),
-        'N' => (&pieces::KNIGHT_BODY, &pieces::KNIGHT_LINES, true),
-        'P' => (&pieces::PAWN_BODY, &pieces::PAWN_LINES, true),
-        'k' => (&pieces::KING_BODY, &pieces::KING_LINES, false),
-        'q' => (&pieces::QUEEN_BODY, &pieces::QUEEN_LINES, false),
-        'r' => (&pieces::ROOK_BODY, &pieces::ROOK_LINES, false),
-        'b' => (&pieces::BISHOP_BODY, &pieces::BISHOP_LINES, false),
-        'n' => (&pieces::KNIGHT_BODY, &pieces::KNIGHT_LINES, false),
-        'p' => (&pieces::PAWN_BODY, &pieces::PAWN_LINES, false),
+    let art = match piece.to_ascii_lowercase() {
+        'k' => &pieces::KING,
+        'q' => &pieces::QUEEN,
+        'r' => &pieces::ROOK,
+        'b' => &pieces::BISHOP,
+        'n' => &pieces::KNIGHT,
+        'p' => &pieces::PAWN,
         _ => return None,
+    };
+    Some(if piece.is_ascii_uppercase() {
+        (&art.body, &art.lines, true)
+    } else {
+        (&art.solid, &art.inlay, false)
     })
 }
 
@@ -54,6 +54,7 @@ fn move_ink() -> rune::Color {
     rune::color::hex("#292722").unwrap_or(oklch(0.25, 0.01, 80.0))
 }
 
+/// Colours of the lower and upper layers of [`piece_style`].
 fn piece_colors(white: bool) -> (rune::Color, rune::Color) {
     if white {
         (
@@ -171,6 +172,17 @@ fn glyph(body: &'static rune::Icon, lines: &'static rune::Icon, white: bool, sz:
         .a11y_hidden()
 }
 
+fn drop_target(source: usize, flipped: bool, size: f32, x: f32, y: f32) -> Option<usize> {
+    let display = if flipped { 63 - source } else { source };
+    let file = (display % 8) as f32 + (x / size).floor();
+    let rank = (display / 8) as f32 + (y / size).floor();
+    if !(0.0..8.0).contains(&file) || !(0.0..8.0).contains(&rank) {
+        return None;
+    }
+    let target = rank as usize * 8 + file as usize;
+    (target != display).then_some(if flipped { 63 - target } else { target })
+}
+
 pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     let move_ink = move_ink();
     let square_size = size / 8.0;
@@ -279,15 +291,20 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
                 })
                 .on_drag(move |s: &mut State, d, tx| match d.phase {
                     Phase::Up if !d.cancelled() && d.dx.hypot(d.dy) > 6.0 => {
-                        let to_file = file as i32 + (d.x / square_size).floor() as i32;
-                        let to_rank = rank as i32 + (d.y / square_size).floor() as i32;
-                        if (0..8).contains(&to_file) && (0..8).contains(&to_rank) {
-                            let target = to_rank as usize * 8 + to_file as usize;
+                        let position = s.board_position();
+                        let source = shakmaty::Square::new((index ^ 56) as u32);
+                        // An empty or opposing square may be a legal destination
+                        // for the current selection. Never click it as a source.
+                        if position.board().color_at(source) != Some(position.turn()) {
+                            return;
+                        }
+                        if let Some(target) = drop_target(index, s.flipped(), square_size, d.x, d.y)
+                        {
                             // A second press would deselect the piece being dragged.
                             if s.selected_square() != Some(index) {
                                 s.click_square(index);
                             }
-                            s.click_square(if s.flipped() { 63 - target } else { target });
+                            s.click_square(target);
                             crate::reveal_move(s, tx);
                         }
                     }
@@ -407,44 +424,16 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
             let color = arrow_color.alpha(opacities[i]);
             let (from, to) = review_data::squares(m);
             let center = |index: usize| square_center(index, s.flipped(), square_size);
-            let start = center(from);
-            let end = center(to);
-            let dx = end[0] - start[0];
-            let dy = end[1] - start[1];
-            let len = dx.hypot(dy).max(1.0);
-            let ux = dx / len;
-            let uy = dy / len;
+            // Better moves along the same line keep the middle; this one steps
+            // aside so the two never blend. Other directions already part ways.
             let shared = candidates
                 .iter()
                 .take(i)
-                .filter(|candidate| candidate.is_some_and(|m| review_data::squares(m).0 == from))
+                .flatten()
+                .filter(|m| same_ray((from, to), review_data::squares(**m)))
                 .count();
-            let offset = shared as f32 * square_size * 0.12;
-            let start = [
-                start[0] + ux * square_size * 0.24 - uy * offset,
-                start[1] + uy * square_size * 0.24 + ux * offset,
-            ];
-            let end = [
-                end[0] - ux * square_size * 0.18 - uy * offset,
-                end[1] - uy * square_size * 0.18 + ux * offset,
-            ];
-            let tip = square_size * 0.26;
-            let arrow = Shape::new()
-                .line(start, end, square_size * 0.1, LineCap::Round, color)
-                .fill(
-                    vec![
-                        end,
-                        [
-                            end[0] - ux * tip - uy * tip * 0.6,
-                            end[1] - uy * tip + ux * tip * 0.6,
-                        ],
-                        [
-                            end[0] - ux * tip + uy * tip * 0.6,
-                            end[1] - uy * tip - ux * tip * 0.6,
-                        ],
-                    ],
-                    color,
-                );
+            let offset = [0.0, 0.26, -0.26, 0.36, -0.36][shared] * square_size;
+            let arrow = arrow(center(from), center(to), square_size, offset, color);
             board = board.child(
                 el().key(format!("candidate-arrow-{i}"))
                     .shape(arrow)
@@ -457,6 +446,81 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     }
     board
 }
+/// Whether two moves leave one square in the same direction.
+fn same_ray(a: (usize, usize), b: (usize, usize)) -> bool {
+    let step = |(from, to): (usize, usize)| {
+        (
+            (to % 8) as i32 - (from % 8) as i32,
+            (to / 8) as i32 - (from / 8) as i32,
+        )
+    };
+    let ((ax, ay), (bx, by)) = (step(a), step(b));
+    a.0 == b.0 && ax * by == ay * bx && ax * bx + ay * by > 0
+}
+
+/// The arrow of a move between two square centres, shifted sideways by `offset`.
+///
+/// It is one outline, so a translucent colour stays even where the shaft meets
+/// the head. It leaves from the edge of the piece instead of covering it.
+pub(super) fn arrow(
+    from: [f32; 2],
+    to: [f32; 2],
+    square: f32,
+    offset: f32,
+    color: rune::Color,
+) -> Shape {
+    Shape::new().fill(arrow_outline(from, to, square, offset), color)
+}
+
+fn arrow_outline(from: [f32; 2], to: [f32; 2], square: f32, offset: f32) -> Vec<[f32; 2]> {
+    const CORNER_STEPS: usize = 6;
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    let length = dx.hypot(dy).max(1.0);
+    let (ux, uy) = (dx / length, dy / length);
+    let tail = square * 0.38;
+    let tip = length - square * 0.08;
+    let neck = tip - square * 0.34;
+    let shaft = square * 0.065;
+    let wing = square * 0.19;
+    // Along the move, across it, and how far each corner is rounded.
+    let corners = [
+        (tail, shaft, shaft),
+        (neck, shaft, 0.0),
+        (neck, wing, square * 0.05),
+        (tip, 0.0, square * 0.05),
+        (neck, -wing, square * 0.05),
+        (neck, -shaft, 0.0),
+        (tail, -shaft, shaft),
+    ];
+    let place = |along: f32, across: f32| {
+        let across = across + offset;
+        [
+            from[0] + ux * along - uy * across,
+            from[1] + uy * along + ux * across,
+        ]
+    };
+    let mut outline = Vec::with_capacity(corners.len() * (CORNER_STEPS + 1));
+    for (i, &(x, y, radius)) in corners.iter().enumerate() {
+        if radius == 0.0 {
+            outline.push(place(x, y));
+            continue;
+        }
+        let toward = |(cx, cy, _): (f32, f32, f32)| {
+            let (vx, vy) = (cx - x, cy - y);
+            let reach = radius / vx.hypot(vy).max(radius);
+            (x + vx * reach, y + vy * reach)
+        };
+        let a = toward(corners[(i + corners.len() - 1) % corners.len()]);
+        let b = toward(corners[(i + 1) % corners.len()]);
+        for step in 0..=CORNER_STEPS {
+            let t = step as f32 / CORNER_STEPS as f32;
+            let (p, q, r) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
+            outline.push(place(a.0 * p + x * q + b.0 * r, a.1 * p + y * q + b.1 * r));
+        }
+    }
+    outline
+}
+
 /// Non-interactive board for the annotation preview.
 ///
 /// Shares the piece glyphs and square colours with [`view`] but has no
@@ -610,11 +674,12 @@ pub fn player_with(
                 .max(40.0),
             ),
         )
-        .child(
-            rating
-                .as_ref()
-                .map_or_else(el, |rating| label(rating, 12.0, k.c.text_base)),
-        )
+        .child(rating.as_ref().map_or_else(el, |rating| {
+            label(rating, 12.0, k.c.text_base)
+                .truncate()
+                .max_w(52.0)
+                .help(rating)
+        }))
         .child(el().grow(1.0))
         // Beside a small board the accuracy matters more than a side the
         // pieces already show.
@@ -633,6 +698,66 @@ pub fn player_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_moves_along_one_line_share_a_ray() {
+        // a2 to a3 and a4, then b3, and a1 behind it.
+        assert!(super::same_ray((48, 40), (48, 32)));
+        assert!(!super::same_ray((48, 40), (48, 41)));
+        assert!(!super::same_ray((48, 40), (48, 56)));
+        assert!(!super::same_ray((48, 40), (49, 41)));
+    }
+
+    #[test]
+    fn an_arrow_leaves_the_piece_visible_and_ends_inside_its_target() {
+        for (dx, dy) in [(0.0, -1.0), (0.0, -2.0), (1.0, 2.0), (-7.0, 7.0)] {
+            let (square, from) = (100.0, [400.0, 400.0]);
+            let to = [from[0] + dx * square, from[1] + dy * square];
+            let outline = super::arrow_outline(from, to, square, 0.0);
+            let nearest = |center: [f32; 2]| {
+                outline
+                    .iter()
+                    .map(|p| (p[0] - center[0]).hypot(p[1] - center[1]))
+                    .fold(f32::INFINITY, f32::min)
+            };
+            assert!(nearest(from) >= square * 0.37, "covers the moving piece");
+            assert!(nearest(to) <= square * 0.15, "stops short of the target");
+        }
+    }
+
+    #[test]
+    fn dragging_from_an_empty_target_does_not_play_the_selected_piece() {
+        let mut rt = crate::tests::runtime();
+        for key in ["session-1", "square-e2"] {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        assert_eq!(rt.state.selected_square(), Some(52));
+        let from = rt.find("square-e4").unwrap();
+        let to = rt.find("square-e5").unwrap();
+        rt.pointer_down(from.0, from.1);
+        rt.pointer_move(to.0, to.1);
+        rt.pointer_up(to.0, to.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.selected_square(), Some(52));
+        assert!(rt.state.active_variation().is_none());
+    }
+
+    #[test]
+    fn drops_respect_orientation_and_ignore_same_square_or_outside() {
+        for size in [28.0, 96.0] {
+            let half = size / 2.0;
+            assert_eq!(drop_target(52, false, size, half, -1.5 * size), Some(36));
+            assert_eq!(drop_target(52, true, size, half, 2.5 * size), Some(36));
+            assert_eq!(drop_target(52, false, size, half, half), None);
+            assert_eq!(drop_target(0, false, size, -0.1, half), None);
+            assert_eq!(drop_target(0, true, size, size, half), None);
+        }
+    }
 
     #[test]
     fn square_centers_follow_orientation() {

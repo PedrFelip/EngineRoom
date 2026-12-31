@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4.5 9.5 10.7 4.2Q12 3.1 13.3 4.2L19.5 9.5V18.5Q19.5 21 17 21H14.5V15Q14.5 14 13.5 14H10.5Q9.5 14 9.5 15V21H7Q4.5 21 4.5 18.5Z"/>
+    <path fill="none" d="M2.25 11.4 10.7 4.2Q12 3.1 13.3 4.2L21.75 11.4"/>
+  </g>
+<g fill="currentColor" opacity="0">
+  <animate attributeName="opacity" values="0;.1;.85;1;1;.5;0;0" dur="0.4s" repeatCount="1" fill="freeze"/>
+  <rect x="9.5" y="14" width="5" height="7" rx="1"/>
+</g>
+<g fill="currentColor" opacity="0">
+  <animate attributeName="opacity" values="0;0;.1;.9;1;.6;.1;0" dur="0.4s" repeatCount="1" fill="freeze"/>
+  <path d="M11 3V.4H13V3ZM5 6 2 4 3.4 2.6 6 5ZM18 5 20.6 2.6 22 4 19 6Z"/>
+</g>
+</svg>

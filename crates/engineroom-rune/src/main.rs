@@ -48,8 +48,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             - 16.0,
         shell_size[1] - 16.0,
     ];
+    let settings = s.page == Page::Settings;
+    let visible_page = if settings { s.previous_page } else { s.page };
     let layout = layout::Layout::new(
-        if s.page == Page::Review || (s.page == Page::Play && s.play.game().is_some()) {
+        if visible_page == Page::Review || (visible_page == Page::Play && s.play.game().is_some()) {
             review_size
         } else {
             cx.layout_size("page-body").unwrap_or(review_size)
@@ -59,15 +61,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // One shared borrowed lookup for the whole frame: board arrows, eval
     // readout/meter, and the analysis panel all resolve against this.
     let frame = FrameAnalysis::new(s);
-    let content = match s.page {
+    let content = match visible_page {
         Page::Play => components::play::view(s, k, layout, &mut layers, &frame),
         Page::Puzzles => components::puzzles::view(s, k, layout, &mut layers, &frame),
-        Page::Start => components::start::view(s, k, layout, &mut layers),
+        Page::Start | Page::Settings => components::start::view(s, k, layout, &mut layers),
         Page::Home => components::home::view(s, k, layout, &mut layers),
         Page::Configure => components::home::configure(s, k, layout),
         Page::Review => components::review::view(s, k, layout, &mut layers, &frame),
         Page::History => components::history::view(s, k, layout, &mut layers),
-        Page::Settings => components::settings::view(s, k, layout, &mut layers),
     };
     let content = if let Some(error) = &s.startup.error {
         rune::col()
@@ -83,25 +84,27 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         content
     };
-    let trailing = ((s.page == Page::Review || (s.page == Page::Play && s.play.game().is_some()))
+    let trailing = ((visible_page == Page::Review
+        || (visible_page == Page::Play && s.play.game().is_some()))
         && s.review_sidebar.is_open()
         && !layout.stacked_review()
         && !(s.training_active() && s.training.is_full_page()))
     .then(|| components::review::docked_sidebar(s, k, layout, &frame));
-    components::palette::view(s, k, &mut layers);
-    rune_kit::root(
-        components::shell::view(
-            s,
-            cx,
-            content.key("page-body").fill(k.c.page),
-            trailing,
-            k,
-            &mut layers,
-        )
-        .on_key(review_shortcut),
-        layers,
+    let shell = components::shell::view(
+        s,
+        cx,
+        content.key("page-body").fill(k.c.page),
+        trailing,
+        k,
+        &mut layers,
     )
-    .on_drop_files(|s: &mut State, files, _| {
+    .on_key(review_shortcut);
+    if settings {
+        layers.clear();
+        components::settings::dialog(s, k, shell_size, &mut layers);
+    }
+    components::palette::view(s, k, &mut layers);
+    rune_kit::root(shell, layers).on_drop_files(|s: &mut State, files, _| {
         if matches!(s.page, Page::Home | Page::Start) {
             s.import.file.drag_over = false;
             s.drop_pgn_files(files);
@@ -556,6 +559,10 @@ fn spec() -> AppSpec<State> {
             }),
             ("training-feedback", |s| {
                 *s = fixtures::training_scene(features::training::Phase::Feedback);
+            }),
+            ("training-feedback-light", |s| {
+                *s = fixtures::training_scene(features::training::Phase::Feedback);
+                s.preferences.appearance = Appearance::Light;
             }),
             ("training-feedback-miss", |s| {
                 *s = fixtures::training_scene(features::training::Phase::Feedback);
@@ -1018,6 +1025,7 @@ fn spec() -> AppSpec<State> {
                     .map(|i| (i, data.variations[i].cursor))
             };
             let before = cursor(s);
+            let evaluating = s.training.phase == features::training::Phase::Evaluating;
             let changed = s.poll_startup();
             if s.startup.enabled() && !s.startup.loaded {
                 return changed;
@@ -1032,6 +1040,11 @@ fn spec() -> AppSpec<State> {
                     tx,
                 )
                 | s.updater.poll(tx);
+            // The engine answers a move the person just made: its verdict
+            // arrives with motion, unlike other news from the background.
+            if evaluating && s.training.phase == features::training::Phase::Feedback {
+                tx.animated();
+            }
             let training = s.page == Page::Puzzles && s.puzzles.training();
             let motion = &mut s.puzzles.round.motion;
             let animating = motion.tick(now, training, s.preferences.reduced_motion);
@@ -1059,6 +1072,7 @@ fn spec() -> AppSpec<State> {
                 s.review.blur_focus_after_enter = false;
                 tx.blur();
             }
+            components::shell::reveal_session(s, tx);
             let after = cursor(s);
             if before != after {
                 reveal_move(s, tx);
@@ -1094,6 +1108,9 @@ fn spec() -> AppSpec<State> {
             if tx.text_focused() && !key.mods.ctrl && !key.mods.logo {
                 return false;
             }
+            if s.page == Page::Settings {
+                return false;
+            }
             if mode_key(s, key, tx) {
                 return true;
             }
@@ -1119,8 +1136,7 @@ fn spec() -> AppSpec<State> {
             if (key.is_command('b') && !key.mods.shift && !key.mods.alt)
                 || rune_kit::shell::is_sidebar_toggle(key)
             {
-                s.sessions.drag = None;
-                s.sidebar.toggle();
+                s.toggle_sidebar();
                 return true;
             }
             review_shortcut(s, key, tx)

@@ -1,6 +1,6 @@
 //! Concealed "Find the Best Move" presentation built on the shared review board.
 
-use super::{board, player, review, ui};
+use super::{board, icons, player, review, ui};
 use crate::{
     features::training::{Outcome, Phase, focus_identity_hint, side_label},
     layout::Layout,
@@ -9,8 +9,7 @@ use crate::{
 use engineroom_backend::review::{training::Grade, types::FocusSide};
 use rune::{El, Icon, ScrollSpec, col, el, row};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, IconButton,
-    IconButtonVariant, Kit,
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
 };
 
 // Primer Octicons, MIT; attribution is bundled in assets/OCTICONS-LICENSE.txt.
@@ -89,42 +88,54 @@ fn feedback_title(s: &State) -> &'static str {
     }
 }
 
+/// What the header adds to the players: how the challenge goes while no panel
+/// says it, and which challenge it is while the compact one does.
 fn header_status(s: &State, docked: bool) -> String {
-    if !docked {
-        match s.training.phase {
-            Phase::Concealed => return "R revela · S pula · Esc sai".into(),
-            Phase::Evaluating => return "Avaliando seu lance…".into(),
-            Phase::Feedback => return feedback_title(s).into(),
-            Phase::Revealed => {
-                return format!(
-                    "Melhor lance: {}",
-                    s.training.best_san.as_deref().unwrap_or("—")
-                );
-            }
-            _ => {}
-        }
+    if s.training.is_full_page() || docked {
+        return "Treino".into();
     }
-    "Treino · encontre o melhor lance".into()
+    if s.review_sidebar.is_open() {
+        return position_in_run(s);
+    }
+    match s.training.phase {
+        Phase::Concealed => "R revela · S pula · Esc sai".into(),
+        Phase::Evaluating => "Avaliando seu lance…".into(),
+        Phase::Feedback => feedback_title(s).into(),
+        Phase::Revealed => best_move(s),
+        Phase::Gate | Phase::Inactive | Phase::Summary => "Treino".into(),
+    }
+}
+
+fn position_in_run(s: &State) -> String {
+    format!(
+        "Desafio {} de {}",
+        s.training.index + 1,
+        s.training.challenges.len()
+    )
+}
+
+fn best_move(s: &State) -> String {
+    format!(
+        "Melhor lance: {}",
+        s.training.best_san.as_deref().unwrap_or("—")
+    )
 }
 
 fn labelled_size(key: &str, title: &str, k: &Kit, size: ControlSize) -> El {
-    Button::new(title)
-        .control_size(size)
-        .build(k)
-        .key(key)
+    ui::action(key, Button::new(title).control_size(size), k)
         .label(title)
         .min_h(36.0)
 }
 
 fn exit_button(title: &str, size: ControlSize, variant: ButtonVariant, k: &Kit) -> El {
-    ui::escape_button(title)
-        .variant(variant)
-        .control_size(size)
-        .build(k)
-        .key("training-exit")
-        .label(title)
-        .min_h(36.)
-        .on_press(State::exit_training)
+    ui::action(
+        "training-exit",
+        ui::escape_button(title).variant(variant).control_size(size),
+        k,
+    )
+    .label(title)
+    .min_h(36.)
+    .on_press(State::exit_training)
 }
 
 fn labelled(key: &str, title: &str, k: &Kit) -> El {
@@ -140,73 +151,53 @@ fn side_filter(s: &State, k: &Kit) -> El {
 fn gate(s: &State, k: &Kit) -> El {
     let focus = s.focus();
     let selected = side_label(focus.side);
+    let other = side_label(focus.side.opposite());
     let alternate = s.data().training_count(focus.side.opposite());
-    let mut body = col()
-        .key("training-gate")
-        .role("alert")
-        .gap(12.0)
-        .padding(20.0)
-        .max_w(640.0)
-        .radius(k.radius.lg)
-        .fill(k.c.layer_01)
-        .child(ui::label("Treino indisponível", 18.0, k.c.text_base))
-        .child(
-            ui::label(
+    // An incomplete review has no training for either side. Only offer the
+    // opposite side when it actually has eligible challenges.
+    let opposite = (alternate > 0).then(|| {
+        labelled(
+            "training-opposite-side",
+            &format!("Treinar lances das {other} ({alternate})"),
+            k,
+        )
+        .on_press(State::start_training_opposite)
+    });
+    ui::card(
+        col()
+            .w_full()
+            .gap(12.0)
+            .child(ui::card_title("Treino indisponível", k))
+            .child(ui::note(
                 s.training
                     .message
                     .as_deref()
                     .unwrap_or("Não foi possível iniciar o treino."),
-                13.0,
-                k.c.danger.fg,
-            )
-            .wrap()
-            .w_full(),
-        )
-        .child(
-            ui::label(
+                k,
+            ))
+            .child(ui::note(
                 format!(
                     "Jogador selecionado: {selected}{}.",
                     focus_identity_hint(&focus)
                 ),
-                12.0,
-                k.c.text_muted,
-            )
-            .wrap()
-            .w_full(),
-        );
-    // An incomplete review has no training for either side. Only offer the
-    // opposite side when it actually has eligible challenges.
-    if alternate > 0 {
-        body = body
+                k,
+            ))
             .child(
-                ui::label(
-                    format!(
-                        "Você pode treinar as {} ({alternate}).",
-                        side_label(focus.side.opposite())
-                    ),
-                    12.0,
-                    k.c.text_muted,
-                )
-                .wrap()
-                .w_full(),
-            )
-            .child(
-                row().child(
-                    labelled(
-                        "training-opposite-side",
-                        &format!("Treinar lances das {}", side_label(focus.side.opposite())),
+                row()
+                    .flex_wrap()
+                    .gap(8.0)
+                    .children(opposite)
+                    .child(exit_button(
+                        "Voltar à revisão",
+                        ControlSize::ExtraLarge,
+                        ButtonVariant::Neutral,
                         k,
-                    )
-                    .on_press(State::start_training_opposite),
-                ),
-            );
-    }
-    body.child(row().child(exit_button(
-        "Voltar à revisão",
-        ControlSize::Large,
-        ButtonVariant::Neutral,
+                    )),
+            ),
         k,
-    )))
+    )
+    .key("training-gate")
+    .role("alert")
 }
 
 /// Side to move in a challenge, from its FEN letter.
@@ -218,7 +209,15 @@ fn challenge_side(side: &str) -> FocusSide {
     }
 }
 
-fn board_area(s: &State, k: &Kit, size: f32, compact: bool, frame: &FrameAnalysis<'_>) -> El {
+/// `status` names the position under the board, where no panel does it.
+fn board_area(
+    s: &State,
+    k: &Kit,
+    size: f32,
+    compact: bool,
+    status: bool,
+    frame: &FrameAnalysis<'_>,
+) -> El {
     let game = s.game();
     let flipped = s.flipped();
     let (top, bottom) = if flipped {
@@ -253,24 +252,15 @@ fn board_area(s: &State, k: &Kit, size: f32, compact: bool, frame: &FrameAnalysi
             k,
             size,
         ))
-        .child(
-            row()
-                .key("training-status")
-                .role("status")
-                .gap(8.0)
-                .center()
-                .child(ui::label(
-                    format!(
-                        "Desafio {} de {} · lance {} das {}",
-                        s.training.index + 1,
-                        s.training.challenges.len(),
-                        move_number,
-                        side
-                    ),
-                    12.0,
-                    k.c.text_muted,
-                )),
-        )
+        .children(status.then(|| {
+            ui::label(
+                format!("{} · lance {move_number} das {side}", position_in_run(s)),
+                12.0,
+                k.c.text_muted,
+            )
+            .key("training-status")
+            .role("status")
+        }))
 }
 
 /// Move number and dot notation for a mainline ply (`6.` for White, `6…` for Black).
@@ -294,230 +284,213 @@ fn side_swatch(side: FocusSide, k: &Kit) -> El {
         .a11y_hidden()
 }
 
-fn muted(text: impl Into<String>, k: &Kit) -> El {
-    ui::label(text.into(), 12.0, k.c.text_muted).wrap().w_full()
+fn solved(s: &State) -> usize {
+    (0..s.training.challenges.len())
+        .filter(|&i| s.training.outcome(i) == Some(Outcome::Solved))
+        .count()
 }
 
 /// One segment per challenge, coloured by its recorded outcome, so progress
 /// and past results stay visible during the whole run.
-fn progress(s: &State, k: &Kit) -> El {
-    let total = s.training.challenges.len();
+fn progress_bar(s: &State, k: &Kit) -> El {
     let current = s.training.index;
-    let solved = (0..total)
-        .filter(|&i| s.training.outcome(i) == Some(Outcome::Solved))
-        .count();
-    let mut bar = row()
-        .key("training-progress")
-        .role("group")
-        .label(format!(
-            "Desafio {} de {total}, {}",
-            current + 1,
-            counted(solved, "resolvido")
-        ))
-        .gap(4.0)
-        .w_full();
-    for index in 0..total {
-        let outcome = s.training.outcome(index).unwrap_or_default();
-        let fill = match outcome {
+    let segments = (0..s.training.challenges.len()).map(|index| {
+        let fill = match s.training.outcome(index).unwrap_or_default() {
             Outcome::Solved => k.c.success.fg,
             Outcome::Revealed => k.c.warning.fg,
             Outcome::Skipped => k.c.text_faint,
             Outcome::Pending if index == current => k.c.text_base,
             Outcome::Pending => k.c.layer_03,
         };
-        bar = bar.child(
-            el().key(format!("training-progress-{index}"))
-                .h(4.0)
-                .grow(1.0)
-                .radius(2.0)
-                .fill(fill)
-                .a11y_hidden(),
-        );
-    }
+        el().key(format!("training-progress-{index}"))
+            .h(4.0)
+            .grow(1.0)
+            .radius(2.0)
+            .fill(fill)
+            .a11y_hidden()
+    });
+    row()
+        .key("training-progress")
+        .role("group")
+        .label(format!(
+            "{}, {}",
+            position_in_run(s),
+            counted(solved(s), "resolvido")
+        ))
+        .gap(4.0)
+        .w_full()
+        .children(segments)
+}
+
+fn progress(s: &State, k: &Kit) -> El {
     col()
         .gap(6.0)
         .child(
             row()
                 .gap(8.0)
                 .center_y()
-                .child(
-                    ui::label(
-                        format!("Desafio {} de {total}", current + 1),
-                        13.0,
-                        k.c.text_base,
-                    )
-                    .grow(1.0),
-                )
+                .child(ui::label(position_in_run(s), 13.0, k.c.text_base).grow(1.0))
                 .child(ui::label(
-                    counted(solved, "resolvido"),
+                    counted(solved(s), "resolvido"),
                     12.0,
                     k.c.text_muted,
                 )),
         )
-        .child(bar)
+        .child(progress_bar(s, k))
 }
 
-/// `stacked` moves the line stepper into the pinned controls, so it stays
-/// reachable when the compact panel scrolls below the board.
-fn attempt_view(s: &State, k: &Kit, stacked: bool) -> El {
+/// How the challenge goes, in one glance. The compact layout pins it over the
+/// controls, so an answer never waits for a scroll.
+fn verdict(s: &State, k: &Kit) -> El {
     let challenge = s.training.challenge();
+    let side = challenge.map_or(s.focus().side, |c| challenge_side(&c.side));
+    let title = |text: &str| ui::notice_title(text, k);
+    let mark =
+        |glyph: &'static Icon, tone: ui::Tone| rune::icon(glyph, 18.0).color(tone.ink(k)).inert();
+    let notice = |tone, mark, title, detail: Option<String>| {
+        ui::notice(
+            tone,
+            mark,
+            title,
+            detail.map(|text| ui::note(text, k).key("training-verdict-detail")),
+            k,
+        )
+    };
     match s.training.phase {
-        Phase::Concealed => {
-            let side = challenge.map_or(s.focus().side, |c| challenge_side(&c.side));
-            col()
-                .key("training-prompt")
-                .gap(8.0)
-                .child(ui::label("Encontre o melhor lance", 16.0, k.c.text_base))
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(side_swatch(side, k))
-                        .child(ui::label(
-                            format!("Sua vez · {}", side_label(side)),
-                            13.0,
-                            k.c.text_base,
-                        )),
-                )
-                .children(
-                    s.training
-                        .preceding_san
-                        .as_deref()
-                        .zip(challenge)
-                        .map(|(san, c)| {
-                            muted(
-                                format!(
-                                    "Lance anterior: {} {san}",
-                                    ply_prefix(c.ply.saturating_sub(1).max(1))
-                                ),
-                                k,
-                            )
-                        }),
-                )
-                .children(challenge.map(|c| {
-                    col()
-                        .key("training-mistake")
-                        .gap(4.0)
-                        .padding(10.0)
-                        .radius(k.radius.lg)
-                        .fill(k.c.layer_01)
-                        .child(ui::label("Na partida", 12.0, k.c.text_muted))
-                        .child(
-                            ui::label(
-                                format!(
-                                    "{} {} custou {:.0}% de chance de vitória.",
-                                    ply_prefix(c.ply),
-                                    c.played_san,
-                                    c.win_pct_loss.clamp(0.0, 100.0)
-                                ),
-                                13.0,
-                                k.c.text_base,
-                            )
-                            .wrap()
-                            .w_full(),
-                        )
-                }))
-                .child(muted(
-                    "Clique na peça e depois na casa de destino. R revela, S pula e Esc sai.",
-                    k,
-                ))
-        }
-        Phase::Evaluating => col()
-            .key("training-evaluating")
-            .gap(6.0)
-            .child(ui::analysis_label(
+        Phase::Concealed => notice(
+            ui::Tone::Neutral,
+            side_swatch(side, k),
+            title("Encontre o melhor lance"),
+            Some(format!("Sua vez · {}", side_label(side))),
+        )
+        .key("training-prompt"),
+        Phase::Evaluating => notice(
+            ui::Tone::Neutral,
+            side_swatch(side, k),
+            ui::analysis_label(
                 "Avaliando seu lance…",
-                rune::TextStyle::new(14.0, 400.0),
+                rune::TextStyle::new(14.0, 600.0),
                 s,
                 k,
-            ))
-            .child(muted(
-                s.training.attempt_san.as_deref().map_or_else(
-                    || "Aguardando o motor.".to_owned(),
-                    |san| format!("Sua tentativa: {san}"),
-                ),
-                k,
+            ),
+            Some(s.training.attempt_san.as_deref().map_or_else(
+                || "Aguardando o motor.".to_owned(),
+                |san| format!("Sua tentativa: {san}"),
             )),
+        )
+        .key("training-evaluating")
+        .role("status"),
         Phase::Feedback => {
             let feedback = s.training.feedback.as_ref();
             let success = feedback.is_some_and(|f| f.success);
-            let message = feedback.map_or_else(
-                || "Sem resposta do motor.".to_owned(),
-                |f| f.message.clone(),
-            );
             let close = feedback.is_some_and(|f| f.grade == Grade::Improvement);
-            let callout = if success {
-                Callout::success()
+            let (tone, glyph) = if success {
+                (ui::Tone::Success, &icons::CHECK)
             } else if s.training.engine_error || close {
-                Callout::warning()
+                (ui::Tone::Warning, &icons::RETURN)
             } else {
-                Callout::danger()
-            }
-            .title(feedback_title(s));
-            col()
-                .key("training-feedback")
-                .role(if success { "status" } else { "alert" })
-                .gap(8.0)
-                .child(callout.description(message).build(k).w_full())
-                .child(muted(
-                    s.training
-                        .attempt_san
-                        .as_deref()
-                        .map_or_else(|| "Tentativa".to_owned(), |san| {
-                            format!("Sua tentativa: {san}")
-                        }),
-                    k,
-                ))
-                .children(s.training.engine_error.then(|| {
-                    muted(
-                        "Seu lance continua no tabuleiro. Você pode avaliar o mesmo lance novamente.",
-                        k,
-                    )
-                }))
-        }
-        Phase::Revealed => {
-            let attempt = s.training.attempt_san.as_deref();
-            let strong = s.training.feedback.as_ref().is_some_and(|f| f.success);
-            let comparison = |caption: &str, value: String, color| {
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(ui::label(caption, 12.0, k.c.text_muted).grow(1.0))
-                    .child(ui::mono(value, 12.0, color))
+                (ui::Tone::Danger, &icons::CLOSE)
             };
-            col()
-                .key("training-revealed")
-                .gap(8.0)
-                .child(ui::label("Solução revelada", 14.0, k.c.text_muted))
-                .child(
-                    ui::label(
-                        format!(
-                            "Melhor lance: {}",
-                            s.training.best_san.as_deref().unwrap_or("—")
-                        ),
-                        18.0,
-                        k.c.success.fg,
-                    )
-                    .wrap()
-                    .w_full(),
+            notice(
+                tone,
+                mark(glyph, tone),
+                title(feedback_title(s)),
+                Some(feedback.map_or_else(
+                    || "Sem resposta do motor.".to_owned(),
+                    |f| f.message.clone(),
+                )),
+            )
+            .key("training-feedback")
+            .role(if success { "status" } else { "alert" })
+        }
+        Phase::Revealed => notice(
+            ui::Tone::Success,
+            mark(&icons::STAR, ui::Tone::Success),
+            title(&best_move(s)),
+            Some(format!(
+                "Linha: {}",
+                s.training.pv_san.as_deref().unwrap_or("—")
+            )),
+        )
+        .key("training-revealed")
+        .role("status")
+        .label("Solução revelada"),
+        Phase::Gate | Phase::Inactive | Phase::Summary => el(),
+    }
+}
+
+/// What stands behind the verdict: the game's move, the attempt and the line.
+/// `stacked` leaves the line stepper to the pinned controls.
+fn details(s: &State, k: &Kit, stacked: bool) -> El {
+    let challenge = s.training.challenge();
+    let list = col().gap(8.0).w_full();
+    let fact = |caption: &str, value: String, color| {
+        row()
+            .gap(12.0)
+            .center_y()
+            .child(ui::label(caption, 13.0, k.c.text_muted).grow(1.0))
+            .child(ui::mono(value, 13.0, color))
+    };
+    let attempt = s.training.attempt_san.as_deref();
+    match s.training.phase {
+        Phase::Concealed => list
+            .key("training-context")
+            .children(challenge.map(|c| {
+                ui::note(
+                    format!(
+                        "Na partida, {} {} custou {:.0}% de chance de vitória.",
+                        ply_prefix(c.ply),
+                        c.played_san,
+                        c.win_pct_loss.clamp(0.0, 100.0)
+                    ),
+                    k,
                 )
-                .child(
-                    ui::mono(
-                        format!("Linha: {}", s.training.pv_san.as_deref().unwrap_or("—")),
-                        12.0,
-                        k.c.text_muted,
-                    )
-                    .wrap()
-                    .w_full(),
+                .key("training-mistake")
+            }))
+            .children(
+                s.training
+                    .preceding_san
+                    .as_deref()
+                    .zip(challenge)
+                    .map(|(san, c)| {
+                        ui::note(
+                            format!(
+                                "Lance anterior: {} {san}",
+                                ply_prefix(c.ply.saturating_sub(1).max(1))
+                            ),
+                            k,
+                        )
+                    }),
+            )
+            .child(ui::note(
+                "Clique na peça e depois na casa de destino. R revela, S pula e Esc sai.",
+                k,
+            )),
+        Phase::Feedback => list
+            .key("training-attempt")
+            .child(ui::note(
+                attempt.map_or_else(
+                    || "Tentativa".to_owned(),
+                    |san| format!("Sua tentativa: {san}"),
+                ),
+                k,
+            ))
+            .children(s.training.engine_error.then(|| {
+                ui::note(
+                    "Seu lance continua no tabuleiro. Você pode avaliar o mesmo lance novamente.",
+                    k,
                 )
+            })),
+        Phase::Revealed => {
+            let strong = s.training.feedback.as_ref().is_some_and(|f| f.success);
+            list.key("training-comparison")
                 .children((!stacked).then(|| row().child(line_navigation(s, k))))
-                .child(ui::rule(k))
-                .child(comparison(
+                .child(fact(
                     "Na partida",
                     challenge.map_or_else(|| "—".to_owned(), |c| c.played_san.clone()),
                     k.c.text_base,
                 ))
-                .child(comparison(
+                .child(fact(
                     "Sua tentativa",
                     attempt.unwrap_or("—").to_owned(),
                     if strong {
@@ -527,16 +500,13 @@ fn attempt_view(s: &State, k: &Kit, stacked: bool) -> El {
                     },
                 ))
                 .children(strong.then(|| {
-                    ui::label(
+                    ui::note(
                         "Você encontrou uma alternativa tão forte quanto a melhor.",
-                        12.0,
-                        k.c.success.fg,
+                        k,
                     )
-                    .wrap()
-                    .w_full()
                 }))
         }
-        Phase::Gate | Phase::Inactive | Phase::Summary => el(),
+        Phase::Evaluating | Phase::Gate | Phase::Inactive | Phase::Summary => list,
     }
 }
 
@@ -544,37 +514,11 @@ fn attempt_view(s: &State, k: &Kit, stacked: bool) -> El {
 fn line_navigation(s: &State, k: &Kit) -> El {
     let cursor = s.training.pv_cursor;
     let last = s.training.pv_positions.len().saturating_sub(1);
-    let nav = |key: &str,
-               label: &str,
-               shortcut: &str,
-               icon: &'static Icon,
-               disabled: bool,
-               action: fn(&mut State)| {
-        ui::icon_feedback(
-            IconButton::new(icon)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Large)
-                .label(label)
-                .help(label)
-                .shortcut(shortcut)
-                .disabled(disabled)
-                .on_press(action)
-                .build(k),
-            k,
-        )
-        .key(key)
-        .size(32.0, 32.0)
+    let step = |key: &str, name: &str, shortcut, glyph, disabled, action: fn(&mut State)| {
+        ui::step_button(key, name, Some(shortcut), glyph, disabled, k).on_press(action)
     };
-    row()
-        .key("training-pv-controls")
-        .role("group")
-        .label("Navegar pela linha recomendada")
-        .gap(0.0)
-        .padding(1.0)
-        .center_y()
-        .radius(k.radius.md)
-        .fill(ui::well(k))
-        .child(nav(
+    ui::stepper("training-pv-controls", "Navegar pela linha recomendada", k)
+        .child(step(
             "training-pv-reset",
             "Início da linha",
             "Home",
@@ -582,7 +526,7 @@ fn line_navigation(s: &State, k: &Kit) -> El {
             cursor == 0,
             State::training_pv_reset,
         ))
-        .child(nav(
+        .child(step(
             "training-pv-previous",
             "Lance anterior da linha",
             "←",
@@ -598,7 +542,7 @@ fn line_navigation(s: &State, k: &Kit) -> El {
                 .w(56.0)
                 .center(),
         )
-        .child(nav(
+        .child(step(
             "training-pv-next",
             "Próximo lance da linha",
             "→",
@@ -706,7 +650,7 @@ fn actions(s: &State) -> Vec<Action> {
 
 fn action_button(action: &Action, k: &Kit, stacked: bool) -> El {
     let button = Button::new(if stacked { action.short } else { action.long });
-    match action.key {
+    let button = match action.key {
         "training-next" => button.shortcut(crate::shortcuts::NEXT),
         "training-reveal" => button.shortcut(crate::shortcuts::SOLUTION),
         "training-skip" => button.shortcut(crate::shortcuts::SKIP),
@@ -721,35 +665,32 @@ fn action_button(action: &Action, k: &Kit, stacked: bool) -> El {
         ControlSize::Large
     } else {
         ControlSize::ExtraLarge
-    })
-    .build(k)
-    .key(action.key)
-    .label(action.long)
-    .help(action.long)
-    .min_h(36.0)
-    .on_press(action.press)
+    });
+    ui::action(action.key, button, k)
+        .label(action.long)
+        .help(action.long)
+        .min_h(36.0)
+        .on_press(action.press)
 }
 
 fn controls(s: &State, k: &Kit, stacked: bool) -> El {
     let list = actions(s);
     if stacked {
-        // In the stacked layout the board and panel share one short scroll
-        // viewport. Short labels keep every control on a single pinned row at
-        // 720x560, so the primary action and exit stay visible.
-        return list
-            .iter()
-            .fold(
-                row()
-                    .key("training-controls")
-                    .gap(8.0)
-                    .flex_wrap()
-                    .sticky_bottom(0.0)
-                    .fill(k.c.page)
-                    .px(8.0)
-                    .py(4.0),
-                |row_, action| row_.child(action_button(action, k, true)),
-            )
-            .children((s.training.phase == Phase::Revealed).then(|| line_navigation(s, k)));
+        // Short labels keep every control on a single row at 720x560, under
+        // the verdict and clear of what the shared viewport scrolls.
+        let buttons = list.iter().fold(
+            row().key("training-controls").gap(8.0).flex_wrap(),
+            |row_, action| row_.child(action_button(action, k, true)),
+        );
+        return ui::foot(k)
+            .key("training-foot")
+            .px(16.0)
+            .pt(4.0)
+            .child(verdict(s, k))
+            .child(
+                buttons
+                    .children((s.training.phase == Phase::Revealed).then(|| line_navigation(s, k))),
+            );
     }
     // Docked: the primary action spans the pane; the rest share one row below.
     let (primary, rest): (Vec<_>, Vec<_>) = list.iter().partition(|a| a.weight == Weight::Primary);
@@ -778,7 +719,7 @@ fn player_choice(s: &State, k: &Kit) -> El {
         .child(ui::label("Jogador treinado", 12.0, k.c.text_muted))
         .child(side_filter(s, k))
         .child(
-            ui::label("Trocar o jogador reinicia o treino.", 11.0, k.c.text_faint)
+            ui::label("Trocar o jogador reinicia o treino.", 12.0, k.c.text_muted)
                 .wrap()
                 .w_full(),
         )
@@ -787,23 +728,22 @@ fn player_choice(s: &State, k: &Kit) -> El {
 fn panel_body(s: &State, k: &Kit, stacked: bool) -> El {
     col()
         .gap(14.0)
-        .child(progress(s, k))
-        .child(attempt_view(s, k, stacked))
+        .children((!stacked).then(|| progress(s, k)))
+        .children((!stacked).then(|| verdict(s, k)))
+        .child(details(s, k, stacked))
         .child(ui::rule(k))
         .child(player_choice(s, k))
 }
 
-/// Compact panel shares the board's scroll viewport, so it must not open a
-/// nested scroll; its controls stay pinned to the bottom of that viewport.
-fn panel(s: &State, k: &Kit, stacked: bool) -> El {
+/// The compact panel shares the board's scroll viewport, so it must not open a
+/// nested one. Its verdict and controls stand below that viewport.
+fn panel(s: &State, k: &Kit) -> El {
     review::inspector_surface(
         "training-panel",
         "Desafio de treino",
         "training-focus-board",
     )
-    .child(panel_body(s, k, stacked))
-    .child(el().grow(1.0).min_h(0.0))
-    .child(controls(s, k, stacked))
+    .child(panel_body(s, k, true))
 }
 
 /// Docked panel: independent scroll, a toggle row at the top and pinned controls.
@@ -836,8 +776,8 @@ fn docked_inspector(s: &State, k: &Kit) -> El {
 
 fn outcome_badge(outcome: Outcome, k: &Kit) -> El {
     let (label, variant) = match outcome {
-        Outcome::Pending => ("Pendente", BadgeVariant::Subtle),
-        Outcome::Skipped => ("Pulado", BadgeVariant::Neutral),
+        // The run is over: what was never answered counts as skipped.
+        Outcome::Pending | Outcome::Skipped => ("Pulado", BadgeVariant::Neutral),
         Outcome::Revealed => ("Revelado", BadgeVariant::Warning),
         Outcome::Solved => ("Resolvido", BadgeVariant::Success),
     };
@@ -845,18 +785,6 @@ fn outcome_badge(outcome: Outcome, k: &Kit) -> El {
         .variant(variant)
         .build(k)
         .radius(ui::RADIUS_DETAIL)
-}
-
-fn stat(label: &str, value: usize, color: rune::Color, k: &Kit) -> El {
-    col()
-        .gap(2.0)
-        .grow(1.0)
-        .min_w(0.0)
-        .padding(12.0)
-        .radius(k.radius.lg)
-        .fill(k.c.layer_01)
-        .child(ui::label(value.to_string(), 22.0, color))
-        .child(ui::label(label, 12.0, k.c.text_muted))
 }
 
 /// `1 resolvido`, `2 resolvidos`: Portuguese also takes the plural for zero.
@@ -880,12 +808,12 @@ fn summary(s: &State, k: &Kit, stacked: bool) -> El {
         .into_iter()
         .filter(|&(_, side)| counts[side].iter().sum::<usize>() > 0)
         .map(|(name, side)| {
-            muted(
+            ui::note(
                 format!(
                     "{name}: {} · {} · {}",
                     counted(counts[side][3], "resolvido"),
                     counted(counts[side][2], "revelado"),
-                    counted(counts[side][1], "pulado")
+                    counted(counts[side][1] + counts[side][0], "pulado")
                 ),
                 k,
             )
@@ -915,7 +843,7 @@ fn summary(s: &State, k: &Kit, stacked: bool) -> El {
                             13.0,
                             k.c.text_base,
                         ))
-                        .child(muted(
+                        .child(ui::note(
                             format!(
                                 "Custou {:.0}% de chance de vitória",
                                 challenge.win_pct_loss.clamp(0.0, 100.0)
@@ -935,11 +863,10 @@ fn summary(s: &State, k: &Kit, stacked: bool) -> El {
                 ),
         );
     }
-    let mut controls_row = row().key("training-controls").gap(8.0).flex_wrap();
-    if stacked {
-        controls_row = controls_row.sticky_bottom(0.0).fill(k.c.page).py(4.0);
-    }
-    controls_row = controls_row
+    let controls_row = row()
+        .key("training-controls")
+        .gap(8.0)
+        .flex_wrap()
         .child(exit_button(
             "Concluir treino",
             ControlSize::ExtraLarge,
@@ -966,20 +893,34 @@ fn summary(s: &State, k: &Kit, stacked: bool) -> El {
         .child(
             col()
                 .gap(4.0)
-                .child(ui::label("Resultado do treino", 20.0, k.c.text_base))
+                .child(ui::heading("Resultado do treino", k).role("heading"))
                 .child(ui::label(headline, 14.0, k.c.text_muted).wrap().w_full())
                 .children(sides),
         )
         .child(
-            row()
-                .gap(8.0)
-                .w_full()
-                .child(stat("Resolvidos", solved, k.c.success.fg, k))
-                .child(stat("Revelados", sum(2), k.c.warning.fg, k))
-                .child(stat("Pulados", sum(1) + sum(0), k.c.text_base, k)),
+            row().gap(8.0).w_full().children(
+                [
+                    ("Resolvidos", solved, k.c.success.fg),
+                    ("Revelados", sum(2), k.c.warning.fg),
+                    ("Pulados", sum(1) + sum(0), k.c.text_base),
+                ]
+                .map(|(name, value, color)| {
+                    // A color says something happened; none did at zero.
+                    let color = if value == 0 { k.c.text_muted } else { color };
+                    ui::group(ui::metric(name, value.to_string(), color, k), k)
+                        .key(format!("training-summary-tally-{name}"))
+                        .grow(1.0)
+                        .w(0.0)
+                        .padding(12.0)
+                }),
+            ),
         )
         .child(list)
-        .child(controls_row);
+        .child(if stacked {
+            ui::foot(k).sticky_bottom(0.0).child(controls_row)
+        } else {
+            controls_row
+        });
     col().w_full().items_center().child(card)
 }
 
@@ -1011,7 +952,7 @@ pub fn view(
             ui::label(header_status(s, docked), 12.0, k.c.text_muted)
                 .key("training-header-status")
                 .role("status"),
-            true,
+            None,
             k,
         ),
         Some(actions),
@@ -1019,7 +960,11 @@ pub fn view(
     .key("training-header");
     if s.training.is_full_page() {
         let body = if s.training.phase == Phase::Gate {
-            col().padding(16.0).child(gate(s, k))
+            col()
+                .w_full()
+                .items_center()
+                .padding(layout.padding())
+                .child(gate(s, k).max_w(ui::COLUMN))
         } else {
             summary(s, k, layout.stacked_review())
         };
@@ -1035,19 +980,28 @@ pub fn view(
     }
     // Kept identical across hide/reopen so the board and its animation overlay
     // never change geometry, and square input keeps mapping to the same cells.
-    let size = layout.board_size();
-    let board = board_area(s, k, size, layout.compact_height(), frame);
-    let body = if layout.stacked_review() && s.review_sidebar.is_open() {
+    let stacked = layout.stacked_review();
+    // One step smaller where the verdict may need two lines under the board.
+    let size = layout.board_size()
+        - if stacked && layout.compact_height() {
+            8.0
+        } else {
+            0.0
+        };
+    let compact = stacked && s.review_sidebar.is_open();
+    let board = board_area(s, k, size, layout.compact_height(), !compact, frame);
+    let body = if compact {
         // Compact: one shared scroll, no nested viewport, pinned controls.
         col()
             .key("training-scroll")
+            .scroll_edge_fade(20.0)
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
             .child(board)
-            .child(panel(s, k, true))
+            .child(panel(s, k))
     } else {
         // Wide (docked or hidden): only the board lives in the main column.
         col()
@@ -1064,5 +1018,8 @@ pub fn view(
         .min_h(0.0)
         .w_full()
         .child(header)
+        // Kept while the panel is hidden, so the board never moves.
+        .children(stacked.then(|| row().px(16.0).pb(6.0).child(progress_bar(s, k))))
         .child(body)
+        .children(compact.then(|| controls(s, k, true)))
 }

@@ -23,6 +23,7 @@ for path in paths:
     texts = {e.get("text") for e in elements}
     assert not tree["warnings"], (path.name, tree["warnings"])
     scroll_keys = {"review-scroll", "review-panel-scroll", "board-scroll", "review-settings-scroll", "move-list", "scroll"}
+    scroll_keys.update(key for key in keyed if key.startswith("settings-scroll-"))
     if "page-content" in keyed:
         scroll_keys.add("page-body")
     scroll_paths = [e["path"] + "/" for e in elements if e.get("key") in scroll_keys]
@@ -91,6 +92,7 @@ for path in paths:
         assert keyed["page-body"]["rect"][0] < 100, "sidebar collapsed via keyboard"
     if path.stem == "settings-sidebar-wide-720x560":
         assert keyed["page-body"]["rect"][0] >= 280, "sidebar resized via dragging"
+        assert "settings-dialog" in keyed, "settings opens over resized sidebar"
     print(f"{path.stem}: responsive bounds, reflow and controls OK")
 
 # The match page keeps its own keyed root under the shell's `page-body`, at

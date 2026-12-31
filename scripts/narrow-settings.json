@@ -1,4 +1,4 @@
 {"events":[
-  {"t":0.1,"type":"wheel","key":"page-body","dy":-400},
+  {"t":0.1,"type":"wheel","key":"settings-scroll-0","dy":-400},
   {"t":0.7,"type":"tap","key":"reduce-motion"}
 ]}
