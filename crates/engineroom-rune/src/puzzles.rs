@@ -153,6 +153,8 @@ impl Round {
     }
 }
 
+const PROGRESS_ERROR: &str = "Não foi possível ler o progresso dos puzzles.";
+
 #[derive(Default)]
 pub struct Training {
     pub screen: Screen,
@@ -168,6 +170,7 @@ pub struct Training {
     /// Whether the hub shows every record.
     pub records_open: bool,
     reading_overview: bool,
+    retry_overview_at: Option<i64>,
     /// Something changed after the overview was requested.
     stale: bool,
     pub page: usize,
@@ -387,9 +390,13 @@ impl Training {
             .query(query)
     }
     pub fn retry_library(&mut self) {
-        if self.started && self.unread() {
-            self.status.clear();
-            self.load();
+        if self.started && self.unread() && !self.reading_overview {
+            if self.retry_overview_at.is_some() {
+                self.refresh();
+            } else {
+                self.status.clear();
+                self.load();
+            }
         }
     }
     fn load_failed(&mut self) {
@@ -436,14 +443,12 @@ impl Training {
             .map_or_else(History::default, |o| o.history);
         match self.query(Query::PuzzleOverview(history)) {
             Ok(()) => self.reading_overview = true,
-            Err(e) => self.overview_failed(&e),
+            Err(_) => self.overview_failed(),
         }
     }
-    fn overview_failed(&mut self, error: &BackendError) {
-        self.status = format!("Erro ao ler progresso: {error}");
-        if let Some(o) = &mut self.overview {
-            o.until = unix_time() + 60;
-        }
+    fn overview_failed(&mut self) {
+        self.status = PROGRESS_ERROR.into();
+        self.retry_overview_at = Some(unix_time() + 60);
     }
     fn receive(&mut self, new: Overview) {
         if self.overview.as_ref().is_some_and(|old| {
@@ -453,6 +458,10 @@ impl Training {
                 && new.progress.solved_today >= new.goal
         }) {
             self.notify("Meta diária concluída!");
+        }
+        self.retry_overview_at = None;
+        if self.status == PROGRESS_ERROR {
+            self.status.clear();
         }
         self.overview = Some(new);
     }
@@ -660,7 +669,8 @@ impl Training {
     }
     /// Nothing could be read, and the status says why.
     pub fn unread(&self) -> bool {
-        self.overview.is_none() && !self.importing() && !self.loading && !self.status.is_empty()
+        self.overview.is_none()
+            && (self.retry_overview_at.is_some() || (!self.busy() && !self.status.is_empty()))
     }
     pub fn importing(&self) -> bool {
         self.import.is_some()
@@ -825,7 +835,7 @@ impl Training {
                 } else {
                     match result {
                         Ok(overview) => self.receive(*overview),
-                        Err(e) => self.overview_failed(&e),
+                        Err(_) => self.overview_failed(),
                     }
                 }
             }
@@ -848,7 +858,9 @@ impl Training {
                 }
             }
             PuzzleEvent::UpdateProgress(n) => {
-                if matches!(self.import, Some(Import::Running { .. })) {
+                if self.retry_overview_at.is_none()
+                    && matches!(self.import, Some(Import::Running { .. }))
+                {
                     self.status = format!("Preparando a base · {n} puzzles validados");
                 }
             }
@@ -879,7 +891,7 @@ impl Training {
             self.import.take(),
             Some(Import::Running { automatic: true } | Import::Cancelling { automatic: true })
         );
-        self.status = match result {
+        let status = match result {
             Ok(Some(n)) => {
                 self.starter = automatic;
                 self.total = n;
@@ -898,6 +910,11 @@ impl Training {
             Err(BackendError::Cancelled) => "Importação cancelada".into(),
             Err(e) => e.to_string(),
         };
+        self.status = if automatic && self.retry_overview_at.is_some() {
+            PROGRESS_ERROR.into()
+        } else {
+            status
+        };
     }
     /// Advances the clocks of the page. `overview_visible` also covers the start
     /// page, which shows today's puzzle and goal. Backend results come through
@@ -907,9 +924,11 @@ impl Training {
         if overview_visible
             && !self.fixture
             && !self.reading_overview
-            && let Some(o) = &self.overview
+            && let Some(until) = self
+                .retry_overview_at
+                .or_else(|| self.overview.as_ref().map(|o| o.until))
         {
-            let left = o.until - unix_time();
+            let left = until - unix_time();
             if left <= 0 {
                 self.refresh();
             } else {

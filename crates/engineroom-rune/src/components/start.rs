@@ -283,9 +283,7 @@ fn goal(s: &State, k: &Kit) -> El {
 /// Today's goal and puzzle.
 fn today(s: &State, k: &Kit) -> El {
     let t = &s.puzzles;
-    let failed = t.overview.is_none()
-        && !t.importing()
-        && (!t.status.is_empty() || s.bridge_error.is_some());
+    let failed = t.unread() || (t.overview.is_none() && s.bridge_error.is_some());
     let content = col()
         .w_full()
         .h_full()
@@ -304,12 +302,13 @@ fn today(s: &State, k: &Kit) -> El {
                     .w_full()
                     .key("start-puzzles-failed"),
                 )
-                .child(
-                    row().child(
-                        ui::secondary_button("start-puzzles", "Abrir puzzles", k)
-                            .on_press(|s: &mut State| s.navigate(Page::Puzzles)),
-                    ),
-                ),
+                .child(row().child(if t.started() {
+                    ui::secondary_button("start-puzzles", "Tentar de novo", k)
+                        .on_press(State::retry_puzzle_library)
+                } else {
+                    ui::secondary_button("start-puzzles", "Abrir puzzles", k)
+                        .on_press(|s: &mut State| s.navigate(Page::Puzzles))
+                })),
             k,
         );
     }

@@ -85,6 +85,28 @@ mod tests {
     }
 
     #[test]
+    fn automatic_update_preserves_a_failed_goal_read_until_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("puzzle-progress.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE goal(id INTEGER PRIMARY KEY, solves INTEGER NOT NULL);
+            INSERT INTO goal VALUES(1, 'corrompido');",
+        )
+        .unwrap();
+        let mut state = session(dir.path());
+        wait(&mut state, "failed goal", Training::unread);
+        assert!(state.connect_puzzles());
+        wait(&mut state, "automatic update", |t| !t.importing());
+        assert!(state.puzzles.unread());
+        assert!(state.puzzles.status.contains("progresso"));
+        assert!(state.puzzles.total > 0);
+        db.execute("DELETE FROM goal", []).unwrap();
+        state.retry_puzzle_library();
+        wait(&mut state, "repaired goal", ready);
+        assert!(state.puzzles.status.is_empty());
+    }
+
+    #[test]
     fn a_session_loads_saves_and_resumes_through_the_backend() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = session(dir.path());
