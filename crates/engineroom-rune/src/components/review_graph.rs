@@ -506,6 +506,16 @@ pub(super) fn timeline(s: &State, [width, height]: [f32; 2], legend: bool, k: &K
     ))
 }
 
+/// Radius of the current move's halo. The scale keeps this much room above and
+/// below, so the curve and every mark share one height without being cut.
+const MARKER_HALO: f32 = 9.0;
+
+/// Height of White's winning chances in a chart `height` tall.
+fn chart_y(win_pct: f32, height: f32) -> f32 {
+    let inset = MARKER_HALO.min(height / 2.0);
+    inset + (height - inset * 2.0) * (1.0 - win_pct.clamp(0.0, 100.0) / 100.0)
+}
+
 fn chart(model: Chart, k: &Kit) -> El {
     let Chart {
         win_pct,
@@ -519,7 +529,7 @@ fn chart(model: Chart, k: &Kit) -> El {
         marks,
     } = model;
     let known = |i: usize| win_pct.get(i).copied().flatten();
-    let height_at = |i: usize| height * (1.0 - known(i).unwrap_or(50.0) / 100.0);
+    let height_at = |i: usize| chart_y(known(i).unwrap_or(50.0), height);
     let samples: Vec<Option<[f32; 2]>> = (0..=count)
         .map(|i| known(i).map(|_| [i as f32 / count.max(1) as f32 * width, height_at(i)]))
         .collect();
@@ -552,7 +562,7 @@ fn chart(model: Chart, k: &Kit) -> El {
     let x = ply as f32 / count.max(1) as f32 * width;
     let y = height_at(ply);
     let mut shape = phases(Shape::new(), count, width, height, k.c.text_base);
-    for y in [height / 4.0, height * 3.0 / 4.0] {
+    for y in [chart_y(75.0, height), chart_y(25.0, height)] {
         shape = dashed(shape, [0.0, y], [width, y], k.c.border_base);
     }
     shape = shape.line(
@@ -580,7 +590,7 @@ fn chart(model: Chart, k: &Kit) -> El {
     }
     for (ply, color) in marks {
         let x = (ply as f32 / count.max(1) as f32 * width).clamp(5.0, width - 5.0);
-        let y = height_at(ply).clamp(5.0, height - 5.0);
+        let y = height_at(ply);
         shape = shape
             .fill(circle_pts(x, y, 5.0), k.c.bg_deep)
             .fill(circle_pts(x, y, 3.5), color);
@@ -588,14 +598,11 @@ fn chart(model: Chart, k: &Kit) -> El {
     shape = shape.line([x, 0.0], [x, height], 1.0, LineCap::Butt, k.c.bg_accent);
     // Without an evaluation there is no height to mark, only the move.
     if known(ply).is_some() {
-        let marker_x = x.clamp(9.0, width - 9.0);
-        let marker_y = y.clamp(9.0, height - 9.0);
-        let tip = circle_pts(marker_x, marker_y, 4.0);
+        // The first and last moves sit on the edge: keep their dot whole.
+        let x = x.clamp(5.0, width - 5.0);
+        let tip = circle_pts(x, y, 4.0);
         shape = shape
-            .fill(
-                circle_pts(marker_x, marker_y, 9.0),
-                k.c.text_base.alpha(0.08),
-            )
+            .fill(circle_pts(x, y, MARKER_HALO), k.c.text_base.alpha(0.08))
             .fill(tip.clone(), k.c.bg_base)
             .stroke_with(
                 tip,
@@ -665,30 +672,41 @@ fn chart(model: Chart, k: &Kit) -> El {
                     );
                     crate::reveal_move(s, tx);
                 })
-                .on_drag(|s: &mut State, d, tx| match d.phase {
-                    Phase::Down | Phase::Move => {
-                        s.go_to(
-                            (d.x / d.w.max(1.0) * s.game().moves.len() as f32)
-                                .round()
-                                .clamp(0.0, s.game().moves.len() as f32)
-                                as usize,
-                        );
-                        crate::reveal_move(s, tx);
+                .on_drag(|s: &mut State, d, tx| {
+                    if d.cancelled() {
+                        return;
                     }
-                    // The position is read in Lances. Switching only on release
-                    // keeps the summary's own graph under the pointer.
-                    Phase::Up if !d.cancelled() => {
+                    let count = s.game().moves.len();
+                    let ply =
+                        ((d.x / d.w.max(1.0)).clamp(0.0, 1.0) * count as f32).round() as usize;
+                    // Pointer-up may carry a newer coordinate than the last move.
+                    let changed = ply != s.ply() || s.active_variation().is_some();
+                    if changed || matches!(d.phase, Phase::Down) {
+                        s.go_to(ply);
+                    }
+                    // Keep the summary graph under the pointer until release.
+                    if matches!(d.phase, Phase::Up) {
                         s.set_review_tab(ReviewTab::Moves);
+                    }
+                    if changed || !matches!(d.phase, Phase::Move) {
                         crate::reveal_move(s, tx);
                     }
-                    Phase::Up => {}
                 }),
         )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Curve, Evaluation, SMOOTH_STEPS, Side, score, white_cp};
+    use super::{Curve, Evaluation, MARKER_HALO, SMOOTH_STEPS, Side, chart_y, score, white_cp};
+
+    #[test]
+    fn mate_for_either_side_leaves_room_for_the_marker_on_the_curve() {
+        for height in [64.0, 108.0, 200.0] {
+            assert_eq!(chart_y(100.0, height), MARKER_HALO);
+            assert_eq!(chart_y(0.0, height), height - MARKER_HALO);
+            assert_eq!(chart_y(50.0, height), height / 2.0);
+        }
+    }
 
     #[test]
     fn score_distinguishes_advantage_and_mate() {
