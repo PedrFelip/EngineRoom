@@ -1,6 +1,8 @@
 //! Primer Octicons; MIT license in assets/OCTICONS-LICENSE.txt.
 use rune::Icon;
 
+pub mod engine;
+
 /// Icon sizes in points, by function.
 ///
 /// `rune-kit` derives glyph sizes inside `Button` and `IconButton` from their
@@ -36,33 +38,18 @@ pub static SEARCH: Icon = Icon {
         "</g>"
     ),
 };
-pub static HOME: Icon = Icon {
-    name: "home",
-    view: 16.0,
-    body: concat!(
-        "<g fill=\"currentColor\" stroke=\"none\">",
-        include_str!("../../../assets/home-16.svg"),
-        "</g>"
-    ),
-};
-pub static HISTORY: Icon = Icon {
-    name: "history",
-    view: 16.0,
-    body: concat!(
-        "<g fill=\"currentColor\" stroke=\"none\">",
-        include_str!("../../../assets/history-16.svg"),
-        "</g>"
-    ),
-};
-pub static GEAR: Icon = Icon {
-    name: "gear",
-    view: 16.0,
-    body: concat!(
-        "<g fill=\"currentColor\" stroke=\"none\">",
-        include_str!("../../../assets/gear-16.svg"),
-        "</g>"
-    ),
-};
+pub static HOME: Icon = Icon::svg(
+    "home",
+    include_str!("../../../assets/engine-icons/home-outline.svg"),
+);
+pub static HISTORY: Icon = Icon::svg(
+    "history",
+    include_str!("../../../assets/engine-icons/history-outline.svg"),
+);
+pub static GEAR: Icon = Icon::svg(
+    "gear",
+    include_str!("../../../assets/engine-icons/settings-outline.svg"),
+);
 pub static CLOSE: Icon = Icon {
     name: "x",
     view: 16.0,
@@ -81,26 +68,16 @@ pub static SESSION: Icon = Icon {
         "</g>"
     ),
 };
-/// Original EngineRoom glyph: a robot head with a hollow pawn in front (live games).
-pub static GAME: Icon = Icon {
-    name: "robot-pawn",
-    view: 16.0,
-    body: concat!(
-        "<g fill=\"currentColor\" stroke=\"none\">",
-        include_str!("../../../assets/play-game-16.svg"),
-        "</g>"
-    ),
-};
+/// Original EngineRoom glyph: a robot with a pawn-like antenna (live games).
+pub static GAME: Icon = Icon::svg(
+    "robot-pawn",
+    include_str!("../../../assets/engine-icons/play-outline.svg"),
+);
 /// Original EngineRoom glyph: a lens over a move path (post-game analysis).
-pub static REVIEW: Icon = Icon {
-    name: "review-lens",
-    view: 16.0,
-    body: concat!(
-        "<g fill=\"currentColor\" stroke=\"none\">",
-        include_str!("../../../assets/review-lens-16.svg"),
-        "</g>"
-    ),
-};
+pub static REVIEW: Icon = Icon::svg(
+    "review-lens",
+    include_str!("../../../assets/engine-icons/review-outline.svg"),
+);
 pub static TRASH: Icon = Icon {
     name: "trash",
     view: 16.0,

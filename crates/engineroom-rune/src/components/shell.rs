@@ -1,5 +1,8 @@
 //! Native Rune desktop shell with a resizable sidebar.
-use super::{icons, ui};
+use super::{
+    icon_motion::{self, Spot},
+    icons, ui,
+};
 use crate::{
     session_style::{
         self, DragItem, FolderState, InsertSide, SessionColor, SessionDrag, SessionDropTarget,
@@ -328,13 +331,12 @@ fn list_menu(list: El, s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
 
 fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     let mark = mark(s.startup.wake.as_ref());
-    let nav = |page: Page, key: &str, title: &str, icon: &'static rune::Icon| {
-        SidebarRow::new(title)
-            .icon(icon)
-            .selected(
-                (s.page == page && (page != Page::Play || s.play.game().is_none()))
-                    || (page == Page::Home && s.page == Page::Configure),
-            )
+    let nav = |page: Page, key: &str, title: &str, spot: Spot| {
+        let selected = (s.page == page && (page != Page::Play || s.play.game().is_none()))
+            || (page == Page::Home && s.page == Page::Configure);
+        let r = SidebarRow::new(title)
+            .avatar(icon_motion::nav(s, spot, selected, k.text_size(16.0), k))
+            .selected(selected)
             .height(ROW)
             .on_select(move |s: &mut State, _| {
                 if page == Page::Play {
@@ -344,7 +346,8 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 }
             })
             .build(k)
-            .key(key)
+            .key(key);
+        icon_motion::feedback(r, spot)
     };
     let groups = s.session_groups();
     let mut shell = Sidebar::new()
@@ -394,15 +397,15 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 .build(k)
                 .key("search-nav"),
         )
-        .child(nav(Page::Start, "start-nav", "Início", &icons::HOME))
-        .child(nav(Page::Play, "play-nav", "Jogar", &icons::GAME))
-        .child(nav(Page::Home, "home-nav", "Revisar", &icons::REVIEW))
-        .child(nav(Page::Puzzles, "puzzles-nav", "Puzzles", &icons::STAR))
+        .child(nav(Page::Start, "start-nav", "Início", Spot::Home))
+        .child(nav(Page::Play, "play-nav", "Jogar", Spot::Play))
+        .child(nav(Page::Home, "home-nav", "Revisar", Spot::Review))
+        .child(nav(Page::Puzzles, "puzzles-nav", "Puzzles", Spot::Puzzle))
         .child(nav(
             Page::History,
             "history-nav",
             "Histórico",
-            &icons::HISTORY,
+            Spot::History,
         ));
     shell = shell.child(el().key("sidebar-gap").h(8.0).a11y_hidden());
     let names = s.session_names();
@@ -638,7 +641,13 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
         );
     }
     let mut settings = SidebarRow::new("Configurações")
-        .icon(&icons::GEAR)
+        .avatar(icon_motion::nav(
+            s,
+            Spot::Settings,
+            s.page == Page::Settings,
+            k.text_size(16.0),
+            k,
+        ))
         .selected(s.page == Page::Settings)
         .height(ROW)
         .on_select(open_settings_from_sidebar);
@@ -653,7 +662,10 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
         );
     }
     let list = shell
-        .footer(settings.build(k).key("settings-nav"))
+        .footer(icon_motion::feedback(
+            settings.build(k).key("settings-nav"),
+            Spot::Settings,
+        ))
         .build(k)
         .on_secondary_press(|s: &mut State, press, _| s.open_list_menu(press));
     list_menu(list, s, k, layers).w_full().h_full()
@@ -685,6 +697,21 @@ fn rail_button(
         k,
     )
     .checked(selected)
+}
+
+fn rail_nav(s: &State, spot: Spot, label: &str, selected: bool, k: &Kit) -> El {
+    let button = IconButton::from_el(icon_motion::nav(s, spot, selected, k.text_size(18.0), k))
+        .variant(if selected {
+            IconButtonVariant::Neutral
+        } else {
+            IconButtonVariant::GhostMuted
+        })
+        .control_size(ControlSize::ExtraLarge)
+        .label(label)
+        .help(label)
+        .build(k)
+        .checked(selected);
+    icon_motion::feedback(button, spot)
 }
 
 /// Short centered rule separating rail groups (chrome, navigation, sessions, settings).
@@ -723,7 +750,10 @@ fn toggle(open: bool, k: &Kit) -> El {
     )
     .fill(Color::TRANSPARENT)
     .key("sidebar-toggle")
-    .on_press(|s: &mut State| s.sidebar.toggle())
+    .on_press(|s: &mut State| {
+        s.icon_hover.clear();
+        s.sidebar.toggle();
+    })
 }
 pub fn view(
     s: &State,
@@ -825,11 +855,11 @@ pub fn view(
     } else {
         // The compact rail carries commands only: open reviews and games live in
         // the expanded sidebar, never as rail buttons.
-        let settings = rail_button(
-            &icons::GEAR,
+        let settings = rail_nav(
+            s,
+            Spot::Settings,
             "Configurações",
             s.page == Page::Settings,
-            ControlSize::ExtraLarge,
             k,
         )
         .key("rail-settings")
@@ -872,59 +902,41 @@ pub fn view(
                         .on_press(super::palette::open),
                 )
                 .child(
-                    rail_button(
-                        &icons::HOME,
-                        "Início",
-                        s.page == Page::Start,
-                        ControlSize::ExtraLarge,
-                        k,
-                    )
-                    .key("rail-start")
-                    .on_press(|s: &mut State| s.navigate(Page::Start)),
+                    rail_nav(s, Spot::Home, "Início", s.page == Page::Start, k)
+                        .key("rail-start")
+                        .on_press(|s: &mut State| s.navigate(Page::Start)),
                 )
                 .child(
-                    rail_button(
-                        &icons::GAME,
+                    rail_nav(
+                        s,
+                        Spot::Play,
                         "Jogar contra Stockfish",
                         s.page == Page::Play,
-                        ControlSize::ExtraLarge,
                         k,
                     )
                     .key("rail-play")
                     .on_press(|s: &mut State| s.open_play_setup()),
                 )
                 .child(
-                    rail_button(
-                        &icons::REVIEW,
+                    rail_nav(
+                        s,
+                        Spot::Review,
                         "Revisar",
                         matches!(s.page, Page::Home | Page::Configure),
-                        ControlSize::ExtraLarge,
                         k,
                     )
                     .key("rail-home")
                     .on_press(|s: &mut State| s.navigate(Page::Home)),
                 )
                 .child(
-                    rail_button(
-                        &icons::STAR,
-                        "Puzzles",
-                        s.page == Page::Puzzles,
-                        ControlSize::ExtraLarge,
-                        k,
-                    )
-                    .key("rail-puzzles")
-                    .on_press(|s: &mut State| s.navigate(Page::Puzzles)),
+                    rail_nav(s, Spot::Puzzle, "Puzzles", s.page == Page::Puzzles, k)
+                        .key("rail-puzzles")
+                        .on_press(|s: &mut State| s.navigate(Page::Puzzles)),
                 )
                 .child(
-                    rail_button(
-                        &icons::HISTORY,
-                        "Histórico",
-                        s.page == Page::History,
-                        ControlSize::ExtraLarge,
-                        k,
-                    )
-                    .key("rail-history")
-                    .on_press(|s: &mut State| s.navigate(Page::History)),
+                    rail_nav(s, Spot::History, "Histórico", s.page == Page::History, k)
+                        .key("rail-history")
+                        .on_press(|s: &mut State| s.navigate(Page::History)),
                 )
                 .child(el().grow(1.0).min_h(0.0))
                 .child(rail_divider(k))

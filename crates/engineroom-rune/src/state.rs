@@ -227,6 +227,7 @@ pub struct State {
     pub previous_page: Page,
     pub section: SettingsSection,
     pub preferences: Preferences,
+    pub(crate) icon_hover: crate::components::icon_motion::HoverMotion,
     pub sidebar: PaneState,
     pub review_sidebar: PaneState,
 }
@@ -256,6 +257,7 @@ impl Default for State {
             previous_page: Page::Home,
             section: SettingsSection::Preferences,
             preferences: Preferences::default(),
+            icon_hover: Default::default(),
             sidebar: PaneState::new(218.0).range(190.0, 290.0),
             review_sidebar: PaneState::new(352.0).range(304.0, 392.0),
         }
