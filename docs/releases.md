@@ -28,7 +28,15 @@ O gate terminal `CI passed` exige sucesso de todos os checks.
 
 Depois da publicação, o workflow também abre um PR `hotfix/nix-v*` para `main`
 com a versão e o SHA-256 do novo AppImage. O Nix só passa a instalar a nova
-versão após o merge desse PR.
+versão após o merge desse PR. O job `Nix package`, que integra o gate
+`CI passed`, avalia o flake sem mudar o lockfile, constrói a derivação com
+sandbox e testa o executável instalado: versão, Stockfish UCI, primeiro quadro
+da janela e renderização de uma cena de puzzles. Usa Xvfb e Vulkan por software
+do mesmo nixpkgs fixado em `flake.lock`. No PR do bot, esses testes cobrem
+exatamente o AppImage que será instalado pelo Nix. O check anterior à
+publicação ainda cobre o pin existente, não o futuro AppImage.
+A cena de puzzles é um fixture; o teste não substitui a validação de GPU, áudio,
+importação e persistência em uma instalação real de NixOS.
 
 Para retomar uma release interrompida, execute o workflow Release manualmente
 em `main`, informando uma tag existente. Tags avulsas e mudanças manuais de
