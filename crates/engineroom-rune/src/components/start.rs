@@ -292,7 +292,7 @@ fn today(s: &State, k: &Kit) -> El {
         .w_full()
         .h_full()
         .gap(16.0)
-        .child(ui::card_title("Hoje", k));
+        .child(ui::card_title("Hoje", k).key("start-today-title"));
     if failed {
         return ui::card(
             content
@@ -306,7 +306,7 @@ fn today(s: &State, k: &Kit) -> El {
                     .w_full()
                     .key("start-puzzles-failed"),
                 )
-                .child(row().child(if t.started() {
+                .child(row().key("start-today-actions").child(if t.started() {
                     ui::secondary_button("start-puzzles", "Tentar de novo", k)
                         .on_press(State::retry_puzzle_library)
                 } else {
@@ -323,19 +323,26 @@ fn today(s: &State, k: &Kit) -> El {
         .and_then(|o| o.daily.as_ref())
         .map(|daily| &daily.puzzle);
     let thumb = puzzle.map(|puzzle| puzzles::daily_board(puzzle, 72.0).key("start-daily-board"));
+    let daily_row = row()
+        .key("start-daily-row")
+        .w_full()
+        .center_y()
+        .gap(14.0)
+        .children(thumb);
     ui::card(
         content
             // Centered in what the panel beside it leaves.
             .child(
                 col()
+                    .key("start-goal-panel")
                     .grow(1.0)
                     .w_full()
                     .justify_center()
                     .child(goal(s, k).key("start-goal")),
             )
-            .child(ui::rule(k))
+            .child(ui::rule(k).key("start-today-rule"))
             .child(icon_motion::bind(
-                row().w_full().center_y().gap(14.0).children(thumb).child(
+                daily_row.child(
                     col()
                         .grow(1.0)
                         .w(0.0)
