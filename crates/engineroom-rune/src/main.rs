@@ -157,7 +157,7 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
         rune::Key::End if !key.mods.shift => s.last(),
         rune::Key::Text(text) if !key.mods.shift && text.eq_ignore_ascii_case(shortcuts::FLIP) => {
             if !tx.key_repeat() {
-                s.flip_board();
+                components::board::flip(s, tx);
             }
         }
         _ => return false,
@@ -215,7 +215,10 @@ fn mode_key(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     let revealed = s.training.phase == Phase::Revealed;
     let action: fn(&mut State) = match &key.key {
         rune::Key::Text(text) if plain && text.eq_ignore_ascii_case(shortcuts::FLIP) => {
-            State::flip_board
+            if !tx.key_repeat() {
+                components::board::flip(s, tx);
+            }
+            return true;
         }
         rune::Key::Text(text) if plain && text.eq_ignore_ascii_case(shortcuts::SOLUTION) => {
             State::training_reveal

@@ -185,6 +185,13 @@ fn board_point(source: usize, flipped: bool, size: f32, x: f32, y: f32) -> [f32;
     ]
 }
 
+/// Turns the board in one step. Every square is rebuilt on the other side, so
+/// an animated change would fade both positions over each other.
+pub(crate) fn flip(s: &mut State, tx: &mut rune::Tx) {
+    tx.settle();
+    s.flip_board();
+}
+
 pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     let move_ink = move_ink();
     let square_size = size / 8.0;
@@ -928,6 +935,53 @@ mod tests {
         let to = hold(&mut rt, "square-b1", "square-c3");
         assert!(held(&rt).is_none());
         rt.pointer_up(to.0, to.1);
+    }
+
+    #[test]
+    fn flipping_never_shows_two_positions_at_once() {
+        let press = |rt: &mut rune::Runtime<State>, key, ctrl| {
+            rt.key(rune::KeyEvent {
+                key,
+                mods: rune::Mods {
+                    ctrl,
+                    cmd: ctrl,
+                    ..Default::default()
+                },
+            });
+        };
+        for by in ["button", "key", "palette"] {
+            let mut rt = play_runtime((1440.0, 1080.0), false);
+            let home = |rt: &rune::Runtime<State>, key: &str| rt.presented(key).expect("square").0;
+            let (first, last) = (home(&rt, "square-a8"), home(&rt, "square-h1"));
+            match by {
+                "button" => {
+                    let (x, y) = rt.find("flip").expect("flip");
+                    rt.pointer_down(x, y);
+                    rt.pointer_up(x, y);
+                }
+                "key" => press(&mut rt, rune::Key::Text("f".into()), false),
+                _ => {
+                    press(&mut rt, rune::Key::Command('k'), true);
+                    settle(&mut rt);
+                    rt.state.palette.query.replace_text("virar tabuleiro");
+                    rt.state.palette_edited();
+                    rt.invalidate();
+                    settle(&mut rt);
+                    press(&mut rt, rune::Key::Enter, false);
+                }
+            }
+            for _ in 0..12 {
+                rt.frame(1.0 / 60.0);
+                assert!(rt.state.flipped(), "{by}");
+                for index in 0..64 {
+                    let key = format!("square-{}{}", (b'a' + index % 8) as char, 8 - index / 8);
+                    let (_, opacity) = rt.presented(&key).expect("square");
+                    assert_eq!(opacity, 1.0, "{key} by {by}");
+                }
+                assert_eq!(home(&rt, "square-a8"), last, "{by}");
+                assert_eq!(home(&rt, "square-h1"), first, "{by}");
+            }
+        }
     }
 
     #[test]

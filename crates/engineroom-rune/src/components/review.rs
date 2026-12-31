@@ -209,7 +209,7 @@ pub(super) fn flip_button(s: &State, k: &Kit) -> El {
             .label("Virar tabuleiro")
             .help("Virar tabuleiro")
             .shortcut(crate::shortcuts::FLIP)
-            .on_press(|s: &mut State| s.flip_board())
+            .on_press(board::flip)
             .build(k),
         k,
     )
