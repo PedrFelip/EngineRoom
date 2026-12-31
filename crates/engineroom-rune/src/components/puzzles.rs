@@ -45,6 +45,12 @@ fn shortcut_button(key: &str, title: &str, shortcut: &str, primary: bool, k: &Ki
     )
 }
 
+/// Reads the library and the progress again after a failure.
+fn retry_library(k: &Kit) -> El {
+    ui::secondary_button("puzzle-library-retry", "Tentar de novo", k)
+        .on_press(State::retry_puzzle_library)
+}
+
 /// The bar of a screen reached from the hub.
 fn inner_bar(title: &str, k: &Kit) -> El {
     let back = ui::action(
@@ -666,11 +672,11 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
     let failed = t.unread();
     if failed {
         content = content.child(
-            ui::error_callout(
+            ui::failure(
                 &format!("Não foi possível carregar seus puzzles: {}", t.status),
+                Some(retry_library(k)),
                 k,
             )
-            .w_full()
             .key("puzzle-status"),
         );
     } else if !t.status.is_empty() {
@@ -1152,8 +1158,14 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                 "A biblioteca de puzzles não está disponível.".into()
             }))
             .child(
-                ui::secondary_button("puzzle-library", "Abrir biblioteca", k)
-                    .on_press(|s: &mut State| s.puzzles.show_library()),
+                row()
+                    .gap(8.)
+                    .flex_wrap()
+                    .children(t.unread().then(|| retry_library(k)))
+                    .child(
+                        ui::secondary_button("puzzle-library", "Abrir biblioteca", k)
+                            .on_press(|s: &mut State| s.puzzles.show_library()),
+                    ),
             );
     }
     if !t.status.is_empty() {
@@ -1171,7 +1183,10 @@ fn library(s: &State, k: &Kit, layout: Layout) -> El {
     let mut library = col()
         .gap(12.)
         .child(ui::label("Biblioteca do Lichess", 18., k.c.text_base));
-    let description = if t.total == 0 {
+    let failed = t.unread();
+    let description = if t.total == 0 && failed {
+        "A biblioteca de puzzles não está disponível.".into()
+    } else if t.total == 0 {
         "Preparando a seleção inicial…".into()
     } else if t.starter {
         "100 mil puzzles offline · Atualização automática em segundo plano.".into()
@@ -1179,7 +1194,9 @@ fn library(s: &State, k: &Kit, layout: Layout) -> El {
         format!("{} puzzles disponíveis offline · CC0", t.total)
     };
     library = library.child(muted(description));
-    if !t.status.is_empty() {
+    if failed {
+        library = library.child(ui::failure(&t.status, Some(retry_library(k)), k));
+    } else if !t.status.is_empty() {
         library = library.child(muted(t.status.clone()))
     }
     let actions = if t.importing() {
@@ -1462,6 +1479,26 @@ mod tests {
             let playing = top(size, false, false);
             assert_eq!(top(size, true, false), playing, "a plain result");
             assert_eq!(top(size, true, true), playing, "a level or a finished goal");
+        }
+    }
+
+    #[test]
+    fn an_unread_library_offers_another_try_on_every_screen() {
+        for screen in [Screen::Home, Screen::Library, Screen::Training] {
+            let mut rt = hub(false);
+            rt.state.puzzles = Training::default();
+            rt.state.puzzles.status = "Arquivo ilegível.".into();
+            rt.state.puzzles.screen = screen;
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.puzzles.unread());
+            assert!(rt.find("puzzle-library-retry").is_some());
+            rt.state.puzzles.status.clear();
+            rt.invalidate();
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(rt.find("puzzle-library-retry").is_none());
         }
     }
 
