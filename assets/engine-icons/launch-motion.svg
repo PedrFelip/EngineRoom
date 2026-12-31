@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><g>
+  <animateTransform attributeName="transform" type="translate" values="0 0;-2 0;-2 0;0 0;3 0;3 0;1 0;0 0" dur="0.4s" repeatCount="1" fill="freeze"/>
+  <path d="M9 5 16 12 9 19"/>
+</g>
+<path d="M3 12H17" stroke-dasharray="14 14" stroke-dashoffset="14" opacity="0"><animate attributeName="opacity" values="0;0;.6;1;1;1;.4;0" dur="0.4s" repeatCount="1" fill="freeze"/><animate attributeName="stroke-dashoffset" values="14;14;12;7;0;0;-8;-14" dur="0.4s" repeatCount="1" fill="freeze"/></path></g>
+</svg>
