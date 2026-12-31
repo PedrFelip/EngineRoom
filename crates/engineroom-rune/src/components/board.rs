@@ -244,11 +244,13 @@ pub fn view(s: &State, k: &Kit, size: f32, frame: &FrameAnalysis<'_>) -> El {
     let move_ink = move_ink();
     let square_size = size / 8.0;
     let puzzle = s.page == crate::state::Page::Puzzles;
-    let motion = if puzzle && !s.preferences.reduced_motion {
-        s.puzzles.round.motion.frame()
-    } else {
-        None
-    };
+    // A held step is a still position, so reduced motion shows it too.
+    let motion =
+        if puzzle && (!s.preferences.reduced_motion || s.puzzles.round.motion.held().is_some()) {
+            s.puzzles.round.motion.frame()
+        } else {
+            None
+        };
     let mut moving = Vec::new();
     let training = s.training_active();
     let animation = training.then_some(s.training.animation.as_ref()).flatten();

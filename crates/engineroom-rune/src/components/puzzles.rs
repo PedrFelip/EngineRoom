@@ -86,6 +86,56 @@ pub(crate) fn promoted(s: &mut State, tx: &mut Tx) {
     }
 }
 
+/// Shows the moves of a finished puzzle again: played by the clock or, with
+/// reduced motion, one press at a time.
+pub(crate) fn replay(s: &mut State, tx: &mut Tx) {
+    s.puzzles.replay();
+    if s.preferences.reduced_motion {
+        s.puzzles.round.motion.hold();
+        if tx.focus_visible() {
+            tx.focus("replay-next", true);
+        }
+    }
+}
+
+/// The controls of a replay held at one move.
+fn replay_steps((at, count): (usize, usize), k: &Kit) -> El {
+    let last = at == count;
+    row()
+        .key("puzzle-replay-steps")
+        .role("group")
+        .label("Rever lances")
+        .center_y()
+        .flex_wrap()
+        .gap(8.)
+        .child(
+            ui::secondary_button("replay-previous", "Anterior", k)
+                .disabled(at == 1)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.puzzles.round.motion.step(false);
+                    // The first move disables this button.
+                    if tx.focus_visible() && s.puzzles.round.motion.held().is_some_and(|h| h.0 == 1)
+                    {
+                        tx.focus("replay-next", true);
+                    }
+                }),
+        )
+        .child(
+            ui::label(format!("Lance {at} de {count}"), 14., k.c.text_base)
+                .key("replay-position")
+                .role("status"),
+        )
+        .child(
+            ui::secondary_button("replay-next", if last { "Concluir" } else { "Próximo" }, k)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.puzzles.round.motion.step(true);
+                    if s.puzzles.round.motion.held().is_none() && tx.focus_visible() {
+                        tx.focus("puzzle-replay", true);
+                    }
+                }),
+        )
+}
+
 /// Reads the library and the progress again after a failure.
 fn retry_library(k: &Kit) -> El {
     ui::secondary_button("puzzle-library-retry", "Tentar de novo", k)
@@ -1056,20 +1106,21 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                 ui::secondary_button("puzzle-again", "Tentar de novo sem pontuar", k)
                     .on_press(|s: &mut State| s.puzzles.retry_daily())
             });
-            let replay = (!s.preferences.reduced_motion).then(|| {
-                shortcut_button(
+            let replay = match r.motion.held() {
+                Some(held) => replay_steps(held, k),
+                None => shortcut_button(
                     "puzzle-replay",
                     "Rever lances",
                     crate::shortcuts::REPLAY,
                     false,
                     k,
                 )
-                .on_press(|s: &mut State| s.puzzles.replay())
-            });
+                .on_press(replay),
+            };
             if stacked {
-                tools = tools.children(again).children(replay);
+                tools = tools.children(again).child(replay);
             } else {
-                panel = panel.children(again).children(replay);
+                panel = panel.children(again).child(replay);
             }
         } else {
             let hint = shortcut_button(
@@ -1148,7 +1199,10 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                 ))
         });
         if stacked {
-            tools = tools.child(flip).children(auto);
+            // Reading the moves again takes the switch's room.
+            tools = tools
+                .child(flip)
+                .children(auto.filter(|_| r.motion.held().is_none()));
         } else {
             panel = panel.child(flip).children(auto);
         }
@@ -1859,6 +1913,50 @@ mod tests {
             press(&mut rt, rune::Key::Enter);
             assert!(rt.state.puzzles.round.done());
             assert_eq!(focused(&rt).as_deref(), Some("puzzle-next"));
+        }
+    }
+
+    #[test]
+    fn reduced_motion_replays_one_move_at_a_time() {
+        for size in [(720.0, 560.0), (1220.0, 900.0)] {
+            let mut rt = hub(true);
+            rt.set_viewport(size, 1.0);
+            rt.state.puzzles = Training::fixture();
+            rt.state.puzzles.open_adaptive();
+            rt.state.puzzles.reveal();
+            rt.invalidate();
+            settle(&mut rt);
+            let end = rt.state.puzzles.round.current.as_ref().unwrap();
+            let end = end.position.clone();
+            tab_to(&mut rt, "puzzle-replay");
+            press(&mut rt, rune::Key::Enter);
+            let held = |rt: &rune::Runtime<State>| rt.state.puzzles.round.motion.held();
+            assert_eq!(held(&rt), Some((1, 3)));
+            assert_eq!(focused(&rt).as_deref(), Some("replay-next"));
+            // The board shows the held move: the rook stands on d8.
+            assert!(rt.presented("moving-3").is_some());
+            assert_ne!(rt.state.puzzles.round.motion.frame().unwrap().position, end);
+            let ([_, y, _, h], _) = rt.presented("replay-next").expect("next");
+            assert!(y + h <= size.1, "in view at {size:?}");
+            let ([_, y, _, h], _) = rt.presented("puzzle-flip").expect("flip");
+            assert!(y + h <= size.1, "one line of actions at {size:?}");
+            press(&mut rt, rune::Key::Enter);
+            assert_eq!(held(&rt), Some((2, 3)));
+            tab_to(&mut rt, "replay-previous");
+            press(&mut rt, rune::Key::Enter);
+            assert_eq!(held(&rt), Some((1, 3)));
+            assert_eq!(focused(&rt).as_deref(), Some("replay-next"));
+            for _ in 0..2 {
+                press(&mut rt, rune::Key::Enter);
+            }
+            assert_eq!(rt.state.puzzles.round.motion.frame().unwrap().position, end);
+            press(&mut rt, rune::Key::Enter);
+            assert_eq!(held(&rt), None);
+            assert_eq!(focused(&rt).as_deref(), Some("puzzle-replay"));
+            press(&mut rt, rune::Key::Text("r".into()));
+            assert_eq!(held(&rt), Some((1, 3)), "R starts it too");
+            press(&mut rt, rune::Key::Text("n".into()));
+            assert!(held(&rt).is_none() && !rt.state.puzzles.round.done());
         }
     }
 

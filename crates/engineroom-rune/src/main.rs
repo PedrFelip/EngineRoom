@@ -139,6 +139,15 @@ fn review_shortcut(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bo
             return false;
         }
         let flipped = s.puzzles.round.flipped;
+        // The training leaves this key alone under reduced motion.
+        if s.preferences.reduced_motion
+            && s.puzzles.training()
+            && s.puzzles.round.done()
+            && matches!(&key.key, rune::Key::Text(text) if text.eq_ignore_ascii_case(shortcuts::REPLAY))
+        {
+            components::puzzles::replay(s, tx);
+            return true;
+        }
         let asking = s.puzzles.round.promotion.is_some();
         let used = s.puzzles.key(&key.key, s.preferences.reduced_motion);
         if asking && s.puzzles.round.promotion.is_none() {
