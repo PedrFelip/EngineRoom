@@ -770,6 +770,9 @@ fn home(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
     )
 }
 
+/// Height of the line of actions under the compact board.
+const COMPACT_TOOLS: f32 = 40.;
+
 fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El {
     let t = &s.puzzles;
     let r = &t.round;
@@ -851,6 +854,15 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             k,
         );
         let mut panel = col().gap(14.);
+        // Compact: what acts on the board stays right under it, in view.
+        let mut tools = row()
+            .key("puzzle-tools")
+            .w_full()
+            .min_h(COMPACT_TOOLS)
+            .center_y()
+            .justify_center()
+            .flex_wrap()
+            .gap(8.);
         if stacked {
             let mut top = row()
                 .h(38.)
@@ -1027,23 +1039,24 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             if !stacked {
                 panel = panel.child(next_button(s, k));
             }
-            if t.mode == Mode::Daily {
-                panel = panel.child(
-                    ui::secondary_button("puzzle-again", "Tentar de novo sem pontuar", k)
-                        .on_press(|s: &mut State| s.puzzles.retry_daily()),
-                );
-            }
-            if !s.preferences.reduced_motion {
-                panel = panel.child(
-                    shortcut_button(
-                        "puzzle-replay",
-                        "Rever lances",
-                        crate::shortcuts::REPLAY,
-                        false,
-                        k,
-                    )
-                    .on_press(|s: &mut State| s.puzzles.replay()),
-                );
+            let again = (t.mode == Mode::Daily).then(|| {
+                ui::secondary_button("puzzle-again", "Tentar de novo sem pontuar", k)
+                    .on_press(|s: &mut State| s.puzzles.retry_daily())
+            });
+            let replay = (!s.preferences.reduced_motion).then(|| {
+                shortcut_button(
+                    "puzzle-replay",
+                    "Rever lances",
+                    crate::shortcuts::REPLAY,
+                    false,
+                    k,
+                )
+                .on_press(|s: &mut State| s.puzzles.replay())
+            });
+            if stacked {
+                tools = tools.children(again).children(replay);
+            } else {
+                panel = panel.children(again).children(replay);
             }
         } else {
             let hint = shortcut_button(
@@ -1055,24 +1068,28 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             )
             .disabled(r.hint >= 2 || r.promotion.is_some())
             .on_press(|s: &mut State| s.puzzles.press_help());
-            panel = panel.child(
-                row()
-                    .key("puzzle-help")
-                    .gap(8.)
-                    .flex_wrap()
-                    .child(hint)
-                    .child(
-                        shortcut_button(
-                            "puzzle-reveal",
-                            "Ver solução",
-                            crate::shortcuts::SOLUTION,
-                            false,
-                            k,
-                        )
-                        .disabled(r.promotion.is_some())
-                        .on_press(|s: &mut State| s.puzzles.press_reveal()),
-                    ),
-            );
+            let reveal = shortcut_button(
+                "puzzle-reveal",
+                "Ver solução",
+                crate::shortcuts::SOLUTION,
+                false,
+                k,
+            )
+            .disabled(r.promotion.is_some())
+            .on_press(|s: &mut State| s.puzzles.press_reveal());
+            if stacked {
+                // The hint is already over the board, beside the clock.
+                tools = tools.child(reveal);
+            } else {
+                panel = panel.child(
+                    row()
+                        .key("puzzle-help")
+                        .gap(8.)
+                        .flex_wrap()
+                        .child(hint)
+                        .child(reveal),
+                );
+            }
             if !r.failed {
                 let warning = ui::label(
                     if t.mode == Mode::Topic {
@@ -1092,33 +1109,35 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
                 }
             }
         }
-        panel = panel.child(
-            shortcut_button(
-                "puzzle-flip",
-                "Virar tabuleiro",
-                crate::shortcuts::FLIP,
-                false,
-                k,
-            )
-            .on_press(|s: &mut State| s.puzzles.round.flipped = !s.puzzles.round.flipped),
-        );
-        if t.mode != Mode::Daily {
-            panel = panel.child(
-                row()
-                    .key("auto-row")
-                    .center_y()
-                    .gap(8.)
-                    .child(ui::label("Avançar ao acertar", 14., k.c.text_base))
-                    .child(ui::label(crate::shortcuts::AUTO, 14., k.c.text_muted).a11y_hidden())
-                    .child(el().grow(1.))
-                    .child(ui::switch(
-                        "puzzle-auto",
-                        "Avançar ao acertar",
-                        t.auto_next,
-                        |s: &mut State| s.puzzles.toggle_auto(),
-                        k,
-                    )),
-            );
+        let flip = shortcut_button(
+            "puzzle-flip",
+            if stacked { "Virar" } else { "Virar tabuleiro" },
+            crate::shortcuts::FLIP,
+            false,
+            k,
+        )
+        .label("Virar tabuleiro")
+        .on_press(|s: &mut State| s.puzzles.round.flipped = !s.puzzles.round.flipped);
+        let auto = (t.mode != Mode::Daily).then(|| {
+            row()
+                .key("auto-row")
+                .center_y()
+                .gap(8.)
+                .child(ui::label("Avançar ao acertar", 14., k.c.text_base))
+                .child(ui::label(crate::shortcuts::AUTO, 14., k.c.text_muted).a11y_hidden())
+                .children((!stacked).then(|| el().grow(1.)))
+                .child(ui::switch(
+                    "puzzle-auto",
+                    "Avançar ao acertar",
+                    t.auto_next,
+                    |s: &mut State| s.puzzles.toggle_auto(),
+                    k,
+                ))
+        });
+        if stacked {
+            tools = tools.child(flip).children(auto);
+        } else {
+            panel = panel.child(flip).children(auto);
         }
         if stacked {
             content = content.child(said.key("puzzle-said"));
@@ -1162,21 +1181,31 @@ fn training(s: &State, k: &Kit, layout: Layout, frame: &FrameAnalysis<'_>) -> El
             )
             .child(level(t, k))
             .child(goal(t, k));
-        // Stacked, the board ends above the page's lower edge.
+        // Stacked, the board and its actions end above the page's lower edge.
         let above = if stacked {
-            174. + layout.padding()
+            174. + 8. + COMPACT_TOOLS + layout.padding()
         } else {
             140.
         };
+        let least = if stacked { 240. } else { 300. };
         let size = (if stacked { width } else { width - 308. })
-            .min((layout.height - above).max(300.))
+            .min((layout.height - above).max(least))
             .max(96.);
         let size = (size / 8.).floor() * 8.;
         let body = if stacked { col().items_center() } else { row() };
         content = content.child(
             body.key("puzzle-workspace")
                 .gap(16.)
-                .child(board::view(s, k, size, frame))
+                .child(if stacked {
+                    col()
+                        .w_full()
+                        .items_center()
+                        .gap(8.)
+                        .child(board::view(s, k, size, frame))
+                        .child(tools)
+                } else {
+                    board::view(s, k, size, frame)
+                })
                 .child(
                     col()
                         .grow(1.)
@@ -1695,6 +1724,57 @@ mod tests {
         // The page's letters still work from a square.
         press(&mut rt, rune::Key::Text("h".into()));
         assert_eq!(rt.state.puzzles.round.hint, 1);
+    }
+
+    #[test]
+    fn compact_actions_and_the_result_stay_in_view_with_the_board() {
+        for size in [(720.0, 560.0), (900.0, 700.0)] {
+            for daily in [false, true] {
+                let mut rt = hub(false);
+                rt.set_viewport(size, 1.0);
+                rt.state.puzzles = Training::fixture();
+                if daily {
+                    rt.state.puzzles.open_daily();
+                } else {
+                    rt.state.puzzles.open_adaptive();
+                }
+                rt.invalidate();
+                settle(&mut rt);
+                let visible = |rt: &rune::Runtime<State>, keys: &[&str]| {
+                    for key in keys {
+                        let ([x, y, w, h], _) =
+                            rt.presented(key).unwrap_or_else(|| panic!("missing {key}"));
+                        assert!(
+                            y >= 0. && y + h <= size.1 && x >= 0. && x + w <= size.0,
+                            "{key} at {x},{y} {w}x{h} in {size:?}"
+                        );
+                    }
+                };
+                visible(
+                    &rt,
+                    &["chessboard", "compact-hint", "puzzle-reveal", "puzzle-flip"],
+                );
+                if !daily {
+                    visible(&rt, &["puzzle-auto"]);
+                }
+                let (x, y) = rt.find("puzzle-reveal").expect("reveal");
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                settle(&mut rt);
+                visible(
+                    &rt,
+                    &[
+                        "chessboard",
+                        "puzzle-feedback",
+                        "puzzle-next",
+                        "puzzle-replay",
+                    ],
+                );
+                if daily {
+                    visible(&rt, &["puzzle-again"]);
+                }
+            }
+        }
     }
 
     #[test]
