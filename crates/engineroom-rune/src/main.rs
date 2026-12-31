@@ -1180,7 +1180,18 @@ fn spec() -> AppSpec<State> {
     }
 }
 fn app() -> rune::App<State> {
-    rune::App::new(spec()).on_key_capture(shortcuts::capture)
+    rune::App::new(spec())
+        .on_key_capture(|s, key, tx| shortcuts::capture(s, key, tx) || sidebar_letter(s, key, tx))
+}
+
+/// A focused sidebar list jumps to the row a letter names, before `on_key`
+/// hears it. The page's own shortcuts come first.
+fn sidebar_letter(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    matches!(&key.key, rune::Key::Text(text) if !text.trim().is_empty())
+        && !(key.mods.ctrl || key.mods.alt || key.mods.logo)
+        && tx.focus_within("sidebar")
+        && !shortcuts::layer_open(s)
+        && (mode_key(s, key, tx) || review_shortcut(s, key, tx))
 }
 
 fn main() {

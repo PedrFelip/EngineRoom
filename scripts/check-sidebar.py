@@ -28,7 +28,8 @@ for scene, selected in [('start', 'start-nav'), ('home-light', 'home-nav'), ('co
             assert 'sidebar-logo' not in nodes, path.name
             assert 'click' in nodes['sidebar-toggle']['actions'], path.name
             continue
-        assert nodes['sidebar-list']['name'] == 'Navegação principal'
+        assert nodes['sidebar-nav']['name'] == 'Navegação principal'
+        assert nodes['sidebar-list']['name'] == 'Sessões'
         logo = nodes['sidebar-logo']
         assert (logo['role'], logo['name']) == ('image', 'EngineRoom'), path.name
         x, _, width, height = logo['bounds']

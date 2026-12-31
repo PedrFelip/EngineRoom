@@ -67,6 +67,73 @@ fn tab_to(rt: &mut Runtime<State>, key: &str) {
 const WIDE: (f32, f32) = (1220.0, 900.0);
 
 #[test]
+fn arrows_move_focus_without_opening_what_they_pass() {
+    let mut rt = runtime(fixtures::workspace_scene(), WIDE);
+    tap(&mut rt, "start-nav");
+    for expected in ["play-nav", "home-nav", "puzzles-nav", "history-nav"] {
+        press(&mut rt, Key::Down);
+        assert_eq!(focused(&rt).as_deref(), Some(expected));
+        assert_eq!(rt.state.page, Page::Start);
+    }
+    press(&mut rt, Key::Home);
+    assert_eq!(focused(&rt).as_deref(), Some("search-nav"));
+    assert!(!rt.state.palette.open);
+    press(&mut rt, Key::End);
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.page, Page::History, "Enter opens the focused row");
+
+    // Tab reaches the sessions, and arrows walk them.
+    let rows: Vec<String> = rt
+        .state
+        .session_groups()
+        .iter()
+        .flat_map(|group| &group.entries)
+        .map(|key| format!("session-{key}"))
+        .collect();
+    assert!(rows.len() > 1);
+    tab_to(&mut rt, &rows[0]);
+    press(&mut rt, Key::Down);
+    assert_eq!(focused(&rt), Some(rows[1].clone()));
+    assert_eq!(rt.state.page, Page::History);
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.page, Page::Review);
+    assert_eq!(
+        rt.state
+            .workspace
+            .active
+            .map(|key| format!("session-{key}")),
+        Some(rows[1].clone())
+    );
+}
+
+#[test]
+fn letters_keep_the_shortcuts_of_the_page() {
+    let mut rt = runtime(fixtures::workspace_scene(), WIDE);
+    let key = rt.state.workspace.reviews[0].key;
+    tap(&mut rt, &format!("session-{key}"));
+    for text in ["j", "r", "p", "h", "i"] {
+        letter(&mut rt, text);
+        assert_eq!(rt.state.page, Page::Review, "{text}");
+        assert_eq!(rt.state.workspace.active, Some(key), "{text}");
+    }
+    let flipped = rt.state.flipped();
+    letter(&mut rt, "f");
+    assert_ne!(rt.state.flipped(), flipped);
+
+    // H belongs to the puzzle, not to Histórico.
+    let mut rt = runtime(State::fixture(), WIDE);
+    rt.state.navigate(Page::Puzzles);
+    rt.state.puzzles = puzzles::Training::fixture();
+    rt.state.puzzles.open_adaptive();
+    rt.invalidate();
+    settle(&mut rt);
+    tab_to(&mut rt, "puzzles-nav");
+    letter(&mut rt, "h");
+    assert_eq!(rt.state.puzzles.round.hint, 1);
+    assert_eq!(focused(&rt).as_deref(), Some("puzzles-nav"));
+}
+
+#[test]
 fn an_unfinished_match_asks_before_closing() {
     let mut rt = runtime(fixtures::play_scene(3), WIDE);
     let keys: Vec<u64> = rt.state.play.sessions.iter().map(|e| e.key).collect();
@@ -150,6 +217,26 @@ fn a_new_folder_is_named_and_saved_from_the_keyboard() {
     press(&mut rt, Key::Enter);
     assert!(rt.state.sessions.folder_editor.is_none());
     assert_eq!(rt.state.preferences.sessions.folders[0].name.len(), 80);
+}
+
+#[test]
+fn destinations_stay_in_view_beside_many_sessions() {
+    let mut rt = runtime(fixtures::play_scene(15), (720.0, 560.0));
+    let shown = |rt: &Runtime<State>| {
+        let active = rt.state.play.active.unwrap();
+        let mut bottom = 0.0;
+        for key in ["search-nav", "start-nav", "history-nav"] {
+            let [_, y, _, h] = rt.presented(key).expect(key).0;
+            assert!(y >= bottom && y + h <= 560.0, "{key}");
+            bottom = y + h;
+        }
+        let [_, y, _, h] = rt.presented(&format!("play-session-{active}")).unwrap().0;
+        assert!(y >= bottom && y + h <= 512.0, "the active match shows too");
+    };
+    shown(&rt);
+    tap(&mut rt, "settings-nav");
+    press(&mut rt, Key::Escape);
+    shown(&rt);
 }
 
 #[test]

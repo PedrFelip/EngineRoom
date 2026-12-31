@@ -467,9 +467,19 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
         icon_motion::feedback(s, r, spot)
     };
     let groups = s.session_groups();
-    let mut shell = Sidebar::new()
-        .label("Navegação principal")
-        .row_gap(2.0)
+    // Arrows and letters only move focus through these lists. The kit's own
+    // list also opens what it passes, which would change the page.
+    let list = |key: &str, label: &str| {
+        col()
+            .key(key)
+            .role("list")
+            .label(label)
+            .focus_group()
+            .w_full()
+            .gap(2.0)
+    };
+    let shell = Sidebar::new()
+        .header_gap(8.0)
         .header_padding(8.0, 8.0)
         .header(
             row()
@@ -500,7 +510,8 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                         ),
                 )
                 .child(toggle(true, k)),
-        )
+        );
+    let destinations = list("sidebar-nav", "Navegação principal")
         .child(
             SidebarRow::new("Buscar")
                 .icon(&icons::SEARCH)
@@ -531,14 +542,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
             "Histórico",
             Spot::History,
         ));
-    shell = shell.child(
-        col()
-            .key("sidebar-gap")
-            .px(8.)
-            .py(8.)
-            .child(ui::rule(k))
-            .a11y_hidden(),
-    );
+    let mut sessions = list("sidebar-list", "Sessões").px(8.).pb(8.);
     let names = s.session_names();
     let mut loose = Vec::new();
     for group in groups {
@@ -704,7 +708,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 ));
                 section = section.child(contents);
             }
-            shell = shell.child(section.children(reorder_indicator(s, &drag_item, k)));
+            sessions = sessions.child(section.children(reorder_indicator(s, &drag_item, k)));
         } else if let Some(state) = group.state {
             loose.push(
                 col()
@@ -734,7 +738,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
             .drag
             .as_ref()
             .is_some_and(|drag| drag.target == Some(SessionDropTarget::Unfiled));
-        shell = shell.child(
+        sessions = sessions.child(
             col()
                 .key("session-unfiled")
                 .role("group")
@@ -801,6 +805,19 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
         );
     }
     let list = shell
+        .header(destinations)
+        .header(col().px(8.).child(ui::rule(k)).a11y_hidden())
+        // Only the sessions scroll: the destinations stay in reach.
+        .body(
+            col()
+                .key("sidebar-scroll")
+                .scroll(rune::ScrollSpec {
+                    stick_bottom: false,
+                })
+                // No deeper than a row's padding, so a revealed row reads whole.
+                .scroll_edge_fade(6.0)
+                .child(sessions),
+        )
         .footer(icon_motion::feedback(
             s,
             settings.build(k).key("settings-nav"),
@@ -1537,16 +1554,16 @@ mod tests {
             }
         }
         assert!(in_sidebar, "the sidebar list is reachable with Tab");
-        // The list uses focus-follows: arrows step through rows inside it.
+        // The sessions are the next list.
         let mut focused_row = false;
         for _ in 0..8 {
-            key(&mut rt, Key::Down, false);
+            key(&mut rt, Key::Tab, false);
             if focused(&rt).as_deref() == Some("session-1") {
                 focused_row = true;
                 break;
             }
         }
-        assert!(focused_row, "the session row is reachable with arrow keys");
+        assert!(focused_row, "the session row is reachable with Tab");
 
         key(&mut rt, Key::Function(10), true);
         assert_eq!(
