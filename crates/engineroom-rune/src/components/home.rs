@@ -614,13 +614,14 @@ fn found(s: &State, index: usize, game: &RemoteGame, k: &Kit) -> El {
     )
     .key(format!("chess-game-{}", s.import.chess.offset + index))
     .focusable(true)
-    .on_key(move |s: &mut State, event, _| {
+    .on_key(move |s: &mut State, event, tx| {
         if event.key != rune::Key::Enter {
             return false;
         }
         if s.import.chess.selected == Some(index) {
             s.analyze_chesscom(index);
         } else {
+            tx.settle();
             s.import.chess.select(index);
         }
         true
@@ -635,7 +636,13 @@ fn found(s: &State, index: usize, game: &RemoteGame, k: &Kit) -> El {
         k.c.layer_01
     })
     .press_fill(k.c.bg_accent.alpha(0.14))
-    .on_press(move |s: &mut State| s.press_chesscom(index))
+    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+        // Crossfading unrelated positions would show pieces from both games.
+        if s.import.chess.selected != Some(index) {
+            tx.settle();
+        }
+        s.press_chesscom(index);
+    })
 }
 
 /// `2026.11.08`, as PGN writes it, as `08/11/2026`.
@@ -699,5 +706,31 @@ mod tests {
         assert_eq!(ago(7300), "há 2 horas");
         assert_eq!(ago(86_400), "há 1 dia");
         assert_eq!(ago(864_000), "há 10 dias");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn switching_games_shows_one_complete_preview_immediately() {
+    let mut rt = crate::tests::runtime();
+    crate::fixtures::chess_listing(&mut rt.state);
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    for index in [2, 0, 1] {
+        let (x, y) = rt.find(&format!("chess-game-{index}")).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.import.chess.selected, Some(index));
+        let mut count = 0;
+        for square in 0..64 {
+            if let Some((_, opacity)) = rt.presented(&format!("preview-body-{square}")) {
+                assert_eq!(opacity, 1.0, "game {index}, square {square}");
+                count += 1;
+            }
+        }
+        assert!(count > 0);
     }
 }
