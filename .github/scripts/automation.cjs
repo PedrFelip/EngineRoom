@@ -187,4 +187,49 @@ async function syncDevelop({ github, context }) {
   await dispatchCI(github, context.repo, current);
 }
 
-module.exports = { validatePullRequest, checkPullRequest, checkReleasePRs, tagCommit, selectDraft, validateAssets, publish, syncDevelop };
+// The Nix package pins the published AppImage, whose hash only exists after the
+// release. main is protected, so the new pin arrives as a PR.
+async function updateNix({ github, context }) {
+  const path = 'nix/release.json';
+  const release = (await github.rest.repos.getLatestRelease({ ...context.repo })).data;
+  if (!TAG.test(release.tag_name)) throw new Error('A última release precisa de uma tag v1.2.3.');
+  const version = release.tag_name.slice(1);
+  const name = `engineroom-rune_${version}_x86_64.AppImage`;
+  const digest = /^sha256:([a-f0-9]{64})$/.exec(release.assets.find(asset => asset.name === name)?.digest || '');
+  if (!digest) throw new Error(`${name} não está na release ou não tem SHA-256.`);
+  const wanted = `${JSON.stringify({ version, sha256: digest[1] }, null, 2)}\n`;
+  const read = async ref => {
+    const { data } = await github.rest.repos.getContent({ ...context.repo, path, ref });
+    return { sha: data.sha, text: Buffer.from(data.content, 'base64').toString('utf8') };
+  };
+  // A historical tag is also named "main", so read the file at the branch's commit.
+  const main = (await github.rest.repos.getBranch({ ...context.repo, branch: 'main' })).data.commit.sha;
+  if ((await read(main)).text === wanted) return;
+
+  const branch = `hotfix/nix-${release.tag_name}`;
+  try {
+    await github.rest.git.getRef({ ...context.repo, ref: `heads/${branch}` });
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    await github.rest.git.createRef({ ...context.repo, ref: `refs/heads/${branch}`, sha: main });
+  }
+  const title = `build(nix): atualiza o pacote para ${release.tag_name}`;
+  const current = await read(branch);
+  if (current.text !== wanted) {
+    await github.rest.repos.createOrUpdateFileContents({
+      ...context.repo, path, branch, sha: current.sha, message: title,
+      content: Buffer.from(wanted).toString('base64'),
+    });
+  }
+  const prs = (await github.rest.pulls.list({
+    ...context.repo, state: 'open', base: 'main', head: `${context.repo.owner}:${branch}`,
+  })).data;
+  const pr = prs[0] || (await github.rest.pulls.create({
+    ...context.repo, head: branch, base: 'main', title,
+    body: `Aponta o pacote Nix para o AppImage publicado em ${release.html_url}. Até o merge, o Nix continua instalando a versão anterior.`,
+  })).data;
+  const { data: open } = await github.rest.pulls.get({ ...context.repo, pull_number: pr.number });
+  await dispatchCI(github, context.repo, open);
+}
+
+module.exports = { validatePullRequest, checkPullRequest, checkReleasePRs, tagCommit, selectDraft, validateAssets, publish, syncDevelop, updateNix };
