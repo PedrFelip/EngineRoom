@@ -13,7 +13,7 @@ use crate::{
     state::{Page, RenderStatus, State},
 };
 use engineroom_backend::db::games::GameSummary;
-use rune::{Color, El, col, el, row};
+use rune::{Color, Curve, Easing, El, col, el, row};
 use rune_kit::{ControlSize, Kit};
 
 const BOARD: f32 = 336.0;
@@ -227,9 +227,7 @@ fn welcome(s: &State, width: f32, k: &Kit, layers: &mut Vec<El>) -> El {
 /// Today's goal as a ring, with the streak beside it.
 fn goal(s: &State, k: &Kit) -> El {
     let Some(o) = &s.puzzles.overview else {
-        return ui::label("Preparando os puzzles…", 13.0, k.c.text_muted)
-            .wrap()
-            .w_full();
+        return ui::note("Preparando os puzzles…", k).min_h(84.0);
     };
     let (solved, goal) = (o.progress.solved_today, o.goal);
     let reached = goal > 0 && solved >= goal;
@@ -324,8 +322,14 @@ fn today(s: &State, k: &Kit) -> El {
     let thumb = puzzle.map(|puzzle| puzzles::daily_board(puzzle, 72.0).key("start-daily-board"));
     ui::card(
         content
-            .child(goal(s, k).key("start-goal"))
-            .child(el().grow(1.0))
+            // Centered in what the panel beside it leaves.
+            .child(
+                col()
+                    .grow(1.0)
+                    .w_full()
+                    .justify_center()
+                    .child(goal(s, k).key("start-goal")),
+            )
             .child(ui::rule(k))
             .child(icon_motion::bind(
                 row().w_full().center_y().gap(14.0).children(thumb).child(
@@ -429,7 +433,8 @@ fn recent_review(s: &State, game: &GameSummary, k: &Kit) -> El {
     let training = lessons
         .as_ref()
         .map_or_else(String::new, |(text, _)| format!(", {text}"));
-    ui::group(
+    let fade = Curve::tween(0.12, Easing::EASE_OUT);
+    let card = ui::group(
         row()
             .w_full()
             .gap(14.0)
@@ -452,19 +457,22 @@ fn recent_review(s: &State, game: &GameSummary, k: &Kit) -> El {
                     })),
             ),
         k,
-    )
-    .padding(14.0)
-    .key(format!("start-recent-{id}"))
-    .focusable(true)
-    .press_on_return()
-    .role("button")
-    .label(format!("Abrir {name}, {}, {day}{training}", game.result))
-    .help(format!(
-        "{name} · precisão {:.1}% e {:.1}%",
-        game.accuracy_white, game.accuracy_black
-    ))
-    .hover_fill(k.c.layer_01)
-    .on_press(move |s: &mut State| s.history_open(id, false))
+    );
+    ui::card_feedback(card)
+        .padding(14.0)
+        .key(format!("start-recent-{id}"))
+        .focusable(true)
+        .press_on_return()
+        .role("button")
+        .label(format!("Abrir {name}, {}, {day}{training}", game.result))
+        .help(format!(
+            "{name} · precisão {:.1}% e {:.1}%",
+            game.accuracy_white, game.accuracy_black
+        ))
+        .hover_fill(k.c.layer_01)
+        .press_fill(k.c.layer_02)
+        .hover_motion(fade, fade)
+        .on_press(move |s: &mut State| s.history_open(id, false))
 }
 
 fn recents(s: &State, stacked: bool, k: &Kit) -> El {
