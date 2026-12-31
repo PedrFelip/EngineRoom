@@ -4,6 +4,7 @@ use super::{board, icons, player, review, ui};
 use crate::{
     features::training::{Outcome, Phase, focus_identity_hint, side_label},
     layout::Layout,
+    shortcuts::{ESC, SKIP, SOLUTION},
     state::{FrameAnalysis, State},
 };
 use engineroom_backend::review::{training::Grade, types::FocusSide};
@@ -98,7 +99,7 @@ fn header_status(s: &State, docked: bool) -> String {
         return position_in_run(s);
     }
     match s.training.phase {
-        Phase::Concealed => "R revela · S pula · Esc sai".into(),
+        Phase::Concealed => format!("{SOLUTION} revela · {SKIP} pula · {ESC} sai"),
         Phase::Evaluating => "Avaliando seu lance…".into(),
         Phase::Feedback => feedback_title(s).into(),
         Phase::Revealed => best_move(s),
@@ -463,7 +464,7 @@ fn details(s: &State, k: &Kit, stacked: bool) -> El {
                     }),
             )
             .child(ui::note(
-                "Clique na peça e depois na casa de destino. R revela, S pula e Esc sai.",
+                format!("Clique na peça e depois na casa de destino. {SOLUTION} revela, {SKIP} pula e {ESC} sai."),
                 k,
             )),
         Phase::Feedback => list
@@ -652,8 +653,8 @@ fn action_button(action: &Action, k: &Kit, stacked: bool) -> El {
     let button = Button::new(if stacked { action.short } else { action.long });
     let button = match action.key {
         "training-next" => button.shortcut(crate::shortcuts::NEXT),
-        "training-reveal" => button.shortcut(crate::shortcuts::SOLUTION),
-        "training-skip" => button.shortcut(crate::shortcuts::SKIP),
+        "training-reveal" => button.shortcut(SOLUTION),
+        "training-skip" => button.shortcut(SKIP),
         _ => button,
     }
     .variant(match action.weight {
