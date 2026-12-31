@@ -17,6 +17,10 @@ pub(crate) fn open(s: &mut State, _: &mut Tx) {
 
 fn run(s: &mut State, action: PaletteAction, tx: &mut Tx) {
     let moves = matches!(action, PaletteAction::NextMistake);
+    if action == PaletteAction::Flip {
+        // As `board::flip`: the two positions never fade over each other.
+        tx.settle();
+    }
     s.run_palette(action);
     if moves {
         crate::reveal_move(s, tx);
@@ -178,7 +182,30 @@ pub fn view(s: &State, k: &Kit, layers: &mut Vec<El>) {
         );
     }
     if entries.is_empty() && !s.palette.loading && error.is_none() {
-        list = list.child(note("palette-empty", "Nenhum resultado.".into()));
+        list = list.child(
+            col()
+                .key("palette-empty")
+                .role("status")
+                .w_full()
+                .items_center()
+                .gap(6.0)
+                .pt(96.0)
+                .px(24.0)
+                .child(icon(&icons::SEARCH, 24.0).color(k.c.text_faint))
+                .child(
+                    ui::label(
+                        format!("Nada encontrado para “{}”", s.palette.text()),
+                        14.0,
+                        k.c.text_base,
+                    )
+                    .truncate(),
+                )
+                .child(ui::label(
+                    "Busque por jogador, tela ou ação, como “tema claro”.",
+                    13.0,
+                    k.c.text_muted,
+                )),
+        );
     }
     let input = TextInput::new(&s.palette.query)
         .label("Buscar")

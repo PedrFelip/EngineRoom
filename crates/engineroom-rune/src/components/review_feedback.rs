@@ -133,24 +133,28 @@ fn read(s: &State, frame: &FrameAnalysis<'_>) -> Verdict {
 pub fn card(s: &State, k: &Kit, frame: &FrameAnalysis<'_>) -> El {
     let verdict = read(s, frame);
     let action = |key: &str, title: &str, variant| {
-        Button::new(title)
-            .variant(variant)
-            .control_size(ControlSize::Large)
-            .build(k)
-            .key(key)
+        ui::action(
+            key,
+            Button::new(title)
+                .variant(variant)
+                .control_size(ControlSize::Large),
+            k,
+        )
     };
     let mut actions = row().key("verdict-actions").gap(8.0).h(32.0).center_y();
     if s.active_variation().is_some() {
         actions = actions.child(
-            ui::escape_button("Voltar à partida")
-                .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Large)
-                .build(k)
-                .key("card-return")
-                .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                    s.return_to_game();
-                    crate::reveal_move(s, tx);
-                }),
+            ui::action(
+                "card-return",
+                ui::escape_button("Voltar à partida")
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Large),
+                k,
+            )
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                s.return_to_game();
+                crate::reveal_move(s, tx);
+            }),
         );
     } else {
         if verdict.better.is_some() {

@@ -4,6 +4,7 @@ mod charts;
 pub mod export_dialog;
 pub mod history;
 pub mod home;
+pub(crate) mod icon_motion;
 pub mod icons;
 pub mod palette;
 pub mod pieces;

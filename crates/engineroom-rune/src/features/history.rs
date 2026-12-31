@@ -296,6 +296,9 @@ impl HistoryState {
                 self.loading = true;
                 self.error = None;
             }
+            Err(error) if self.operation == Some(HistoryOperation::List) => {
+                self.apply_page_error(error, false);
+            }
             Err(error) => self.error = Some(error),
         }
     }
@@ -540,6 +543,33 @@ mod tests {
 
     fn ids(history: &HistoryState) -> Vec<i64> {
         history.items.iter().map(|game| game.id).collect()
+    }
+
+    #[test]
+    fn rejected_listing_releases_loading_and_can_be_retried() {
+        let mut history = HistoryState::default();
+        history.begin(HistoryOperation::List);
+        history.submitted(Ok(()));
+        let first = history.list_id;
+
+        history.filter.replace_text("ana");
+        history.begin(HistoryOperation::List);
+        history.submitted(Err("busy".into()));
+        history.apply_listing(first, Ok(page(&[1])), false);
+        assert!(history.items.is_empty());
+        assert_eq!(history.error.as_deref(), Some("busy"));
+        assert!(!history.loading);
+        assert!(!history.needs_listing());
+
+        let retry = history.operation.clone().unwrap();
+        assert_eq!(retry, HistoryOperation::List);
+        history.begin(retry);
+        history.submitted(Ok(()));
+        assert!(history.loading && history.error.is_none());
+        history.apply_listing(history.list_id, Ok(page(&[2])), false);
+        assert_eq!(ids(&history), [2]);
+        assert_eq!(history.shown, Some(history.query()));
+        assert!(!history.loading && history.operation.is_none());
     }
 
     #[test]

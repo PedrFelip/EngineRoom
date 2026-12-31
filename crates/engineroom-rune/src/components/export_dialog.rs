@@ -2,7 +2,7 @@
 use super::ui;
 use crate::{features::export::PolicyChoice, state::State};
 use rune::{El, col, row};
-use rune_kit::{ControlSize, Dialog, Kit, SegmentedControl, Switch};
+use rune_kit::{Dialog, Kit, SegmentedControl};
 
 /// Annotation policy, optional Luau script, preview and export.
 fn form(s: &State, k: &Kit) -> El {
@@ -25,39 +25,46 @@ fn form(s: &State, k: &Kit) -> El {
             .w_full(),
     );
     if choice.policy == PolicyChoice::Custom {
-        let pick = ui::button("export-pick-script", "Escolher script .luau", k);
+        let pick = ui::button("export-pick-script", "Escolher…", k);
+        let pick = if s.script_loading() {
+            pick.disabled(true)
+        } else {
+            pick.on_press(State::export_pick_script)
+        };
         card = card
-            .child(if s.script_loading() {
-                pick.disabled(true)
-            } else {
-                pick.on_press(State::export_pick_script)
-            })
-            .child(
-                ui::label(
-                    choice.custom.as_ref().map_or_else(
-                        || "Nenhum script carregado.".into(),
-                        |custom| format!("Script: {}", custom.name),
-                    ),
-                    12.0,
-                    k.c.text_muted,
-                )
-                .key("export-script-name"),
-            )
+            .child(ui::setting_list(
+                [
+                    ui::setting(
+                        "Script .luau",
+                        choice.custom.as_ref().map_or_else(
+                            || "Nenhum script carregado.".into(),
+                            |custom| custom.name.clone(),
+                        ),
+                        pick.label("Escolher script .luau"),
+                        k,
+                    )
+                    .key("export-script"),
+                    ui::setting(
+                        "Linhas do motor",
+                        "O script pode ler e anotar as variações do Stockfish.",
+                        ui::switch(
+                            "export-engine-data",
+                            "Permitir linhas do motor no script",
+                            choice.engine_lines,
+                            State::export_toggle_engine_lines,
+                            k,
+                        ),
+                        k,
+                    )
+                    .key("export-engine-lines"),
+                ],
+                k,
+            ))
             .children(choice.script_error.as_deref().map(|error| {
-                ui::label(error, 12.0, k.c.danger.fg)
+                ui::error_callout(error, k)
                     .key("export-script-error")
-                    .role("alert")
-                    .wrap()
                     .w_full()
-            }))
-            .child(
-                Switch::new(choice.engine_lines)
-                    .control_size(ControlSize::Small)
-                    .label("Permitir linhas do motor no script")
-                    .on_toggle(State::export_toggle_engine_lines)
-                    .build(k)
-                    .key("export-engine-data"),
-            );
+            }));
     }
     let busy = s.export_busy();
     let preview = ui::button("export-preview", "Visualizar anotações", k);

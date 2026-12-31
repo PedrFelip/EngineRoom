@@ -380,6 +380,23 @@ pub fn play_scene(count: usize) -> State {
     s
 }
 
+/// A puzzle that ends when White promotes to a queen on e8.
+pub fn promotion_puzzle(s: &mut State) {
+    s.page = crate::state::Page::Puzzles;
+    s.puzzles = crate::puzzles::Training::fixture();
+    s.puzzles.open_adaptive();
+    let puzzle = engineroom_backend::puzzles::Puzzle::parse(
+        "0000P".into(),
+        1200,
+        "promotion endgame".into(),
+        "8/k3P3/8/8/8/8/8/4K3 b - - 0 1",
+        "a7b7 e7e8q",
+    )
+    .expect("valid promotion puzzle");
+    s.puzzles.round = crate::puzzles::Round::new(puzzle, None);
+    s.puzzles.round.motion.clear();
+}
+
 /// Deterministic training scene at `phase`, settled with no running motion.
 pub fn training_scene(phase: crate::features::training::Phase) -> State {
     use crate::features::training::Phase as P;
@@ -597,4 +614,16 @@ pub fn chess_listing(s: &mut State) {
             before: None,
         }),
     });
+}
+
+/// Turns the finished fixture into a first analysis with `done` positions read.
+pub(crate) fn analysing(state: &mut State, done: usize) {
+    let data = state.data_mut();
+    let result = data.result().clone().expect("fixture result");
+    let total = result.positions.len();
+    data.set_result(None);
+    data.real_progress = Some((done, total));
+    for (index, position) in result.positions.iter().take(done).enumerate() {
+        data.partial.record(index, total, position.win_pct as f32);
+    }
 }

@@ -14,7 +14,7 @@ use crate::{
 };
 use engineroom_backend::imports::RemoteGame;
 use rune::{Color, El, ScrollSpec, col, row};
-use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Select, TextInput};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Select};
 
 /// Names of [`SPEED_CLASSES`].
 const SPEEDS: [&str; 5] = ["Todos os ritmos", "Bullet", "Blitz", "Rápida", "Diária"];
@@ -190,7 +190,10 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
     let button = ui::primary_button("start-review", "Analisar partida", k);
     let action = match (&*input, selected) {
         (_, Some(index)) => button.on_press(move |s: &mut State| s.analyze_chesscom(index)),
-        (StudyInput::Game(_) | StudyInput::Invalid(_), None) => {
+        (StudyInput::Game(_), None) => button.on_press(State::confirm_study),
+        // The first press says what is wrong; until the text changes, another
+        // one would only repeat it.
+        (StudyInput::Invalid(_), None) if s.import.error.is_none() => {
             button.on_press(State::confirm_study)
         }
         _ => button.disabled(true).opacity(0.45),
@@ -279,30 +282,34 @@ fn results_head(s: &State, k: &Kit) -> El {
             .help("Busca as partidas mais novas. Exige internet.")
             .on_press(State::refresh_chesscom)
     });
-    let forget = ui::icon_feedback(
-        IconButton::new(&icons::CLOSE)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Large)
-            .label("Esquecer usuário")
-            .help("Esquecer usuário e apagar esta lista")
-            .build(k),
-        k,
-    )
-    .key("chess-forget")
-    .on_press(State::forget_chesscom);
+    // A first search has nothing to forget yet: its only way out is to cancel.
+    let searching = chess.loading && chess.games.is_empty();
+    let forget = (!searching).then(|| {
+        ui::icon_feedback(
+            IconButton::new(&icons::CLOSE)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Large)
+                .label("Esquecer usuário")
+                .help("Esquecer usuário e apagar esta lista")
+                .build(k),
+            k,
+        )
+        .key("chess-forget")
+        .on_press(State::forget_chesscom)
+    });
     row()
         .w_full()
         .center_y()
         .gap(4.0)
         .child(lines)
         .children(refresh)
-        .child(forget)
+        .children(forget)
 }
 
 /// The games of the searched username, in a panel with `width` for them.
 fn results(s: &State, width: f32, k: &Kit, layers: &mut Vec<El>) -> El {
     let chess = &s.import.chess;
-    let note = |text: &str| ui::label(text, 13.0, k.c.text_muted).wrap().w_full();
+    let note = |text: &str| ui::note(text, k);
     let mut content = col()
         .w_full()
         .gap(12.0)
@@ -340,11 +347,18 @@ fn results(s: &State, width: f32, k: &Kit, layers: &mut Vec<El>) -> El {
                 .key("chess-warning"),
         );
     } else if chess.loading && chess.games.is_empty() {
-        content = content.child(
-            note("Buscando partidas no Chess.com…")
+        content = content
+            .child(
+                ui::analysis_label(
+                    "Buscando partidas no Chess.com…",
+                    rune::TextStyle::new(13.0, 400.0),
+                    s,
+                    k,
+                )
                 .role("status")
                 .key("chess-loading"),
-        );
+            )
+            .child(ui::loading_rows(5, ui::ROW_HEIGHT, k));
     } else if chess.games.is_empty() {
         content = content.child(if chess.cursor.is_some() {
             note("Nenhuma partida disponível neste período. Busque nos meses anteriores.")
@@ -379,6 +393,8 @@ fn results(s: &State, width: f32, k: &Kit, layers: &mut Vec<El>) -> El {
                     .key("chess-results")
                     .role("radiogroup")
                     .label("Partidas encontradas")
+                    // Filtered many times in a row: the rows land at once.
+                    .instant_changes()
                     .children(games.iter().map(|(index, game)| found(s, *index, game, k)))
             });
     }
@@ -477,15 +493,15 @@ fn filters(s: &State, width: f32, k: &Kit, layers: &mut Vec<El>) -> El {
         })
         .build(k, layers);
     let name = col().key("chess-filter-name").child(
-        TextInput::new(&chess.filter)
-            .label("Filtrar partidas por jogador")
-            .placeholder("Filtrar por jogador")
-            .height(32.0)
-            .width(None)
-            .on_edit(|s: &mut State| &mut s.import.chess.filter)
-            .on_change(|s: &mut State, _| s.import.chess.sync_selection())
-            .build(&ui::field_kit(k))
-            .key("chess-filter"),
+        ui::search_field(
+            &chess.filter,
+            "Filtrar partidas por jogador",
+            "Filtrar por jogador",
+            |s: &mut State| &mut s.import.chess.filter,
+            |s| s.import.chess.sync_selection(),
+        )
+        .build(&ui::field_kit(k))
+        .key("chess-filter"),
     );
     row()
         .key("chess-filters")
@@ -613,7 +629,12 @@ fn found(s: &State, index: usize, game: &RemoteGame, k: &Kit) -> El {
     .checked(selected)
     .label(format!("{title} · {detail}"))
     .help(format!("{title} · {detail}. Clique duplo analisa."))
-    .hover_fill(k.c.layer_01)
+    .hover_fill(if selected {
+        k.c.bg_accent.alpha(0.26)
+    } else {
+        k.c.layer_01
+    })
+    .press_fill(k.c.bg_accent.alpha(0.14))
     .on_press(move |s: &mut State| s.press_chesscom(index))
 }
 
@@ -632,12 +653,14 @@ pub fn configure(s: &State, k: &Kit, layout: Layout) -> El {
     let width = (layout.width - padding * 2.0).min((ui::PANEL_WIDTH - ui::PANEL_GAP) / 2.0);
     // The row naming the page's game sits over the board.
     let room = layout.height - engineroom_ui::BAR_HEIGHT - padding * 2.0 - 48.0;
-    let back = ui::escape_button("Trocar partida")
-        .variant(rune_kit::ButtonVariant::Ghost)
-        .control_size(ControlSize::Large)
-        .build(k)
-        .key("import-back")
-        .on_press(|s: &mut State| s.navigate(Page::Home));
+    let back = ui::action(
+        "import-back",
+        ui::escape_button("Trocar partida")
+            .variant(rune_kit::ButtonVariant::Ghost)
+            .control_size(ControlSize::Large),
+        k,
+    )
+    .on_press(|s: &mut State| s.navigate(Page::Home));
     let action = ui::primary_button("start-review", "Analisar partida", k)
         .on_press(|s: &mut State| s.start_review());
     let panel = game_panel(
@@ -676,5 +699,31 @@ mod tests {
         assert_eq!(ago(7300), "há 2 horas");
         assert_eq!(ago(86_400), "há 1 dia");
         assert_eq!(ago(864_000), "há 10 dias");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn switching_games_shows_one_complete_preview_immediately() {
+    let mut rt = crate::tests::runtime();
+    crate::fixtures::chess_listing(&mut rt.state);
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    for index in [2, 0, 1] {
+        let (x, y) = rt.find(&format!("chess-game-{index}")).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.import.chess.selected, Some(index));
+        let mut count = 0;
+        for square in 0..64 {
+            if let Some((_, opacity)) = rt.presented(&format!("preview-body-{square}")) {
+                assert_eq!(opacity, 1.0, "game {index}, square {square}");
+                count += 1;
+            }
+        }
+        assert!(count > 0);
     }
 }

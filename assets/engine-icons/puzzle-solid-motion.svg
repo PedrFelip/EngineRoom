@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g>
+  <animateTransform attributeName="transform" type="translate" values="0 0;-.4 .2;-1 .7;-1 .8;-.6 .5;0 0;0 0" dur="0.4s" repeatCount="1" fill="freeze"/>
+  <g>
+  <animateTransform attributeName="transform" type="rotate" values="0 12 12;-3 12 12;-15 12 12;-17 12 12;-11 12 12;3 12 12;0 12 12" dur="0.4s" repeatCount="1" fill="freeze"/>
+  <g fill="currentColor" fill-rule="evenodd"><g transform="translate(1 1) scale(.92)"><path d="M3.8 7.4Q3.8 5.2 6 5.2H9.2V4.4A2.8 2.8 0 0 1 14.8 4.4V5.2H17.2Q19.4 5.2 19.4 7.4V10H20A2.8 2.8 0 0 1 20 15.6H19.4V18.8Q19.4 21 17.2 21H13.6V20.2A2.6 2.6 0 0 0 8.4 20.2V21H6Q3.8 21 3.8 18.8V15.6H4.5A2.6 2.6 0 0 0 4.5 10.4H3.8Z"/></g></g>
+</g>
+</g>
+<g fill="currentColor" opacity="0">
+  <animate attributeName="opacity" values="0;0;0;0;.3;1;0" dur="0.4s" repeatCount="1" fill="freeze"/>
+  <circle cx="12" cy="20.5" r="2.1"/>
+</g>
+</svg>

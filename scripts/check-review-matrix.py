@@ -53,7 +53,7 @@ def scene_errors(tree, scene, panel_open):
                     errors.append("Variation is not between its origin and the next mainline move")
             else:
                 errors.append("Variation origin or adjacent move is missing")
-        if scene == "preview" and "Nenhuma análise concluída nesta sessão." not in texts:
+        if scene == "preview" and "Análise pausada" not in texts:
             errors.append("Scene preview: missing preview explanation")
     return errors
 

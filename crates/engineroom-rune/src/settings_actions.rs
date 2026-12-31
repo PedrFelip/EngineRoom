@@ -50,15 +50,14 @@ impl State {
     }
     pub fn open_settings(&mut self) {
         if self.page != Page::Settings {
-            self.previous_page = self.page;
             self.navigate(Page::Settings);
+        }
+        if self.section == super::SettingsSection::Storage && !self.storage.loading {
+            self.refresh_storage();
         }
     }
     pub(crate) fn show_settings(&mut self, section: super::SettingsSection) {
         self.section = section;
-        if section == super::SettingsSection::Storage {
-            self.refresh_storage();
-        }
         self.open_settings();
     }
     pub fn refresh_storage(&mut self) {
@@ -115,5 +114,19 @@ impl State {
             self.engine_probe =
                 crate::engine_probe::Status::Error("Serviço de motor indisponível.".into());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reopening_storage_requests_statistics() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = State::fixture();
+        s.bridge = Some(crate::bridge::Bridge::with_data_dir(dir.path().into()));
+        s.section = crate::state::SettingsSection::Storage;
+        s.open_settings();
+        assert!(s.storage.loading);
     }
 }
