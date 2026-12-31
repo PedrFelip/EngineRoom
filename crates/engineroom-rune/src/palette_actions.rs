@@ -28,6 +28,7 @@ impl State {
         if self.palette.open || !self.can_open_palette() {
             return;
         }
+        self.review.select_open = false;
         self.palette.show();
         self.refresh_recent();
     }
@@ -371,6 +372,17 @@ mod tests {
         state.run_palette(Action::Flip);
         assert_ne!(state.flipped(), flipped);
         assert!(!state.palette.open);
+    }
+
+    #[test]
+    fn opening_search_dismisses_the_settings_selector() {
+        let mut s = State::fixture();
+        s.show_settings(SettingsSection::Analysis);
+        s.review.select_open = true;
+        s.open_palette();
+        assert!(s.palette.open && !s.review.select_open);
+        s.palette.close();
+        assert_eq!(s.page, Page::Settings);
     }
 
     #[test]
