@@ -1,6 +1,6 @@
 //! Typed navigation and view state. No engine or database work runs in UI handlers.
 use crate::{
-    features::board::{BoardIntent, BoardView, Persisted},
+    features::board::{BoardDrag, BoardIntent, BoardView, Persisted},
     game::Game,
     review_data,
     session_style::SessionPresentation,
@@ -200,6 +200,8 @@ pub struct State {
     pub workspace: Workspace,
     /// Matches against Stockfish and the new-match setup.
     pub play: crate::play::Play,
+    /// Piece held by the pointer over the visible board.
+    pub(crate) board_drag: Option<crate::features::board::BoardDrag>,
     /// Sidebar organization shared by reviews and matches.
     pub sessions: crate::features::sessions::SessionSidebar,
     /// Review page view state that is not owned by any one review.
@@ -239,6 +241,7 @@ impl Default for State {
             startup: crate::startup::Startup::default(),
             workspace: Workspace::default(),
             play: crate::play::Play::default(),
+            board_drag: None,
             sessions: Default::default(),
             review: Default::default(),
             import: Default::default(),
