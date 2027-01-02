@@ -1,5 +1,8 @@
 //! Native Rune desktop shell with a resizable sidebar.
-use super::{icons, ui};
+use super::{
+    icon_motion::{self, Spot},
+    icons, ui,
+};
 use crate::{
     session_style::{
         self, DragItem, FolderState, InsertSide, SessionColor, SessionDrag, SessionDropTarget,
@@ -90,10 +93,109 @@ fn session_menu(key: SessionKey, trigger: El, s: &State, k: &Kit, layers: &mut V
             MenuItem::new("Fechar sessão")
                 .icon(&icons::CLOSE)
                 .danger(true)
-                .on_select(move |s: &mut State| s.close_session(key)),
+                .on_select_tx(move |s: &mut State, tx: &mut rune::Tx| close_session(s, key, tx)),
         )
         .on_close(|s: &mut State| s.close_session_menu());
     menu.build(k, layers)
+}
+
+/// Closes a session, asking first while a match or an analysis is unfinished.
+fn close_session(s: &mut State, key: SessionKey, tx: &mut rune::Tx) {
+    if s.session_unfinished(key) {
+        s.sessions.menu = None;
+        s.sessions.closing = Some(key);
+    } else {
+        finish_close(s, key, tx);
+    }
+}
+
+/// Closes a session and, for the keyboard, moves on to the row beside it.
+fn finish_close(s: &mut State, key: SessionKey, tx: &mut rune::Tx) {
+    let rows: Vec<SessionKey> = s
+        .session_groups()
+        .into_iter()
+        .filter(|group| {
+            group.folder.is_none_or(|folder| {
+                !s.preferences
+                    .sessions
+                    .collapsed_folders
+                    .contains(&folder.id)
+            })
+        })
+        .flat_map(|group| group.entries)
+        .collect();
+    let at = rows.iter().position(|row| *row == key);
+    let beside = at.and_then(|at| rows.get(at + 1).or_else(|| rows.get(at.checked_sub(1)?)));
+    let beside = beside.map_or_else(|| "start-nav".into(), |row| row_key(*row));
+    s.close_session(key);
+    if tx.focus_visible() {
+        tx.focus(beside, true);
+    }
+}
+
+fn row_key(session: SessionKey) -> String {
+    match session {
+        SessionKey::Review(key) => format!("session-{key}"),
+        SessionKey::Play(key) => format!("play-session-{key}"),
+    }
+}
+
+/// Asks before an unfinished session closes. It opens on the answer that
+/// keeps the session, so neither Enter nor Escape can lose it by accident.
+fn close_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
+    let Some(session) = s.sessions.closing else {
+        return;
+    };
+    let (title, description) = match session {
+        SessionKey::Play(_) => (
+            "Fechar a partida?",
+            "A partida ainda não terminou. Depois de fechada, não dá para retomá-la.",
+        ),
+        SessionKey::Review(_) => (
+            "Fechar a revisão?",
+            "A análise ainda não terminou. Fechar interrompe a análise e tira a revisão da lista.",
+        ),
+    };
+    let answers = row()
+        .flex_wrap()
+        .justify_end()
+        .w_full()
+        .gap(8.0)
+        .child(
+            ui::action(
+                "close-session-cancel",
+                ui::escape_button("Manter aberta").control_size(ControlSize::ExtraLarge),
+                k,
+            )
+            .autofocus()
+            .press_on_return()
+            .on_press(|s: &mut State| s.sessions.closing = None),
+        )
+        .child(
+            ui::danger_button("close-session-confirm", "Fechar sessão", k)
+                .press_on_return()
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| finish_close(s, session, tx)),
+        );
+    Dialog::new("close-session-dialog", title)
+        .description(description)
+        .open(true)
+        .width(420.0)
+        .fit()
+        .body_padded(true)
+        .close_label("Fechar")
+        .on_close(|s: &mut State| s.sessions.closing = None)
+        .child(answers)
+        .build(k, layers);
+}
+
+/// Collapses or expands the sidebar. Focus inside it would leave with its
+/// control, so it goes to the button that undoes the change.
+pub(crate) fn toggle_sidebar(s: &mut State, tx: &mut rune::Tx) {
+    let inside = tx.focus_within("sidebar-pane") || tx.focus_within("sidebar-rail");
+    s.toggle_sidebar();
+    if inside {
+        tx.focus("sidebar-toggle", tx.focus_visible());
+    }
 }
 
 fn drag_session(s: &mut State, item: DragItem, drag: &mut Drag, tx: &mut rune::Tx) {
@@ -159,8 +261,8 @@ fn reorder_indicator(s: &State, item: &DragItem, k: &Kit) -> Option<El> {
     )
 }
 
-/// One open session on one line: its short name, then its short status, which
-/// gives way to a close button under the pointer or keyboard focus.
+/// Reserve the full title line for the session. A stable second line keeps
+/// progress updates from moving the truncation point or the close action.
 fn session_row(
     s: &State,
     session: SessionKey,
@@ -218,11 +320,6 @@ fn session_row(
         .as_ref()
         .is_some_and(|drag| drag.item == drag_item);
     let accessible = format!("{title}, {status}, Pasta: {folder_name}");
-    let status = if analysing {
-        ui::analysis_label(&status, k.ty.small, s, k)
-    } else {
-        ui::label(status, 12.0, k.c.text_muted)
-    };
     let close = ui::icon_feedback(
         IconButton::new(&icons::CLOSE)
             .variant(IconButtonVariant::GhostMuted)
@@ -234,32 +331,24 @@ fn session_row(
     )
     .group_opacity(0.0, 1.0)
     .key(close_key)
-    .on_press(move |s: &mut State| s.close_session(session));
+    .on_press(move |s: &mut State, tx: &mut rune::Tx| close_session(s, session, tx));
     let trailing = row()
         .key("session-end")
         .role("group")
         .label("Ações da sessão")
         .focus_group()
-        .min_w(24.0)
-        .h(24.0)
-        .center_y()
-        .justify_end()
-        .child(
-            status
-                .key("session-status")
-                .group_opacity(1.0, 0.0)
-                .a11y_hidden()
-                .inert(),
-        )
-        .child(
-            row()
-                .key("session-close")
-                .pin(None, Some(0.0), Some(0.0), None)
-                .child(close),
-        );
+        .size(24., 24.)
+        .center()
+        .child(close);
     let row = SidebarRow::new(name)
         .selected(current)
-        .height(ROW)
+        .subtitle(status)
+        .subtitle_color(if analysing {
+            k.c.success.fg
+        } else {
+            k.c.text_muted
+        })
+        .height(46.)
         .on_select(move |s: &mut State, _| s.activate_session(session))
         .trailing(trailing)
         .build(k)
@@ -326,15 +415,45 @@ fn list_menu(list: El, s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     .build(k, layers)
 }
 
+fn visible_session(s: &State) -> Option<SessionKey> {
+    match s.page {
+        Page::Play => s.play.active.map(SessionKey::Play),
+        Page::Review => s.workspace.active.map(SessionKey::Review),
+        _ => None,
+    }
+}
+
+// Reveal once per activation, never on progress updates or manual scrolling.
+pub(crate) fn reveal_session(s: &mut State, tx: &mut rune::Tx) {
+    let current = visible_session(s).filter(|_| s.sidebar.is_open());
+    if current == s.sessions.revealed {
+        return;
+    }
+    s.sessions.revealed = current;
+    if let Some(session) = current {
+        let key = match s.session_folder(session) {
+            Some(folder)
+                if s.preferences
+                    .sessions
+                    .collapsed_folders
+                    .contains(&folder.id) =>
+            {
+                format!("folder-toggle-{}", folder.id)
+            }
+            _ => row_key(session),
+        };
+        tx.scroll_into_view(key);
+    }
+}
+
 fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
     let mark = mark(s.startup.wake.as_ref());
-    let nav = |page: Page, key: &str, title: &str, icon: &'static rune::Icon| {
-        SidebarRow::new(title)
-            .icon(icon)
-            .selected(
-                (s.page == page && (page != Page::Play || s.play.game().is_none()))
-                    || (page == Page::Home && s.page == Page::Configure),
-            )
+    let nav = |page: Page, key: &str, title: &str, spot: Spot| {
+        let selected = (s.page == page && (page != Page::Play || s.play.game().is_none()))
+            || (page == Page::Home && s.page == Page::Configure);
+        let r = SidebarRow::new(title)
+            .avatar(icon_motion::nav(s, spot, selected, k.text_size(16.0), k))
+            .selected(selected)
             .height(ROW)
             .on_select(move |s: &mut State, _| {
                 if page == Page::Play {
@@ -344,12 +463,23 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 }
             })
             .build(k)
-            .key(key)
+            .key(key);
+        icon_motion::feedback(s, r, spot)
     };
     let groups = s.session_groups();
-    let mut shell = Sidebar::new()
-        .label("Navegação principal")
-        .row_gap(2.0)
+    // Arrows and letters only move focus through these lists. The kit's own
+    // list also opens what it passes, which would change the page.
+    let list = |key: &str, label: &str| {
+        col()
+            .key(key)
+            .role("list")
+            .label(label)
+            .focus_group()
+            .w_full()
+            .gap(2.0)
+    };
+    let shell = Sidebar::new()
+        .header_gap(8.0)
         .header_padding(8.0, 8.0)
         .header(
             row()
@@ -380,7 +510,8 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                         ),
                 )
                 .child(toggle(true, k)),
-        )
+        );
+    let destinations = list("sidebar-nav", "Navegação principal")
         .child(
             SidebarRow::new("Buscar")
                 .icon(&icons::SEARCH)
@@ -388,23 +519,30 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 .on_select(super::palette::open)
                 .trailing(
                     ui::label(SEARCH_KEYS, 12.0, k.c.text_muted)
+                        .px(5.)
+                        .py(2.)
+                        .radius(4.)
+                        .border(1., k.c.border_base)
                         .a11y_hidden()
                         .inert(),
                 )
                 .build(k)
-                .key("search-nav"),
+                .key("search-nav")
+                .radius(8.)
+                .border(1., k.c.border_muted),
         )
-        .child(nav(Page::Start, "start-nav", "Início", &icons::HOME))
-        .child(nav(Page::Play, "play-nav", "Jogar", &icons::GAME))
-        .child(nav(Page::Home, "home-nav", "Revisar", &icons::REVIEW))
-        .child(nav(Page::Puzzles, "puzzles-nav", "Puzzles", &icons::STAR))
+        .child(el().h(4.).a11y_hidden())
+        .child(nav(Page::Start, "start-nav", "Início", Spot::Home))
+        .child(nav(Page::Play, "play-nav", "Jogar", Spot::Play))
+        .child(nav(Page::Home, "home-nav", "Revisar", Spot::Review))
+        .child(nav(Page::Puzzles, "puzzles-nav", "Puzzles", Spot::Puzzle))
         .child(nav(
             Page::History,
             "history-nav",
             "Histórico",
-            &icons::HISTORY,
+            Spot::History,
         ));
-    shell = shell.child(el().key("sidebar-gap").h(8.0).a11y_hidden());
+    let mut sessions = list("sidebar-list", "Sessões").px(8.).pb(8.);
     let names = s.session_names();
     let mut loose = Vec::new();
     for group in groups {
@@ -462,8 +600,16 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 .child(
                     ui::label(group.entries.len().to_string(), 11.0, k.c.text_faint).a11y_hidden(),
                 );
+            let active_folder =
+                collapsed && visible_session(s).is_some_and(|id| group.entries.contains(&id));
             let header = k
                 .interactive(header)
+                .a11y_selected(active_folder)
+                .fill(if active_folder {
+                    k.c.layer_02
+                } else {
+                    Color::TRANSPARENT
+                })
                 .key(format!("folder-toggle-{}", folder.id))
                 .label(&folder.name)
                 .description(format!("{} sessões", group.entries.len()))
@@ -562,7 +708,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
                 ));
                 section = section.child(contents);
             }
-            shell = shell.child(section.children(reorder_indicator(s, &drag_item, k)));
+            sessions = sessions.child(section.children(reorder_indicator(s, &drag_item, k)));
         } else if let Some(state) = group.state {
             loose.push(
                 col()
@@ -592,7 +738,7 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
             .drag
             .as_ref()
             .is_some_and(|drag| drag.target == Some(SessionDropTarget::Unfiled));
-        shell = shell.child(
+        sessions = sessions.child(
             col()
                 .key("session-unfiled")
                 .role("group")
@@ -638,7 +784,13 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
         );
     }
     let mut settings = SidebarRow::new("Configurações")
-        .icon(&icons::GEAR)
+        .avatar(icon_motion::nav(
+            s,
+            Spot::Settings,
+            s.page == Page::Settings,
+            k.text_size(16.0),
+            k,
+        ))
         .selected(s.page == Page::Settings)
         .height(ROW)
         .on_select(open_settings_from_sidebar);
@@ -653,7 +805,24 @@ fn sidebar(s: &State, k: &Kit, layers: &mut Vec<El>) -> El {
         );
     }
     let list = shell
-        .footer(settings.build(k).key("settings-nav"))
+        .header(destinations)
+        .header(col().px(8.).child(ui::rule(k)).a11y_hidden())
+        // Only the sessions scroll: the destinations stay in reach.
+        .body(
+            col()
+                .key("sidebar-scroll")
+                .scroll(rune::ScrollSpec {
+                    stick_bottom: false,
+                })
+                // No deeper than a row's padding, so a revealed row reads whole.
+                .scroll_edge_fade(6.0)
+                .child(sessions),
+        )
+        .footer(icon_motion::feedback(
+            s,
+            settings.build(k).key("settings-nav"),
+            Spot::Settings,
+        ))
         .build(k)
         .on_secondary_press(|s: &mut State, press, _| s.open_list_menu(press));
     list_menu(list, s, k, layers).w_full().h_full()
@@ -685,6 +854,21 @@ fn rail_button(
         k,
     )
     .checked(selected)
+}
+
+fn rail_nav(s: &State, spot: Spot, label: &str, selected: bool, k: &Kit) -> El {
+    let button = IconButton::from_el(icon_motion::nav(s, spot, selected, k.text_size(18.0), k))
+        .variant(if selected {
+            IconButtonVariant::Neutral
+        } else {
+            IconButtonVariant::GhostMuted
+        })
+        .control_size(ControlSize::ExtraLarge)
+        .label(label)
+        .help(label)
+        .build(k)
+        .checked(selected);
+    icon_motion::feedback(s, button, spot)
 }
 
 /// Short centered rule separating rail groups (chrome, navigation, sessions, settings).
@@ -723,7 +907,7 @@ fn toggle(open: bool, k: &Kit) -> El {
     )
     .fill(Color::TRANSPARENT)
     .key("sidebar-toggle")
-    .on_press(|s: &mut State| s.sidebar.toggle())
+    .on_press(toggle_sidebar)
 }
 pub fn view(
     s: &State,
@@ -770,6 +954,7 @@ pub fn view(
         );
     }
     folder_dialog(s, k, layers);
+    close_dialog(s, k, layers);
     let open = s.sidebar.is_open();
     let mut shell = row().key("shell").w_full().h_full().fill(k.c.bg_deep);
     if open {
@@ -802,6 +987,13 @@ pub fn view(
             .on_double_press(|s: &mut State| s.sidebar.reset_width())
             .on_step(|s: &mut State, steps, _| {
                 s.sidebar.set_width(s.sidebar.width() + steps as f32 * 8.0)
+            })
+            .on_step_limit(|s: &mut State, end, _| {
+                s.sidebar.set_width(if end {
+                    s.sidebar.max_width()
+                } else {
+                    s.sidebar.min_width()
+                })
             });
         shell = shell.child(
             row()
@@ -825,11 +1017,11 @@ pub fn view(
     } else {
         // The compact rail carries commands only: open reviews and games live in
         // the expanded sidebar, never as rail buttons.
-        let settings = rail_button(
-            &icons::GEAR,
+        let settings = rail_nav(
+            s,
+            Spot::Settings,
             "Configurações",
             s.page == Page::Settings,
-            ControlSize::ExtraLarge,
             k,
         )
         .key("rail-settings")
@@ -872,59 +1064,41 @@ pub fn view(
                         .on_press(super::palette::open),
                 )
                 .child(
-                    rail_button(
-                        &icons::HOME,
-                        "Início",
-                        s.page == Page::Start,
-                        ControlSize::ExtraLarge,
-                        k,
-                    )
-                    .key("rail-start")
-                    .on_press(|s: &mut State| s.navigate(Page::Start)),
+                    rail_nav(s, Spot::Home, "Início", s.page == Page::Start, k)
+                        .key("rail-start")
+                        .on_press(|s: &mut State| s.navigate(Page::Start)),
                 )
                 .child(
-                    rail_button(
-                        &icons::GAME,
+                    rail_nav(
+                        s,
+                        Spot::Play,
                         "Jogar contra Stockfish",
                         s.page == Page::Play,
-                        ControlSize::ExtraLarge,
                         k,
                     )
                     .key("rail-play")
                     .on_press(|s: &mut State| s.open_play_setup()),
                 )
                 .child(
-                    rail_button(
-                        &icons::REVIEW,
+                    rail_nav(
+                        s,
+                        Spot::Review,
                         "Revisar",
                         matches!(s.page, Page::Home | Page::Configure),
-                        ControlSize::ExtraLarge,
                         k,
                     )
                     .key("rail-home")
                     .on_press(|s: &mut State| s.navigate(Page::Home)),
                 )
                 .child(
-                    rail_button(
-                        &icons::STAR,
-                        "Puzzles",
-                        s.page == Page::Puzzles,
-                        ControlSize::ExtraLarge,
-                        k,
-                    )
-                    .key("rail-puzzles")
-                    .on_press(|s: &mut State| s.navigate(Page::Puzzles)),
+                    rail_nav(s, Spot::Puzzle, "Puzzles", s.page == Page::Puzzles, k)
+                        .key("rail-puzzles")
+                        .on_press(|s: &mut State| s.navigate(Page::Puzzles)),
                 )
                 .child(
-                    rail_button(
-                        &icons::HISTORY,
-                        "Histórico",
-                        s.page == Page::History,
-                        ControlSize::ExtraLarge,
-                        k,
-                    )
-                    .key("rail-history")
-                    .on_press(|s: &mut State| s.navigate(Page::History)),
+                    rail_nav(s, Spot::History, "Histórico", s.page == Page::History, k)
+                        .key("rail-history")
+                        .on_press(|s: &mut State| s.navigate(Page::History)),
                 )
                 .child(el().grow(1.0).min_h(0.0))
                 .child(rail_divider(k))
@@ -972,7 +1146,9 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
         return;
     };
     let trimmed = s.sessions.folder_name.text.trim();
-    let valid = !trimmed.is_empty() && trimmed.chars().count() <= 80;
+    let length = trimmed.chars().count();
+    let long = length > 80;
+    let valid = !trimmed.is_empty() && !long;
     let mut content = col()
         .gap(16.0)
         .padding(20.0)
@@ -982,10 +1158,22 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
                 .label("Nome da pasta")
                 .placeholder("Ex.: Aberturas")
                 .width(None)
+                .invalid(long)
+                .autofocus()
                 .on_edit(|s: &mut State| &mut s.sessions.folder_name)
+                .on_submit(|s: &mut State, _: &mut rune::Tx| s.save_folder())
                 .build(&ui::field_kit(k))
                 .key("folder-name"),
-        );
+        )
+        .children(long.then(|| {
+            ui::label(
+                format!("Use até 80 caracteres. O nome tem {length}."),
+                12.0,
+                k.c.danger.fg,
+            )
+            .key("folder-name-limit")
+            .role("alert")
+        }));
     let mut colors = row()
         .gap(8.0)
         .role("radiogroup")
@@ -1047,20 +1235,21 @@ fn folder_dialog(s: &State, k: &Kit, layers: &mut Vec<El>) {
             .w_full()
             .gap(8.0)
             .child(el().grow(1.0))
-            .child(
+            .child(ui::action(
+                "cancel-folder",
                 ui::escape_button("Cancelar")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut State| s.sessions.folder_editor = None)
-                    .build(k),
-            )
-            .child(
+                    .on_press(|s: &mut State| s.sessions.folder_editor = None),
+                k,
+            ))
+            .child(ui::action(
+                "save-folder",
                 Button::new("Salvar")
                     .variant(ButtonVariant::Submit)
                     .disabled(!valid)
-                    .on_press(|s: &mut State| s.save_folder())
-                    .build(k)
-                    .key("save-folder"),
-            ),
+                    .on_press(|s: &mut State| s.save_folder()),
+                k,
+            )),
     );
     Dialog::new(
         "folder-editor",
@@ -1218,6 +1407,36 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_reveals_the_active_game_after_reopening() {
+        let mut rt = crate::tests::runtime();
+        rt.set_viewport((720., 560.), 1.);
+        rt.state = crate::fixtures::play_scene(15);
+        let active = rt.state.play.active.unwrap();
+        let target = format!("play-session-{active}");
+        for open in [true, false, true] {
+            rt.state.sidebar.set_open(open);
+            rt.invalidate();
+            settle(&mut rt);
+            if open {
+                let rect = rt.presented(&target).expect("active game").0;
+                assert!(rect[1] >= 48. && rect[1] + rect[3] <= 512., "{rect:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn settings_keyboard_changes_sections_and_returns_to_trigger() {
+        let mut rt = crate::tests::runtime();
+        tap(&mut rt, "settings-nav");
+        tap(&mut rt, "settings-tabs/segment0");
+        key(&mut rt, Key::Down, false);
+        assert_eq!(focused(&rt).as_deref(), Some("settings-tabs/segment1"));
+        assert!(rt.presented("settings-analysis").is_some());
+        key(&mut rt, Key::Escape, false);
+        assert_eq!(focused(&rt).as_deref(), Some("settings-nav"));
+    }
+
+    #[test]
     fn collapsed_rail_navigates_without_sessions() {
         let mut rt = rune::App::new(crate::spec()).headless_runtime(
             (720.0, 560.0),
@@ -1234,6 +1453,7 @@ mod tests {
         assert_eq!(rt.state.page, Page::History);
         tap(&mut rt, "rail-settings");
         assert_eq!(rt.state.page, Page::Settings);
+        tap(&mut rt, "settings-close");
         tap(&mut rt, "rail-home");
         assert_eq!(rt.state.page, Page::Home);
         assert!(
@@ -1334,16 +1554,16 @@ mod tests {
             }
         }
         assert!(in_sidebar, "the sidebar list is reachable with Tab");
-        // The list uses focus-follows: arrows step through rows inside it.
+        // The sessions are the next list.
         let mut focused_row = false;
         for _ in 0..8 {
-            key(&mut rt, Key::Down, false);
+            key(&mut rt, Key::Tab, false);
             if focused(&rt).as_deref() == Some("session-1") {
                 focused_row = true;
                 break;
             }
         }
-        assert!(focused_row, "the session row is reachable with arrow keys");
+        assert!(focused_row, "the session row is reachable with Tab");
 
         key(&mut rt, Key::Function(10), true);
         assert_eq!(
@@ -1797,6 +2017,9 @@ mod tests {
             .expect("close menu item");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert_eq!(rt.state.sessions.closing, Some(SessionKey::Play(key)));
+        tap(&mut rt, "close-session-confirm");
         settle(&mut rt);
         assert!(rt.state.play.sessions.iter().all(|entry| entry.key != key));
         assert!(rt.find(&row).is_none());

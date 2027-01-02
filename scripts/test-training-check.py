@@ -98,7 +98,7 @@ def tree(phase, wide=True):
                 control("training-controls"),
                 control("training-open-0"),
                 element("summary-title", [100, 320, 320, 20], text="Resultado do treino"),
-                element("summary-white", [100, 340, 320, 20], text="Brancas: 1 resolvidos"),
+                element("summary-white", [100, 340, 320, 20], text="Brancas: 1 resolvido"),
                 element("summary-solved", [100, 360, 320, 20], text="Resolvidos"),
             ],
             "accessibility": {"children": [ax_node("training-exit"), ax_node("training-open-0")]},
@@ -127,6 +127,7 @@ def tree(phase, wide=True):
     base = phase.split("-")[0]
     phase_text = checker.PHASE_TEXT[base]
     text_x = 740 if wide else 100
+    verdict_y = 200 if wide else 430
     result = {
         "viewport": [width, height],
         "elements": [
@@ -138,11 +139,13 @@ def tree(phase, wide=True):
             layout,
             element("training-panel", panel),
             element("training-side-filter", [text_x, 140, 300, 28], role="radiogroup", label="training-side-filter"),
-            element(checker.PHASE_KEYS[base], [text_x, 200, 300, 20], text=phase_text),
+            element(checker.PHASE_KEYS[base], [text_x, verdict_y, 300, 20], text=phase_text),
         ],
         "accessibility": {"children": [ax_node("training-side-filter", role="radiogroup")]},
         "warnings": [],
     }
+    if not wide:
+        result["elements"].append(element("training-controls", [100, 470, 300, 36], focusable=False))
     if phase == "revealed":
         result["elements"] += [
             element("best", [text_x, 240, 300, 20], text="Melhor lance: Nf3"),
@@ -322,6 +325,14 @@ class TrainingCheckerTests(unittest.TestCase):
                               if not str(e.get("text", "")).startswith("Jogador selecionado")]
         self.assertTrue(any("selected player" in e for e in checker.check_tree(sample, "gate")))
 
+    def test_compact_verdict_sits_between_board_and_controls(self):
+        for phase in ("concealed", "evaluating", "feedback", "feedback-miss", "revealed"):
+            self.assertEqual(checker.check_compact_verdict(tree(phase, wide=False), phase), [])
+        for y in (380, 460):
+            sample = tree("feedback", wide=False)
+            next(e for e in sample["elements"] if e["key"] == "training-feedback")["rect"][1] = y
+            self.assertTrue(any("covered" in e for e in checker.check_compact_verdict(sample, "feedback")))
+
     def test_main_fails_without_artifacts(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
@@ -338,7 +349,7 @@ class TrainingCheckerTests(unittest.TestCase):
             pairs = {name: role for pair in checker.MOTION_PAIRS
                      for name, role in ((pair[0], "early"), (pair[1], "late"), (pair[2], "settled"))}
             for case, phase in checker.CASES.items():
-                sample = tree(phase)
+                sample = tree(phase, wide=not case.endswith("-720x560"))
                 if pairs.get(case) in ("early", "late"):
                     x = 100 if pairs[case] == "early" else 200
                     sample["elements"].append(element(checker.MOVING_KEY, [x, 100, 74, 74]))

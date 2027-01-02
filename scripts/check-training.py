@@ -360,7 +360,7 @@ def check_tree(tree, phase):
             if key.startswith("training-") and key not in {
                 "training-header", "training-summary", "training-exit",
                 "training-controls", "training-restart", "training-header-status", *opened,
-            } and not key.startswith("training-summary-row-"):
+            } and not key.startswith(("training-summary-row-", "training-summary-tally-")):
                 errors.append(f"Summary leaked challenge control {key}")
         check_leaks(elements, nodes, errors, phase)
         return errors
@@ -436,6 +436,19 @@ def check_tree(tree, phase):
     return errors
 
 
+def check_compact_verdict(tree, phase):
+    """The answer reads without a scroll: whole, between board and controls."""
+    keyed = keyed_elements(tree)
+    verdict, controls, board = (
+        keyed.get(key, {}).get("rect")
+        for key in (PHASE_KEYS[phase.split("-")[0]], "training-controls", "chessboard"))
+    if not verdict or not controls or not board:
+        return ["Missing compact verdict, controls or board"]
+    if verdict[1] < board[1] + board[3] or verdict[1] + verdict[3] > controls[1]:
+        return [f"Compact verdict is covered: {verdict}, controls {controls}"]
+    return []
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--quick", action="store_true", help="Only wide static scenes and interaction checkpoints")
@@ -463,6 +476,7 @@ def main():
                     status = next((e for e in tree["elements"] if e.get("key") == "training-header-status"), {})
                     if not status.get("text") or status["rect"][1] + status["rect"][3] > 80:
                         errors.append("Missing compact training status in the visible header")
+                    errors.extend(check_compact_verdict(tree, phase))
         if not png_path.is_file():
             errors.append(f"Missing screenshot: {png_path.name}")
         result = {"case": case, "phase": phase, "errors": errors,

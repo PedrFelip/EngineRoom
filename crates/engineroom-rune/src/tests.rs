@@ -90,6 +90,10 @@ fn settings_change_theme_and_remember_preferences_across_navigation() {
     assert_eq!(rt.state.page, Page::Home);
     tap(&mut rt, "settings-nav");
     assert!(!rt.state.preferences.sound);
+    // The modal shields the session list until explicitly dismissed.
+    tap(&mut rt, "history-nav");
+    assert_eq!(rt.state.page, Page::Settings);
+    leave_settings(&mut rt);
     tap(&mut rt, "history-nav");
     assert_eq!(rt.state.page, Page::History);
     tap(&mut rt, "session-1");
@@ -709,13 +713,30 @@ fn review_settings_and_analysis_states_work() {
     tap(&mut rt, "dialog-lines/segment2");
     assert_eq!(rt.state.preferences.lines, 3);
     tap(&mut rt, "close");
-    rt.state.data_mut().set_result(None);
-    rt.state.data_mut().real_progress = Some((2, 17));
+    fixtures::analysing(&mut rt.state, 2);
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.presented("analysis-progress").is_some());
+    // The curve grows where the finished graph will be.
+    assert!(rt.presented("evaluation-graph").is_some());
+    assert!(!rt.state.awaits_analysis(1));
+    assert!(rt.state.awaits_analysis(2));
+    // So does the evaluation bar, on positions already read only.
+    rt.state.go_to(1);
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.presented("evaluation-fill").is_some());
+    rt.state.go_to(2);
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.presented("evaluation-fill").is_none());
     tap(&mut rt, "cancel-analysis");
     assert!(rt.state.real_progress().is_none());
+    assert!(!rt.state.awaits_analysis(2));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.presented("resume-analysis").is_some());
+    assert!(rt.presented("evaluation-graph").is_none());
     rt.state.bridge_error = Some("Falha de teste".into());
     rt.invalidate();
     rt.frame(0.0);
@@ -1484,6 +1505,7 @@ fn plays_stockfish_and_opens_the_completed_game_for_review_at_minimum_size() {
         "Stockfish opens when human chooses black"
     );
     tap(&mut rt, "play-resign");
+    tap(&mut rt, "play-resign-confirm");
     tap(&mut rt, "play-new");
     tap(&mut rt, "play-color/segment0");
     tap(&mut rt, "play-start");
@@ -1491,6 +1513,7 @@ fn plays_stockfish_and_opens_the_completed_game_for_review_at_minimum_size() {
     tap(&mut rt, "square-e4");
     assert_eq!(rt.state.play.game().expect("match").game.moves, ["e4"]);
     tap(&mut rt, "play-resign");
+    tap(&mut rt, "play-resign-confirm");
     tap(&mut rt, "play-analyze");
     assert_eq!(rt.state.page, Page::Configure);
     assert_eq!(rt.state.game().moves, ["e4"]);
@@ -1629,6 +1652,7 @@ fn resigning_shows_the_result_before_analysis() {
         rt.frame(1.0 / 60.0);
     }
     tap(&mut rt, "play-resign");
+    tap(&mut rt, "play-resign-confirm");
     assert!(rt.presented("play-result-banner").is_some());
     assert!(rt.presented("play-analyze").is_some());
 }
@@ -1846,6 +1870,7 @@ fn pages_and_switchable_panels_have_stable_identities() {
     let about = present(&rt, "settings-about");
     let update = present(&rt, "update-check");
     assert!(contains(about, update), "settings-about keys the whole tab");
+    tap(&mut rt, "settings-close");
     tap(&mut rt, "play-nav");
     present(&rt, "play-setup-page");
     tap(&mut rt, "play-special-modes");
@@ -2386,4 +2411,101 @@ fn return_analyses_the_selected_game_and_only_selects_another() {
     enter(&mut rt);
     assert_eq!(rt.state.page, Page::Review);
     assert_eq!(rt.state.game().black, "Torre-Quieta");
+}
+
+#[test]
+fn an_invalid_game_is_reported_once_until_it_changes() {
+    let mut rt = runtime();
+    rt.state.navigate(Page::Home);
+    rt.state.import.pgn.replace_text("1. e4 e5 2. Invalid");
+    rt.invalidate();
+    tap(&mut rt, "start-review");
+    assert!(rt.state.import.error.is_some());
+    // The button is off now: pressing it does not touch the message.
+    rt.state.import.error = Some("lido".into());
+    rt.invalidate();
+    rt.frame(0.0);
+    let (x, y) = rt
+        .presented("start-review")
+        .map(|([x, y, w, h], _)| (x + w / 2.0, y + h / 2.0))
+        .expect("start button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    assert_eq!(rt.state.import.error.as_deref(), Some("lido"));
+}
+
+#[test]
+fn a_first_chesscom_search_has_a_single_way_out() {
+    let mut rt = runtime();
+    rt.state.navigate(Page::Home);
+    rt.state.import.chess.searched_username = "jogador".into();
+    rt.state.import.chess.loading = true;
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.presented("chess-cancel").is_some());
+    assert!(rt.presented("chess-forget").is_none());
+}
+
+#[test]
+fn a_failed_annotation_preview_offers_a_way_on() {
+    use crate::features::export::{PolicyChoice, PreviewStatus};
+    let mut rt = runtime();
+    rt.state = fixtures::preview_scene(PolicyChoice::Coach, PreviewStatus::Error);
+    rt.state.export_select_policy(PolicyChoice::Coach);
+    rt.invalidate();
+    let before = rt.state.preview().expect("preview").error.clone();
+    tap(&mut rt, "preview-retry");
+    // Without a backend the new request fails too, with its own reason.
+    assert_ne!(rt.state.preview().expect("preview").error, before);
+    rt.state = fixtures::preview_scene(PolicyChoice::Custom, PreviewStatus::Error);
+    rt.invalidate();
+    tap(&mut rt, "preview-script");
+    assert!(rt.state.preview().is_none());
+    assert!(rt.state.review.export_open);
+}
+
+#[test]
+fn settings_sections_search_and_close_at_both_widths() {
+    for size in [(720., 560.), (1220., 900.)] {
+        let mut rt = runtime();
+        let origin = rt.state.page;
+        rt.set_viewport(size, 1.);
+        rt.state.open_settings();
+        rt.invalidate();
+        for (idx, key) in ["preferences", "analysis", "shortcuts", "storage", "about"]
+            .iter()
+            .enumerate()
+        {
+            tap(&mut rt, &format!("settings-tabs/segment{idx}"));
+            assert!(
+                rt.presented(&format!("settings-{key}")).is_some(),
+                "{size:?} {key}"
+            );
+            if *key == "shortcuts" {
+                rt.state.shortcut_filter.replace_text("zzzzzz");
+                rt.invalidate();
+                rt.frame(0.);
+                assert!(rt.presented("shortcut-empty").is_some());
+                let clear = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.label.as_deref() == Some("Limpar busca"))
+                    .expect("search clear action");
+                let [x, y, w, h] = clear.rect;
+                rt.pointer_down(x + w / 2., y + h / 2.);
+                rt.pointer_up(x + w / 2., y + h / 2.);
+                for _ in 0..60 {
+                    rt.frame(1. / 60.);
+                }
+                assert!(rt.state.shortcut_filter.text.is_empty());
+                assert!(rt.presented("shortcut-empty").is_none());
+                rt.state.shortcut_filter.replace_text("Esc");
+                rt.invalidate();
+                rt.frame(0.);
+                assert!(rt.presented("shortcut-empty").is_none());
+            }
+        }
+        tap(&mut rt, "settings-close");
+        assert_eq!(rt.state.page, origin);
+    }
 }

@@ -19,6 +19,7 @@ impl State {
             && self.history.menu.is_none()
             && !self.history.delete_pending
             && self.promotion_pending().is_none()
+            && !self.resign_pending()
             && self.puzzles.round.promotion.is_none()
             && !(self.training_active() && self.training.intro_running())
     }
@@ -27,6 +28,7 @@ impl State {
         if self.palette.open || !self.can_open_palette() {
             return;
         }
+        self.review.select_open = false;
         self.palette.show();
         self.refresh_recent();
     }
@@ -73,7 +75,19 @@ impl State {
                     .unwrap_or_default(),
                 words: "",
             })
-            .filter(|entry| entry.matches(&mut search))
+            .filter(|entry| {
+                let Action::Session(key) = entry.action else {
+                    return false;
+                };
+                search.is_empty()
+                    || search.matches(&[
+                        &entry.title,
+                        &entry.detail,
+                        &self.session_title(key).unwrap_or_default(),
+                        self.session_folder(key)
+                            .map_or("", |folder| folder.name.as_str()),
+                    ])
+            })
             .collect();
         let saved = |game: &GameSummary| PaletteEntry {
             group: PaletteGroup::Reviews,
@@ -138,12 +152,12 @@ impl State {
             add(
                 Action::SidePanel,
                 if self.review_sidebar.is_open() {
-                    "Ocultar painel lateral"
+                    "Ocultar painel de lances"
                 } else {
-                    "Mostrar painel lateral"
+                    "Mostrar painel de lances"
                 },
                 "Ctrl Alt B",
-                "lances análise foco",
+                "lances análise foco painel lateral abas resumo",
             );
         }
         add(Action::NewGame, "Nova partida", "", "jogar stockfish");
@@ -267,7 +281,7 @@ impl State {
             Action::Export => self.review.export_open = true,
             Action::NextMistake => self.cycle_critical(),
             Action::SidePanel => self.review_sidebar.toggle(),
-            Action::Sidebar => self.sidebar.toggle(),
+            Action::Sidebar => self.toggle_sidebar(),
             Action::Appearance(appearance) => self.set_appearance(appearance),
             Action::Sound => self.preferences.sound = !self.preferences.sound,
             Action::Motion => self.preferences.reduced_motion = !self.preferences.reduced_motion,
@@ -293,6 +307,26 @@ mod tests {
         state.palette.query.replace_text(text);
         state.palette_edited();
         state.palette_entries()
+    }
+
+    #[test]
+    fn sessions_match_full_names_and_folders_together() {
+        let mut s = State::fixture();
+        let review = &mut s.workspace.reviews[0];
+        review.title = "José Silva × Ana Costa".into();
+        let key = crate::session_style::SessionKey::Review(review.key);
+        s.edit_folder(None, Some(key));
+        s.sessions.folder_name.replace_text("Preparação");
+        s.save_folder();
+        s.open_palette();
+        for text in ["jose", "ana", "preparacao", "ana preparacao"] {
+            assert!(
+                typed(&mut s, text)
+                    .iter()
+                    .any(|e| e.action == Action::Session(key)),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -338,6 +372,17 @@ mod tests {
         state.run_palette(Action::Flip);
         assert_ne!(state.flipped(), flipped);
         assert!(!state.palette.open);
+    }
+
+    #[test]
+    fn opening_search_dismisses_the_settings_selector() {
+        let mut s = State::fixture();
+        s.show_settings(SettingsSection::Analysis);
+        s.review.select_open = true;
+        s.open_palette();
+        assert!(s.palette.open && !s.review.select_open);
+        s.palette.close();
+        assert_eq!(s.page, Page::Settings);
     }
 
     #[test]

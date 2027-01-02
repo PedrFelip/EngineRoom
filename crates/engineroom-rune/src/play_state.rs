@@ -251,7 +251,26 @@ impl State {
         });
         self.sync_play();
     }
+    /// Asks before resigning; the match goes on until the answer.
+    pub fn ask_resign(&mut self) {
+        self.play.confirm_resign = self
+            .play
+            .active
+            .filter(|_| self.play.game().is_some_and(|game| game.result.is_none()));
+    }
+    pub fn cancel_resign(&mut self) {
+        self.play.confirm_resign = None;
+    }
+    /// Whether the visible match is asking to confirm its resignation. A match
+    /// that ends meanwhile has nothing left to ask.
+    pub fn resign_pending(&self) -> bool {
+        self.page == Page::Play
+            && self.play.confirm_resign.is_some()
+            && self.play.confirm_resign == self.play.active
+            && self.play.game().is_some_and(|game| game.result.is_none())
+    }
     pub fn resign_play(&mut self) {
+        self.play.confirm_resign = None;
         self.stop_play_search();
         if let Some(entry) = self.play.current_mut() {
             entry.resign();

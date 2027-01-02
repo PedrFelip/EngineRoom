@@ -1,3 +1,4 @@
 {"events":[
-  {"t":0.1,"type":"drag","key":"sidebar-grip","dx":72,"dy":0,"dur":0.4}
+  {"t":0.1,"type":"drag","key":"sidebar-grip","dx":72,"dy":0,"dur":0.4},
+  {"t":0.7,"type":"tap","key":"settings-nav"}
 ]}

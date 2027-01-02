@@ -1,6 +1,6 @@
 //! Typed navigation and view state. No engine or database work runs in UI handlers.
 use crate::{
-    features::board::{BoardIntent, BoardView, Persisted},
+    features::board::{BoardDrag, BoardIntent, BoardView, Persisted},
     game::Game,
     review_data,
     session_style::SessionPresentation,
@@ -200,6 +200,10 @@ pub struct State {
     pub workspace: Workspace,
     /// Matches against Stockfish and the new-match setup.
     pub play: crate::play::Play,
+    /// Piece held by the pointer over the visible board.
+    pub(crate) board_drag: Option<crate::features::board::BoardDrag>,
+    /// Square of the puzzle board that Tab reaches; arrows move it.
+    pub(crate) board_cursor: Option<usize>,
     /// Sidebar organization shared by reviews and matches.
     pub sessions: crate::features::sessions::SessionSidebar,
     /// Review page view state that is not owned by any one review.
@@ -226,7 +230,9 @@ pub struct State {
     pub page: Page,
     pub previous_page: Page,
     pub section: SettingsSection,
+    pub shortcut_filter: crate::features::import::DraftEdit,
     pub preferences: Preferences,
+    pub(crate) icon_hover: crate::components::icon_motion::HoverMotion,
     pub sidebar: PaneState,
     pub review_sidebar: PaneState,
 }
@@ -237,6 +243,8 @@ impl Default for State {
             startup: crate::startup::Startup::default(),
             workspace: Workspace::default(),
             play: crate::play::Play::default(),
+            board_drag: None,
+            board_cursor: None,
             sessions: Default::default(),
             review: Default::default(),
             import: Default::default(),
@@ -255,7 +263,9 @@ impl Default for State {
             page: Page::Home,
             previous_page: Page::Home,
             section: SettingsSection::Preferences,
+            shortcut_filter: Default::default(),
             preferences: Preferences::default(),
+            icon_hover: Default::default(),
             sidebar: PaneState::new(218.0).range(190.0, 290.0),
             review_sidebar: PaneState::new(352.0).range(304.0, 392.0),
         }
@@ -285,6 +295,13 @@ impl State {
     }
     pub fn real_result(&self) -> &Option<engineroom_backend::review::types::ReviewResult> {
         self.data().result()
+    }
+    /// Whether the move at `ply` still waits for the running first analysis.
+    pub fn awaits_analysis(&self, ply: usize) -> bool {
+        let data = self.data();
+        data.real_progress.is_some()
+            && data.result().is_none()
+            && data.partial.win_pct(ply).is_none()
     }
     pub fn real_progress(&self) -> Option<(usize, usize)> {
         self.data().real_progress

@@ -611,6 +611,7 @@ impl State {
         // instead of being scored, and the cancel releases the engine.
         self.invalidate_training_live();
         self.training.engine_error = true;
+        let error = error.trim_end().trim_end_matches('.');
         self.training.feedback = Some(AttemptFeedback {
             success: false,
             message: format!(

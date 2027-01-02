@@ -130,7 +130,8 @@ pub(super) fn field(s: &State, place: Place, width: f32, k: &Kit, layers: &mut V
 
 /// What the field understood, or whom it searched last time.
 fn notice(s: &State, input: &StudyInput, place: Place, k: &Kit) -> Option<El> {
-    let line = || row().w_full().min_h(28.0).center_y().gap(8.0);
+    // Lines up with the text of the editor above.
+    let line = || row().w_full().min_h(28.0).px(8.0).center_y().gap(8.0);
     match input {
         StudyInput::Game(game) => Some(
             line()
@@ -170,6 +171,7 @@ fn notice(s: &State, input: &StudyInput, place: Place, k: &Kit) -> Option<El> {
             let name = s.preferences.chess_username.clone();
             Some(
                 line()
+                    .px(0.0)
                     .gap(2.0)
                     .child(
                         ui::ghost_button(
@@ -342,7 +344,7 @@ pub(super) fn manual_limits(s: &State, k: &Kit) -> Option<El> {
         if s.manual_time() {
             settings = settings.child(ui::setting(
                 "Tempo por posição",
-                &format!("{} segundos", s.preferences.search_seconds),
+                format!("{} segundos", s.preferences.search_seconds),
                 ui::integer_slider::<State>(
                     "manual-time",
                     "Tempo por posição",
@@ -357,7 +359,7 @@ pub(super) fn manual_limits(s: &State, k: &Kit) -> Option<El> {
         } else {
             settings = settings.child(ui::setting(
                 "Profundidade",
-                &format!("{} níveis", s.depth()),
+                format!("{} níveis", s.depth()),
                 ui::integer_slider::<State>(
                     "depth",
                     "Profundidade",
@@ -372,7 +374,7 @@ pub(super) fn manual_limits(s: &State, k: &Kit) -> Option<El> {
         }
         settings = settings.child(ui::setting(
             "Linhas candidatas",
-            &s.preferences.lines.to_string(),
+            s.preferences.lines.to_string(),
             ui::integer_slider::<State>(
                 "manual-lines",
                 "Linhas candidatas",

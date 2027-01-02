@@ -1,5 +1,11 @@
 //! The start page: resume a session, see today's training or begin something.
-use super::{board, charts, history, puzzles, study, study::Place, ui};
+use super::{
+    board, charts, history,
+    icon_motion::{self, Spot},
+    puzzles, study,
+    study::Place,
+    ui,
+};
 use crate::{
     features::history::{CARDS, Thumb},
     layout::Layout,
@@ -7,7 +13,7 @@ use crate::{
     state::{Page, RenderStatus, State},
 };
 use engineroom_backend::db::games::GameSummary;
-use rune::{Color, El, col, el, row};
+use rune::{Color, Curve, Easing, El, col, el, row};
 use rune_kit::{ControlSize, Kit};
 
 const BOARD: f32 = 336.0;
@@ -81,11 +87,7 @@ fn session(s: &State, key: SessionKey, k: &Kit) -> Option<Session> {
                     RenderStatus::Error => k.c.danger.fg,
                     _ => k.c.text_muted,
                 },
-                detail: format!(
-                    "Revisão · {} de {} meios-lances",
-                    data.ply,
-                    data.game.moves.len()
-                ),
+                detail: review_position(data.ply, data.game.moves.len()),
                 action: "Continuar revisão",
                 progress,
                 pieces: data.game.board(data.ply),
@@ -93,6 +95,14 @@ fn session(s: &State, key: SessionKey, k: &Kit) -> Option<Session> {
                 flipped: data.board.flipped,
             })
         }
+    }
+}
+
+fn review_position(ply: usize, total: usize) -> String {
+    if ply == 0 {
+        "Revisão não iniciada".into()
+    } else {
+        format!("Revisão · Lance {ply} de {total}")
     }
 }
 
@@ -221,65 +231,68 @@ fn welcome(s: &State, width: f32, k: &Kit, layers: &mut Vec<El>) -> El {
 /// Today's goal as a ring, with the streak beside it.
 fn goal(s: &State, k: &Kit) -> El {
     let Some(o) = &s.puzzles.overview else {
-        return ui::label("Preparando os puzzles…", 13.0, k.c.text_muted)
-            .wrap()
-            .w_full();
+        return ui::note("Preparando os puzzles…", k).min_h(84.0);
     };
     let (solved, goal) = (o.progress.solved_today, o.goal);
     let reached = goal > 0 && solved >= goal;
     let left = goal.saturating_sub(solved);
-    row()
-        .w_full()
-        .center_y()
-        .gap(16.0)
-        .child(charts::ring(
-            solved as f32 / goal.max(1) as f32,
-            84.0,
-            ui::label(format!("{solved}/{goal}"), 17.0, k.c.text_base),
-            "Meta de hoje",
-            k,
-        ))
-        .child(
-            col()
-                .grow(1.0)
-                .w(0.0)
-                .gap(4.0)
-                .child(
-                    ui::label(
-                        match left {
-                            _ if reached => "Meta de hoje concluída".to_owned(),
-                            1 => "Falta 1 acerto".into(),
-                            _ => format!("Faltam {left} acertos"),
-                        },
-                        15.0,
-                        if reached {
-                            k.c.success.fg
-                        } else {
-                            k.c.text_base
-                        },
-                    )
-                    .wrap()
-                    .w_full(),
-                )
-                .child(
-                    ui::label(puzzles::streak(o.progress.days), 13.0, k.c.text_muted)
+    icon_motion::bind(
+        row()
+            .w_full()
+            .center_y()
+            .gap(16.0)
+            .child(charts::ring(
+                solved as f32 / goal.max(1) as f32,
+                84.0,
+                ui::label(format!("{solved}/{goal}"), 17.0, k.c.text_base),
+                "Meta de hoje",
+                k,
+            ))
+            .child(
+                col()
+                    .grow(1.0)
+                    .w(0.0)
+                    .gap(4.0)
+                    .child(icon_motion::card(
+                        s,
+                        Spot::StartGoal,
+                        ui::label(
+                            match left {
+                                _ if reached => "Meta de hoje concluída".to_owned(),
+                                1 => "Falta 1 acerto".into(),
+                                _ => format!("Faltam {left} acertos"),
+                            },
+                            15.0,
+                            if reached {
+                                k.c.success.fg
+                            } else {
+                                k.c.text_base
+                            },
+                        )
                         .wrap()
-                        .w_full(),
-                ),
-        )
+                        .grow(1.)
+                        .min_w(0.),
+                        k,
+                    ))
+                    .child(
+                        ui::label(puzzles::streak(o.progress.days), 13.0, k.c.text_muted)
+                            .wrap()
+                            .w_full(),
+                    ),
+            ),
+        Spot::StartGoal,
+    )
 }
 
 /// Today's goal and puzzle.
 fn today(s: &State, k: &Kit) -> El {
     let t = &s.puzzles;
-    let failed = t.overview.is_none()
-        && !t.importing()
-        && (!t.status.is_empty() || s.bridge_error.is_some());
+    let failed = t.unread() || (t.overview.is_none() && s.bridge_error.is_some());
     let content = col()
         .w_full()
         .h_full()
         .gap(16.0)
-        .child(ui::card_title("Hoje", k));
+        .child(ui::card_title("Hoje", k).key("start-today-title"));
     if failed {
         return ui::card(
             content
@@ -293,12 +306,13 @@ fn today(s: &State, k: &Kit) -> El {
                     .w_full()
                     .key("start-puzzles-failed"),
                 )
-                .child(
-                    row().child(
-                        ui::secondary_button("start-puzzles", "Abrir puzzles", k)
-                            .on_press(|s: &mut State| s.navigate(Page::Puzzles)),
-                    ),
-                ),
+                .child(row().key("start-today-actions").child(if t.started() {
+                    ui::secondary_button("start-puzzles", "Tentar de novo", k)
+                        .on_press(State::retry_puzzle_library)
+                } else {
+                    ui::secondary_button("start-puzzles", "Abrir puzzles", k)
+                        .on_press(|s: &mut State| s.navigate(Page::Puzzles))
+                })),
             k,
         );
     }
@@ -309,13 +323,26 @@ fn today(s: &State, k: &Kit) -> El {
         .and_then(|o| o.daily.as_ref())
         .map(|daily| &daily.puzzle);
     let thumb = puzzle.map(|puzzle| puzzles::daily_board(puzzle, 72.0).key("start-daily-board"));
+    let daily_row = row()
+        .key("start-daily-row")
+        .w_full()
+        .center_y()
+        .gap(14.0)
+        .children(thumb);
     ui::card(
         content
-            .child(goal(s, k).key("start-goal"))
-            .child(el().grow(1.0))
-            .child(ui::rule(k))
+            // Centered in what the panel beside it leaves.
             .child(
-                row().w_full().center_y().gap(14.0).children(thumb).child(
+                col()
+                    .key("start-goal-panel")
+                    .grow(1.0)
+                    .w_full()
+                    .justify_center()
+                    .child(goal(s, k).key("start-goal")),
+            )
+            .child(ui::rule(k).key("start-today-rule"))
+            .child(icon_motion::bind(
+                daily_row.child(
                     col()
                         .grow(1.0)
                         .w(0.0)
@@ -323,7 +350,14 @@ fn today(s: &State, k: &Kit) -> El {
                         .child(
                             col()
                                 .gap(2.0)
-                                .child(ui::label("Puzzle diário", 14.0, k.c.text_base))
+                                .child(icon_motion::card(
+                                    s,
+                                    Spot::StartDaily,
+                                    ui::label("Puzzle diário", 14.0, k.c.text_base)
+                                        .grow(1.)
+                                        .min_w(0.),
+                                    k,
+                                ))
                                 .child(
                                     ui::label(
                                         match puzzle {
@@ -348,7 +382,8 @@ fn today(s: &State, k: &Kit) -> El {
                             ),
                         ),
                 ),
-            ),
+                Spot::StartDaily,
+            )),
         k,
     )
 }
@@ -408,7 +443,8 @@ fn recent_review(s: &State, game: &GameSummary, k: &Kit) -> El {
     let training = lessons
         .as_ref()
         .map_or_else(String::new, |(text, _)| format!(", {text}"));
-    ui::group(
+    let fade = Curve::tween(0.12, Easing::EASE_OUT);
+    let card = ui::group(
         row()
             .w_full()
             .gap(14.0)
@@ -431,19 +467,22 @@ fn recent_review(s: &State, game: &GameSummary, k: &Kit) -> El {
                     })),
             ),
         k,
-    )
-    .padding(14.0)
-    .key(format!("start-recent-{id}"))
-    .focusable(true)
-    .press_on_return()
-    .role("button")
-    .label(format!("Abrir {name}, {}, {day}{training}", game.result))
-    .help(format!(
-        "{name} · precisão {:.1}% e {:.1}%",
-        game.accuracy_white, game.accuracy_black
-    ))
-    .hover_fill(k.c.layer_01)
-    .on_press(move |s: &mut State| s.history_open(id, false))
+    );
+    ui::card_feedback(card)
+        .padding(14.0)
+        .key(format!("start-recent-{id}"))
+        .focusable(true)
+        .press_on_return()
+        .role("button")
+        .label(format!("Abrir {name}, {}, {day}{training}", game.result))
+        .help(format!(
+            "{name} · precisão {:.1}% e {:.1}%",
+            game.accuracy_white, game.accuracy_black
+        ))
+        .hover_fill(k.c.layer_01)
+        .press_fill(k.c.layer_02)
+        .hover_motion(fade, fade)
+        .on_press(move |s: &mut State| s.history_open(id, false))
 }
 
 fn recents(s: &State, stacked: bool, k: &Kit) -> El {
@@ -525,6 +564,12 @@ pub fn view(s: &State, k: &Kit, layout: Layout, layers: &mut Vec<El>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_position_distinguishes_the_start_from_a_move() {
+        assert_eq!(review_position(0, 16), "Revisão não iniciada");
+        assert_eq!(review_position(3, 16), "Revisão · Lance 3 de 16");
+    }
 
     #[test]
     fn a_card_counts_the_lessons_of_the_person_when_it_knows_them() {
