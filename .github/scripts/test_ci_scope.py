@@ -1,5 +1,5 @@
 import unittest
-from ci_scope import needs_perf, needs_installers, version_only, classify
+from ci_scope import needs_nix, needs_desktop, needs_perf, needs_installers, version_only, classify
 
 OLD = '[package]\nname="engineroom-rune"\nversion="3.4.1"\n[dependencies]\nserde="1"\n'
 NEW = OLD.replace("3.4.1", "3.5.0")
@@ -7,6 +7,16 @@ OLD_LOCK = 'version=4\n[[package]]\nname="engineroom-rune"\nversion="3.4.1"\n[[p
 NEW_LOCK = OLD_LOCK.replace("3.4.1", "3.5.0")
 
 class ScopeTests(unittest.TestCase):
+    def test_published_package_is_independent_of_rust_sources(self):
+        for path in ["nix/release.json", "nix/package.nix", "flake.lock", "scripts/verify_nix.py"]:
+            self.assertTrue(needs_nix([path]))
+            self.assertFalse(needs_desktop([path]))
+        self.assertFalse(needs_nix(["crates/main.rs", "Cargo.lock"]))
+        self.assertTrue(needs_desktop(["docs/brand/icon.svg"]))
+        self.assertFalse(needs_desktop(["docs/releases.md"]))
+        for mode in ["desktop", "nix"]:
+            self.assertTrue(classify(mode, "invalid", "invalid"))
+
     def test_metadata_only_skips_perf(self):
         paths = ["README.md", "docs/releases.md", "nix/package.nix", "flake.lock", ".github/workflows/ci.yml"]
         self.assertFalse(needs_perf(paths, lambda _: "", lambda _: ""))

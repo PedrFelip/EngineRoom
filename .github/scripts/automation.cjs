@@ -182,10 +182,18 @@ async function publish({ github, context }, id, tag, sha, options = {}) {
       await tagCommit(github, context.repo, tag) !== sha) {
     throw new Error('A tag ou o commit da release mudou durante o build.');
   }
+  const expected = release.draft && options.installerDir
+    ? require('./installers.cjs').uploadInstallers(options.installerDir, tag, options.run)
+    : [];
   const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
     ...context.repo, release_id: release.id, per_page: 100,
   });
   validateAssets(assets, options.product || products.resolveProduct(context));
+  for (const { name, digest } of expected) {
+    if (!assets.some(asset => asset.name === name && asset.digest === digest)) {
+      throw new Error(`SHA-256 da release não confere: ${name}`);
+    }
+  }
   if (!release.draft) return; // A retry never republishes or changes a published release.
   await require('./release-policy.cjs').checkPublicationVersion({ github, context }, release);
   await github.rest.repos.updateRelease({

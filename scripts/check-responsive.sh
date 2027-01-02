@@ -2,7 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p artifacts
-cargo build --locked
+if [[ "${1:-}" != --already-built ]]; then
+  cargo build --locked
+fi
 binary="target/debug/engineroom-rune"
 # Debug builds report unkeyed sibling shifts on stderr; any one fails the check,
 # as in check-headless.sh.

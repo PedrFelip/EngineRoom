@@ -20,6 +20,8 @@ SAFE_CI = {
     ".github/scripts/ci_scope.py", ".github/scripts/test_ci_scope.py",
     ".release-please-manifest.json", "release-please-config.json",
     "flake.nix", "flake.lock", "scripts/verify_nix.py",
+    ".github/scripts/ci-reuse.cjs", ".github/scripts/ci-reuse.test.cjs",
+    ".github/scripts/installers.cjs", ".github/scripts/product.cjs", ".github/scripts/product.test.cjs",
     "README.md", "CHANGELOG.md", "AGENTS.md",
 }
 INSTALLER_INPUTS = {
@@ -102,9 +104,30 @@ def needs_installers(paths, read_before, read_after):
     return False
 
 
+def needs_nix(paths):
+    # The derivation consumes a published AppImage, not workspace sources.
+    return not paths or any(
+        path.startswith(("nix/", ".github/workflows/", ".github/scripts/"))
+        or path in {"flake.nix", "flake.lock", "scripts/verify_nix.py"}
+        for path in paths
+    )
+
+
+def needs_desktop(paths):
+    return not paths or any(
+        path not in SAFE_CI and not path.startswith("nix/")
+        and not (path.startswith("docs/") and path.endswith(".md"))
+        for path in paths
+    )
+
+
 def classify(mode, base, head):
     try:
         paths = changed_paths(base, head)
+        if mode == "nix":
+            return needs_nix(paths)
+        if mode == "desktop":
+            return needs_desktop(paths)
         predicate = needs_perf if mode == "perf" else needs_installers
         return predicate(paths, lambda path: read_at(base, path), lambda path: read_at(head, path))
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
@@ -114,12 +137,14 @@ def classify(mode, base, head):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("perf", "installers"))
+    parser.add_argument("mode", choices=("perf", "installers", "desktop", "nix"))
     parser.add_argument("base")
     parser.add_argument("head")
     args = parser.parse_args()
     selected = classify(args.mode, args.base, args.head)
-    if args.mode == "perf":
+    if args.mode in ("desktop", "nix"):
+        print(f"{args.mode}={str(selected).lower()}")
+    elif args.mode == "perf":
         print(f"perf_base={args.base if selected else ''}")
     else:
         print(f"build_installers={'true' if selected else 'false'}")

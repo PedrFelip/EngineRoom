@@ -12,21 +12,20 @@ out="$(realpath -m "${1:?uso: scripts/perf-metrics.sh OUT.jsonl [REPEAT]}")"
 repeat="${2:-3}"
 cd "$(dirname "$0")/.."
 export ENGINE_ROOM_METRICS_OUT="$out"
-cargo test --release --locked -p engineroom-rune -p engineroom-backend --no-run
 # A filter that matches no test still exits 0, so each suite must add records.
 suite() {
   local before
   before=$({ wc -l <"$out"; } 2>/dev/null || echo 0)
-  cargo test --release --locked -p "$1" "$2" -- --ignored --test-threads=1
+  cargo test --release --locked -p "$1" "${@:3}" "$2" -- --ignored --test-threads=1
   if [ "$({ wc -l <"$out"; } 2>/dev/null || echo 0)" -le "$before" ]; then
     echo "perf-metrics: $2 não gravou métricas em $out" >&2
     exit 1
   fi
 }
 for _ in $(seq "$repeat"); do
-  suite engineroom-rune render_metrics
-  suite engineroom-rune restore_metrics
-  suite engineroom-backend runtime_metrics
+  suite engineroom-rune render_metrics --bin engineroom-rune
+  suite engineroom-rune restore_metrics --bin engineroom-rune
+  suite engineroom-backend runtime_metrics --lib
 done
 # REPEAT=0 (or not a number) runs nothing: still an error.
 test -s "$out"

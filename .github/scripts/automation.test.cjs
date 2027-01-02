@@ -368,3 +368,41 @@ test('Nix update rejects a release without the expected AppImage or its hash', a
     assert.equal(f.calls.length, 0);
   }
 });
+
+test('publish verifies both uploaded digests and never uploads to a published release', async t => {
+  const fs = require('node:fs');
+  const { join } = require('node:path');
+  const { createHash } = require('node:crypto');
+  const dir = fs.mkdtempSync(join(require('node:os').tmpdir(), 'rune-release-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const assets = [];
+  for (const [platform, name] of [['linux', 'linux.AppImage'], ['windows', 'setup.exe']]) {
+    fs.mkdirSync(join(dir, platform));
+    fs.writeFileSync(join(dir, platform, name), name);
+    assets.push({ name, size: name.length, state: 'uploaded',
+      digest: 'sha256:' + createHash('sha256').update(name).digest('hex') });
+  }
+  const f = fixture({ assets });
+  let uploads = 0;
+  const options = { installerDir: dir, run(command, args) {
+    assert.equal(command, 'gh');
+    assert.deepEqual(args, ['release', 'upload', 'v1.0.0', '--clobber',
+      join(dir, 'linux/linux.AppImage'), join(dir, 'windows/setup.exe')]);
+    uploads++;
+  } };
+  const retry = () => publish(f, '1', 'v1.0.0', sha, options);
+  const duplicate = join(dir, 'windows/other.exe');
+  fs.writeFileSync(duplicate, 'old');
+  await assert.rejects(retry(), /Esperado um instalador/);
+  assert.equal(uploads, 0);
+  fs.unlinkSync(duplicate);
+  const digest = assets[1].digest;
+  assets[1].digest = assets[0].digest;
+  await assert.rejects(retry(), /SHA-256.*setup.exe/);
+  assert.equal(f.release.draft, true);
+  assets[1].digest = digest;
+  await retry();
+  await retry();
+  assert.equal(uploads, 2);
+  assert.equal(f.release.draft, false);
+});

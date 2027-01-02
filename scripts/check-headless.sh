@@ -2,8 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p artifacts
-python3 scripts/test-headless-report.py
-python3 scripts/test-training-check.py
+if [[ "${1:-}" != --preflight-done ]]; then
+  python3 scripts/test-headless-report.py
+  python3 scripts/test-training-check.py
+fi
 cargo build --locked
 binary="target/debug/engineroom-rune"
 # Debug builds report unkeyed sibling shifts on stderr; any one fails the check.

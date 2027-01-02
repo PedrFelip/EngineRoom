@@ -36,3 +36,7 @@ test('Rune publication accepts AppImage + NSIS only and never an updater feed', 
   assert.throws(() => validateAssets([...names, 'latest.json'].map(asset), PRODUCTS.rune), /updater/);
   assert.throws(() => validateAssets([...names, 'EngineRoom.AppImage.sig', 'latest.json'].map(asset), PRODUCTS.rune), /updater/);
 });
+
+test('stale installers block publication even when a valid pair exists', () => {
+  assert.throws(() => validateAssets(['old.exe', 'new.exe', 'linux.AppImage'].map(asset)), /duplicado/);
+});
